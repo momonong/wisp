@@ -44,8 +44,14 @@ async function load({revealPane,viewport={width:1400,height:900,narrow:false},to
   },mountDirective:(ctx,id)=>{
     const contributions=[];module.namespace.default.register({...ctx,register:c=>contributions.push(c)});
     return mountElement(contributions[1].data.render({attrs:{id},sessionId:session}));
+  },mountMail:(ctx,id)=>{
+    const contributions=[];module.namespace.default.register({...ctx,register:c=>contributions.push(c)});
+    const inline=id!==undefined;
+    const entry=contributions.find(c=>c.id===(inline?'mail-card':'gmail'));
+    return mountElement(inline?entry.data.render({attrs:id?{id}:{},sessionId:session}):entry.render());
   },mountOverview:ctx=>mountElement({type:module.namespace.SourceOverview,props:{ctx}}),
     mountCard:props=>mountElement({type:module.namespace.TaskCard,props}),
+    mountMailCard:props=>mountElement({type:module.namespace.MailCard,props}),
     mountNotes:props=>mountElement({type:module.namespace.TaskNotes,props})};
 }
 
@@ -244,13 +250,16 @@ test('unknown and failed checks never enable acceptance',async()=>{
     {...task,requests:[{status:'unknown'}]}])assert.equal(api.canAccept(changed),false);
 });
 
-test('desktop registers the same-window pane, transcript directive and composer middleware',async()=>{
+test('desktop registers development and Gmail panes, transcript directives and composer middleware',async()=>{
   const {api}=await load();const contributions=[];
   api.default.register({register:c=>contributions.push(c)});
-  assert.deepEqual(Array.from(contributions,c=>c.area),['panes','transcript.directives','composer.middleware']);
+  assert.deepEqual(Array.from(contributions,c=>c.area),['panes','transcript.directives','composer.middleware','panes','transcript.directives']);
   assert.equal(contributions[0].title,'Wisp 任務');
   assert.equal(contributions[1].data.name,'wisp-task');
   assert.equal(typeof contributions[2].data.handler,'function');
+  assert.equal(contributions[3].title,'Wisp Gmail');
+  assert.equal(contributions[4].data.name,'wisp-mail');
+  assert.equal(contributions[4].data.render({attrs:{id:'invalid'},sessionId:'chat-a'}),null);
 });
 
 function composer(api,rest){
@@ -353,6 +362,202 @@ const baseTask={objective_id:'fixture',session_id:'chat-a',objective:'避免重�
 const acceptance=[{steps:'連按儲存兩次',expected:'只送出一次',command_id:'test'}];
 const findButton=(tree,label)=>nodes(tree).find(node=>node.type==='button'&&content(node)===label);
 const controls=tree=>nodes(tree).find(node=>node.type==='footer'&&node.props['aria-label']==='任務操作');
+const mailCard=tree=>nodes(tree).find(node=>node.props?.draft)?.props;
+const mailDraft={id:'a'.repeat(32),session_id:'chat-a',version:1,status:'DRAFT',recipient:'fixture@example.test',
+  subject:'會議改期 <原信>',body:'王先生您好，\n\n可以改到週五。\n<img src=evil>',thread_id:'original-thread',message_id:'original-message'};
+const gmailReady={state:'ready',ready:true,message:'Gmail 授權可用'};
+
+test('Gmail card shows the full plain-text reply and requires explicit versioned edit and send controls',async()=>{
+  const {mountMailCard}=await load();
+  const actions=[];
+  const act=async(draft,action,body)=>{actions.push({draft,action,body});return draft;};
+  const flow=mountMailCard({draft:mailDraft,act,mailStatus:gmailReady,docked:true});
+  const tree=flow.render();
+  const details=nodes(tree).find(node=>node.props?.['aria-label']==='草稿內容');
+  const footer=nodes(tree).find(node=>node.type==='footer');
+  for(const value of ['收件人',mailDraft.recipient,'原郵件串主旨',mailDraft.subject,'回覆正文',mailDraft.body])
+    assert.ok(content(details).includes(value),value);
+  assert.equal(nodes(tree).some(node=>node.type==='img'),false);
+  assert.equal(findButton(footer,'授權寄出').props.style.minHeight,'44px');
+  assert.match(footer.props.style.paddingBlockEnd,/safe-area-inset-bottom/);
+  assert.deepEqual(actions,[]);
+  findButton(footer,'修改草稿').props.onClick();
+  let editor=nodes(flow.render()).find(node=>node.type==='textarea');
+  assert.equal(editor.props.value,mailDraft.body);
+  assert.equal(editor.props.maxLength,32000);
+  editor.props.onChange({target:{value:'不同回覆'}});
+  assert.equal(findButton(flow.render(),'授權寄出'),undefined);
+  findButton(flow.render(),'取消修改').props.onClick();
+  assert.deepEqual(actions,[]);
+  findButton(flow.render(),'修改草稿').props.onClick();
+  editor=nodes(flow.render()).find(node=>node.type==='textarea');
+  assert.equal(editor.props.value,mailDraft.body);
+  editor.props.onChange({target:{value:'確認修改後的完整正文'}});
+  await findButton(flow.render(),'保存草稿').props.onClick();
+  assert.equal(actions[0].action,'edit');
+  assert.equal(actions[0].draft.version,1);
+  assert.equal(actions[0].body,'確認修改後的完整正文');
+});
+
+test('Gmail missing and refreshable expired credentials show the profile paths and login command',async()=>{
+  const paths={client_path:'/fixture/oauth/client.json',token_path:'/fixture/oauth/token.json',login_command:'fixture-gmail-login'};
+  for(const [state,ready,message] of [
+    ['missing_client',false,'缺少 Gmail OAuth 用戶端設定'],
+    ['expired_refreshable',true,'登入已過期，寄送時會刷新']
+  ]){
+    const {mountMail}=await load();
+    const flow=mountMail({rest:async path=>path==='/gmail/status'?{state,ready,message,...paths}:{drafts:[mailDraft]}});
+    flow.render();await flow.flush();
+    const tree=flow.render();
+    for(const value of [message,...Object.values(paths)])assert.ok(content(tree).includes(value),value);
+    const props=mailCard(tree);
+    assert.equal(props.mailStatus.ready,ready);
+    const {mountMailCard}=await load();
+    const card=mountMailCard(props).render();
+    assert.equal(findButton(card,'授權寄出').props.disabled,!ready);
+    assert.equal(findButton(card,'修改草稿').props.disabled,false);
+  }
+});
+
+test('Gmail directive without an ID only reads and displays authorization settings',async()=>{
+  const {mountMail}=await load();
+  const paths=[];
+  const flow=mountMail({rest:async path=>{
+    paths.push(path);
+    return {state:'missing_token',ready:false,message:'Gmail 尚未登入',token_path:'/fixture/token.json',login_command:'login-fixture'};
+  }},'');
+  flow.render();await flow.flush();
+  const tree=flow.render();
+  assert.match(content(tree),/Gmail 尚未登入.*\/fixture\/token\.json.*login-fixture/);
+  assert.equal(mailCard(tree),undefined);
+  assert.deepEqual(paths,['/gmail/status']);
+});
+
+test('Gmail explicit authorization sends once with scope and version, then retains the sent receipt',async()=>{
+  const {mountMail,switchSession}=await load();
+  let finish;
+  const calls=[];
+  const flow=mountMail({rest:async(path,options)=>{
+    calls.push({path,options});
+    if(options)return new Promise(resolve=>{finish=resolve;});
+    if(path==='/gmail/status')return gmailReady;
+    return {drafts:[mailDraft]};
+  }});
+  flow.render();await flow.flush();
+  const {act}=mailCard(flow.render());
+  assert.equal(calls.some(call=>call.options),false);
+  const sent=act(mailDraft,'send');
+  await act(mailDraft,'send');
+  const posts=calls.filter(call=>call.options);
+  assert.equal(posts.length,1);
+  assert.equal(posts[0].path,`/gmail/drafts/${mailDraft.id}/send`);
+  assert.equal(posts[0].options.method,'POST');
+  assert.deepEqual({...posts[0].options.body},{session_id:'chat-a',version:1});
+  finish({...mailDraft,version:2,status:'SENT',sent_message_id:'sent-receipt'});
+  await sent;
+  assert.equal(mailCard(flow.render()).draft.sent_message_id,'sent-receipt');
+  switchSession();flow.render();await flow.flush();
+  await act(mailDraft,'send');
+  assert.equal(calls.filter(call=>call.options).length,1);
+});
+
+test('Gmail draft edits save only the body and invalidate older approval versions',async()=>{
+  const {mountMail}=await load();
+  const posts=[];
+  const body='確認修改後的回覆內容。';
+  const updated={...mailDraft,version:2,body};
+  const flow=mountMail({rest:async(path,options)=>{
+    if(options){posts.push({path,body:{...options.body}});return updated;}
+    return path==='/gmail/status'?gmailReady:{drafts:[mailDraft]};
+  }});
+  flow.render();await flow.flush();
+  await mailCard(flow.render()).act(mailDraft,'edit',body);
+  const current=mailCard(flow.render());
+  assert.equal(current.draft.body,body);
+  await current.act(mailDraft,'send');
+  assert.deepEqual(posts,[{path:`/gmail/drafts/${mailDraft.id}/edit`,body:{session_id:'chat-a',version:1,body}}]);
+});
+
+test('Gmail reopening any dispatched draft blocks send and permits edits only after a definite rejection',async()=>{
+  for(const status of ['SENDING','SENT','SEND_UNKNOWN','SEND_REJECTED']){
+    const {mountMailCard}=await load();
+    const draft={...mailDraft,status,sent_message_id:status==='SENT'?'sent-receipt':null,
+      outgoing_message_id:'<stable-message@example.test>',error:status.startsWith('SEND_')?'Gmail 寄送失敗證據':null};
+    const tree=mountMailCard({draft,mailStatus:gmailReady,act:()=>assert.fail('render may not write')}).render();
+    assert.equal(findButton(tree,'授權寄出'),undefined);
+    assert.equal(Boolean(findButton(tree,'修改草稿')),status==='SEND_REJECTED');
+    assert.match(content(tree),/stable-message@example\.test/);
+    if(status==='SENT'){
+      assert.match(content(tree),/已寄出/);
+      assert.match(content(tree),/sent-receipt/);
+    }
+    if(status.startsWith('SEND_'))assert.match(content(tree),/Gmail 寄送失敗證據/);
+  }
+});
+
+test('Gmail rejected reply gets a new approval version only after a manual edit',async()=>{
+  const {mountMail}=await load();
+  const draft={...mailDraft,status:'SEND_REJECTED',version:2,error:'Gmail 已拒絕'};
+  const revised={...mailDraft,version:3,body:'修訂回覆'};
+  const sent={...revised,version:4,status:'SENT'};
+  const posts=[];
+  const flow=mountMail({rest:async(path,options)=>{
+    if(options){posts.push({path,body:{...options.body}});return path.endsWith('/edit')?revised:sent;}
+    return path==='/gmail/status'?gmailReady:{drafts:[draft]};
+  }});
+  flow.render();await flow.flush();
+  const original=mailCard(flow.render());
+  await original.act(draft,'send');
+  assert.deepEqual(posts,[]);
+  await original.act(draft,'edit',revised.body);
+  assert.deepEqual(posts,[{path:`/gmail/drafts/${draft.id}/edit`,body:{session_id:'chat-a',version:2,body:revised.body}}]);
+  const latest=mailCard(flow.render());
+  assert.equal(latest.draft.version,3);
+  assert.equal(latest.draft.status,'DRAFT');
+  await latest.act(draft,'send');
+  assert.equal(posts.length,1);
+  await latest.act(revised,'send');
+  assert.deepEqual(posts[1],{path:`/gmail/drafts/${draft.id}/send`,body:{session_id:'chat-a',version:3}});
+  assert.equal(mailCard(flow.render()).draft.status,'SENT');
+});
+
+test('Gmail send preflight failures recheck authorization and invalidate previous readiness',async()=>{
+  for(const problem of ['HTTP 401 GMAIL_UNAUTHORIZED','HTTP 503 GMAIL_CONFIG_UNAVAILABLE']){
+    const {mountMail}=await load();
+    let reads=0;
+    const blocked={state:'expired',ready:false,message:'Gmail 登入已過期',
+      token_path:'/fixture/oauth/token.json',login_command:'fixture-gmail-login'};
+    const flow=mountMail({rest:async(path,options)=>{
+      if(options)throw Error(problem);
+      if(path==='/gmail/status')return ++reads===1?gmailReady:blocked;
+      return {drafts:[mailDraft]};
+    }});
+    flow.render();await flow.flush();
+    await mailCard(flow.render()).act(mailDraft,'send');
+    assert.equal(mailCard(flow.render()).mailStatus,null);
+    await flow.flush();
+    const tree=flow.render();
+    assert.equal(reads,2);
+    assert.equal(mailCard(tree).mailStatus.ready,false);
+    assert.match(content(tree),/Gmail 登入已過期.*fixture-gmail-login/);
+  }
+});
+
+test('Gmail compact transcript expands the durable draft for its own conversation only',async()=>{
+  const {mountMail,switchSession}=await load({viewport:{width:768,height:1024,narrow:false}});
+  const calls=[];
+  const flow=mountMail({rest:async path=>{calls.push(path);return path==='/gmail/status'?gmailReady:mailDraft;}},mailDraft.id);
+  flow.render();await flow.flush();
+  let tree=flow.render();
+  assert.ok(findButton(tree,'展開 Gmail 草稿'));
+  assert.equal(mailCard(tree),undefined);
+  nodes(tree).find(node=>node.type==='dialog-shell').props.onOpenChange(true);
+  tree=flow.render();
+  assert.equal(mailCard(tree).draft.id,mailDraft.id);
+  assert.equal(mailCard(tree).docked,true);
+  assert.ok(calls.includes(`/gmail/drafts/${mailDraft.id}?session_id=chat-a`));
+  switchSession();assert.equal(mailCard(flow.render()),undefined);
+});
 
 test('compact review keeps unified diff and evidence in the scroller and the actions in a safe footer',async()=>{
   const {mountCard}=await load();

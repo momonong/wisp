@@ -20,6 +20,10 @@ class ProjectContextTests(unittest.TestCase):
             (repo / 'app.py').write_text('x = 1\n')
         self.Service = load_core()
         self.service = self.Service(self.root / 'state', launch=lambda t: None)
+        from wisp_test_core.gmail import GmailService
+        mail = patch('wisp_test_core.runtime.get_gmail_service',return_value=GmailService(self.root/'profile'))
+        mail.start()
+        self.addCleanup(mail.stop)
 
     def proposal(self, session, repo=None):
         return self.service.propose(session, repo or self.repo, {'objective': 'A real task',

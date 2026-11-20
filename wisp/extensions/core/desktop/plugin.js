@@ -21,6 +21,7 @@ const selectStyle={...touchTarget,width:'100%',background:'var(--ui-bg-secondary
 const footerStyle={flex:'0 0 auto',minWidth:0,maxHeight:'50%',overflowY:'auto',padding:'8px 12px',
   paddingBlockEnd:'max(12px, env(safe-area-inset-bottom, 0px))',borderTop:'1px solid var(--ui-stroke-secondary)',
   background:'var(--ui-bg-primary)'};
+const workflowStyle={color:'var(--ui-text-primary)',fontFamily:'inherit'};
 const active=new Set(['RUNNING','WAITING_APPROVAL','VERIFYING','CANCEL_REQUESTED']);
 
 export function objectivePreview(objective){
@@ -508,11 +509,27 @@ function useDialogFrame(open){
   return frame;
 }
 
-function Workflow({ctx,taskId,sessionId}){
-  useValue(host.state.focusedStoredSessionId);useValue(host.state.profile);useValue(host.state.focusedSessionProfile);useGatewayActivationEpoch();
+function useCompactLayout(){
   const viewport=useValue(host.state.viewport);
   const touch=typeof window!=='undefined'&&window.matchMedia?.('(any-pointer: coarse)')?.matches;
-  const compact=viewport.narrow||(viewport.width>0&&viewport.width<=900)||touch;
+  return viewport.narrow||(viewport.width>0&&viewport.width<=900)||touch;
+}
+
+function compactDialog({title,closeLabel='關閉任務',open,onOpenChange,frame,trigger,content}){
+  return h(Dialog,{open,onOpenChange},trigger,
+    open&&h(DialogContent,{showCloseButton:false,bodyClassName:'flex flex-1 flex-col overflow-hidden p-0',
+      'aria-describedby':undefined,
+      style:{...workflowStyle,width:'min(calc(100% - 16px), 760px)',height:'calc(100dvh - 16px)',
+        maxWidth:'none',maxHeight:'none',...frame}},
+      h('header',{style:{...box,display:'flex',justifyContent:'space-between',alignItems:'center',gap:'8px',flexShrink:0,
+        paddingBlockStart:'max(8px, env(safe-area-inset-top, 0px))'}},
+        h(DialogTitle,null,title),control(closeLabel,()=>onOpenChange(false))),
+      h('div',{style:{...taskLayout,flex:'1 1 auto'}},content)));
+}
+
+function Workflow({ctx,taskId,sessionId}){
+  useValue(host.state.focusedStoredSessionId);useValue(host.state.profile);useValue(host.state.focusedSessionProfile);useGatewayActivationEpoch();
+  const compact=useCompactLayout();
   const scope=currentScope();
   const key=JSON.stringify([scope.key,taskId,sessionId]);
   const [data,setData]=useState(null),[fetchError,setFetchError]=useState(null),[actionError,setActionError]=useState(null),
@@ -572,7 +589,6 @@ function Workflow({ctx,taskId,sessionId}){
       tasks===null&&!readError&&h('p',{role:'status',style:box},'正在讀取這個對話的任務…'),
       tasks?.length===0&&h('div',{style:box},h('p',null,'這個對話還沒有開發任務。'),h('p',{style:muted},'直接在聊天中描述要修正的問題。Wisp 會先列出可修改檔案與驗收方式，等你批准後再交給 OpenCode。'))):
     h('p',{style:box},'請開啟任務所屬的對話與 profile。');
-  const viewStyle={color:'var(--ui-text-primary)',fontFamily:'inherit'};
   const current=permitted&&(tasks?.find(task=>selection?.key===key&&selection.id===task.objective_id)??tasks?.[0]);
   const renderCard=(task,docked,before)=>h(TaskCard,{key:JSON.stringify([scope.key,task.objective_id]),
     task,act,busy,copyPatch,docked,before});
@@ -586,26 +602,185 @@ function Workflow({ctx,taskId,sessionId}){
       ...tasks.map(task=>h('option',{key:task.objective_id,value:task.objective_id},
         `${labels[task.status]??task.status} · ${objectivePreview(task.objective)}`)))));
   if(compact&&taskId){
-    const close=()=>setExpandedScope(null);
-    return h(Dialog,{open:dialogOpen,onOpenChange:open=>setExpandedScope(open&&permitted&&sameScope(scope)?key:null)},
-      current&&h('section',{style:box},
+    const trigger=current?h('section',{style:box},
         h('strong',null,objectivePreview(current.objective)),
         h('p',{style:muted},labels[current.status]??current.status),
-        h(DialogTrigger,{asChild:true},control('展開 Wisp 任務',undefined))),
-      !current&&messages,
-      dialogOpen&&h(DialogContent,{showCloseButton:false,bodyClassName:'flex flex-1 flex-col overflow-hidden p-0',
-        'aria-describedby':undefined,
-        style:{...viewStyle,width:'min(calc(100% - 16px), 760px)',height:'calc(100dvh - 16px)',
-          maxWidth:'none',maxHeight:'none',...frame}},
-        h('header',{style:{...box,display:'flex',justifyContent:'space-between',alignItems:'center',gap:'8px',flexShrink:0,
-          paddingBlockStart:'max(8px, env(safe-area-inset-top, 0px))'}},
-          h(DialogTitle,null,'Wisp 任務'),control('關閉任務',close)),
-        h('div',{style:{...taskLayout,flex:'1 1 auto'}},current?renderCard(current,true,messages):messages)));
+        h(DialogTrigger,{asChild:true},control('展開 Wisp 任務',undefined))):messages;
+    return compactDialog({title:'Wisp 任務',open:dialogOpen,frame,trigger,
+      onOpenChange:open=>setExpandedScope(open&&permitted&&sameScope(scope)?key:null),
+      content:dialogOpen&&current?renderCard(current,true,messages):messages});
   }
-  if(compact&&current)return h('div',{style:{...taskLayout,...viewStyle}},picker,
+  if(compact&&current)return h('div',{style:{...taskLayout,...workflowStyle}},picker,
     h('div',{style:{...taskLayout,flex:'1 1 0'}},renderCard(current,true,h('div',null,header,messages))));
-  return h('div',{style:{height:'100%',overflow:'auto',...viewStyle}},header,messages,
+  return h('div',{style:{height:'100%',overflow:'auto',...workflowStyle}},header,messages,
     ...(permitted?(tasks??[]):[]).map(task=>renderCard(task,false)));
+}
+
+const mailLabels={DRAFT:'草稿・尚未寄出',SENDING:'正在寄出',SENT:'已寄出',
+  SEND_UNKNOWN:'寄送結果待確認',SEND_REJECTED:'寄送未完成'};
+const mailBodyLimit=32000;
+const canEditMail=draft=>['DRAFT','SEND_REJECTED'].includes(draft.status);
+
+function gmailConfiguration(status,error,recheck){
+  const paths=[['用戶端設定檔',status?.client_path],['登入權杖檔',status?.token_path],['登入指令',status?.login_command]];
+  return h('section',{'aria-label':'Gmail 授權狀態',style:{...box,...wrap}},
+    h('strong',null,'Gmail 授權狀態'),
+    h('p',{role:error||status?.ready===false?'alert':'status'},error||status?.message||'正在檢查 Gmail 授權…'),
+    status&&status.state!=='ready'&&h('dl',null,...paths.filter(([,value])=>value).map(([label,value])=>
+      h('div',{key:label},h('dt',null,label),h('dd',{style:{margin:'0 0 6px'}},h('code',null,value))))),
+    control('重新檢查 Gmail 授權',recheck,{disabled:!error&&!status}));
+}
+
+export function MailCard({draft,mailStatus,act,busy,docked=false,before}){
+  const [edit,setEdit]=useState(null);
+  const editable=canEditMail(draft);
+  const editing=editable&&edit?.version===draft.version;
+  const actions=editable&&(editing?[
+    control('保存草稿',async()=>{
+      if(await act(draft,'edit',edit.body))setEdit(null);
+    },{key:'save',primary:true,disabled:busy||!edit.body.trim()||edit.body.length>mailBodyLimit}),
+    control('取消修改',()=>setEdit(null),{key:'discard',disabled:busy})
+  ]:[
+    draft.status==='DRAFT'&&control('授權寄出',()=>act(draft,'send'),{key:'send',primary:true,disabled:busy||mailStatus?.ready!==true}),
+    control('修改草稿',()=>setEdit({version:draft.version,body:draft.body}),{key:'edit',disabled:busy})
+  ]);
+  const body=h('div',{style:{...box,...wrap}},
+    h('p',{role:'status'},mailLabels[draft.status]??draft.status),
+    h('dl',null,
+      h('dt',{style:{fontWeight:600}},'收件人'),h('dd',{style:{margin:'0 0 8px'}},draft.recipient),
+      h('dt',{style:{fontWeight:600}},'原郵件串主旨'),h('dd',{style:{margin:'0 0 8px'}},draft.subject)),
+    editing?h('label',null,h('strong',null,'回覆正文'),
+      h(Textarea,{value:edit.body,maxLength:mailBodyLimit,rows:8,disabled:busy,autoFocus:true,
+        onChange:e=>setEdit({...edit,body:e.target.value}),style:{width:'100%',margin:'8px 0',fontSize:docked?'16px':undefined}})):
+      h('div',null,h('strong',null,'回覆正文'),h('pre',{style:{...wrap,whiteSpace:'pre-wrap',fontFamily:'inherit',fontSize:'inherit',
+        margin:'8px 0',padding:'10px',background:'var(--ui-bg-quaternary)',color:'var(--ui-text-primary)'}},draft.body)),
+    draft.status==='SEND_UNKNOWN'&&h('p',{role:'alert'},'請核對 Gmail 寄件備份與原郵件串。'),
+    draft.error&&h('p',{role:'alert'},draft.error),
+    draft.status==='SEND_REJECTED'&&h('p',null,'修改並保存草稿後，可重新授權新版本。'),
+    (draft.sent_message_id||draft.outgoing_message_id)&&details('Gmail 寄送收據',h('dl',null,
+      draft.sent_message_id&&h('div',null,h('dt',null,'Gmail 訊息 ID'),h('dd',{style:{margin:0}},h('code',null,draft.sent_message_id))),
+      draft.outgoing_message_id&&h('div',null,h('dt',null,'寄件 Message-ID'),h('dd',{style:{margin:0}},h('code',null,draft.outgoing_message_id)))),
+      draft.status!=='SENT'));
+  const label='Gmail 回覆草稿';
+  if(!docked)return h('article',{'aria-label':label},before,body,actions&&h('div',{style:{...actionsRow,padding:'0 14px 14px'}},actions));
+  return h('article',{'aria-label':label,style:taskLayout},
+    h('div',{role:'region','aria-label':'草稿內容',tabIndex:0,style:{...scrollArea,flex:'1 1 auto'}},before,body),
+    actions&&h('footer',{'aria-label':'Gmail 草稿操作',style:footerStyle},h('div',{style:{...actionsRow,marginTop:0}},actions)));
+}
+
+function GmailWorkflow({ctx,draftId,sessionId,configurationOnly=false}){
+  useValue(host.state.focusedStoredSessionId);useValue(host.state.profile);useValue(host.state.focusedSessionProfile);useGatewayActivationEpoch();
+  const compact=useCompactLayout();
+  const scope=currentScope();
+  const key=JSON.stringify([scope.key,draftId,sessionId,configurationOnly]);
+  const scoped=sameScope(scope);
+  const onTarget=!sessionId||(scoped&&scope.session===sessionId);
+  const permitted=!configurationOnly&&scoped&&onTarget;
+  const [authorization,setAuthorization]=useState(null),[refreshAuthorization,setRefreshAuthorization]=useState(0);
+  const [snapshot,setSnapshot]=useState(null),[readError,setReadError]=useState(null),[actionError,setActionError]=useState(null);
+  const [pending,setPending]=useState(null),[selection,setSelection]=useState(null),[expandedScope,setExpandedScope]=useState(null);
+  const operation=useRef(null),actionGeneration=useRef(0);
+  const dialogOpen=!!(compact&&draftId&&permitted&&expandedScope===key);
+  const frame=useDialogFrame(dialogOpen);
+  useEffect(()=>{setExpandedScope(null);},[key]);
+  useEffect(()=>{
+    if(!onTarget)return;
+    let alive=true;
+    const read=async()=>{
+      try{
+        const status=await ctx.rest('/gmail/status');
+        if(alive&&currentScope().key===scope.key)setAuthorization({key,status});
+      }catch(e){
+        if(alive&&currentScope().key===scope.key)setAuthorization({key,error:String(e.message??e).slice(0,1000)});
+      }
+    };
+    void read();
+    return()=>{alive=false;};
+  },[key,refreshAuthorization]);
+  useEffect(()=>{
+    if(!permitted)return;
+    let alive=true,polling=false;
+    const refresh=async()=>{
+      if(polling||!sameScope(scope))return;
+      polling=true;
+      const generation=actionGeneration.current;
+      try{
+        const path=draftId?`/gmail/drafts/${draftId}`:'/gmail/drafts';
+        const response=await ctx.rest(`${path}?session_id=${encodeURIComponent(scope.session)}`);
+        const rows=draftId?[response]:response.drafts;
+        if(alive&&sameScope(scope)&&generation===actionGeneration.current){
+          setSnapshot({key,drafts:rows.filter(draft=>draft?.session_id===scope.session&&(!draftId||draft.id===draftId))});
+          setReadError(null);
+        }
+      }catch(e){
+        if(alive&&sameScope(scope)&&generation===actionGeneration.current)setReadError({key,message:String(e.message??e).slice(0,1000)});
+      }finally{polling=false;}
+    };
+    void refresh();
+    const timer=setInterval(refresh,1500);
+    return()=>{alive=false;clearInterval(timer);};
+  },[key]);
+  const drafts=snapshot?.key===key?snapshot.drafts:null;
+  const status=authorization?.key===key?authorization.status:null;
+  const statusError=authorization?.key===key?authorization.error:null;
+  const busy=pending?.key===key;
+  const recheckAuthorization=()=>{
+    setAuthorization(null);
+    setRefreshAuthorization(value=>value+1);
+  };
+  const act=async(draft,action,text)=>{
+    const allowed=action==='edit'?canEditMail(draft):action==='send'&&draft.status==='DRAFT'&&status?.ready===true;
+    if(!allowed||!permitted||!sameScope(scope)||operation.current?.key===key||draft.session_id!==scope.session||
+      !/^[a-f0-9]{32}$/.test(draft.id)||!drafts?.some(row=>row.id===draft.id&&row.version===draft.version&&row.status===draft.status))return null;
+    const request={key};
+    operation.current=request;
+    setPending(request);
+    setActionError(null);
+    actionGeneration.current++;
+    try{
+      const body={session_id:scope.session,version:draft.version};
+      if(action==='edit')body.body=text;
+      const updated=await ctx.rest(`/gmail/drafts/${draft.id}/${action}`,{method:'POST',body});
+      if(!sameScope(scope)||updated?.id!==draft.id||updated.session_id!==scope.session)return null;
+      setSnapshot(previous=>previous?.key===key?{key,drafts:previous.drafts.map(row=>row.id===updated.id?updated:row)}:previous);
+      return updated;
+    }catch(e){
+      if(sameScope(scope))setActionError({key,message:actionFailure(e)});
+      return null;
+    }finally{
+      if(action==='send'&&sameScope(scope))recheckAuthorization();
+      actionGeneration.current++;
+      if(operation.current===request)operation.current=null;
+      setPending(current=>current===request?null:current);
+    }
+  };
+  const current=permitted&&(drafts?.find(draft=>selection?.key===key&&selection.id===draft.id)??drafts?.[0]);
+  const wrongScope=h('p',{style:box},'請開啟草稿所屬的對話與 profile。');
+  const configuration=onTarget&&gmailConfiguration(status,statusError,recheckAuthorization);
+  if(configurationOnly)return configuration||wrongScope;
+  const messages=h('div',null,configuration,!permitted&&wrongScope,
+    readError?.key===key&&h('p',{role:'alert',style:{...box,...wrap}},`無法讀取 Gmail 草稿。 ${readError.message}`),
+    actionError?.key===key&&h('p',{role:'alert',style:{...box,...wrap}},`Gmail 操作未完成。 ${actionError.message}`),
+    permitted&&!drafts&&readError?.key!==key&&h('p',{role:'status',style:box},'正在讀取 Gmail 草稿…'),
+    drafts?.length===0&&h('p',{style:box},'這個對話沒有 Gmail 回覆草稿。'));
+  const renderCard=(draft,docked,before)=>h(MailCard,{key:JSON.stringify([key,draft.id]),draft,docked,busy,act,before,mailStatus:status});
+  if(compact&&draftId){
+    const trigger=current?h('section',{style:{...box,...wrap}},
+      h('strong',null,current.subject),h('p',{style:muted},mailLabels[current.status]??current.status),
+      h(DialogTrigger,{asChild:true},control('展開 Gmail 草稿',undefined))):messages;
+    return compactDialog({title:'Wisp Gmail',closeLabel:'關閉草稿',open:dialogOpen,frame,trigger,
+      onOpenChange:open=>setExpandedScope(open&&permitted&&sameScope(scope)?key:null),
+      content:dialogOpen&&current?renderCard(current,true,messages):messages});
+  }
+  if(compact&&current){
+    const picker=drafts.length>1&&h('label',{style:{...box,display:'block',flexShrink:0}},'選擇草稿',
+      h('select',{'aria-label':'選擇 Gmail 草稿',value:current.id,disabled:busy,style:selectStyle,onChange:e=>setSelection({key,id:e.target.value})},
+      ...drafts.map(draft=>h('option',{key:draft.id,value:draft.id},draft.subject))));
+    return h('div',{style:{...taskLayout,...workflowStyle}},picker,
+      h('div',{style:{...taskLayout,flex:'1 1 0'}},renderCard(current,true,messages)));
+  }
+  return h('div',{style:{height:'100%',overflow:'auto',...workflowStyle}},messages,
+    ...(permitted?(drafts??[]):[]).map(draft=>renderCard(draft,false)));
 }
 
 export default {
@@ -615,5 +790,10 @@ export default {
     ctx.register({id:'task-card',area:TRANSCRIPT_DIRECTIVE_AREA,data:{name:'wisp-task',render:({attrs,sessionId})=>
       /^[a-f0-9]{32}$/.test(attrs.id??'')?h(Workflow,{ctx,taskId:attrs.id,sessionId}):null}});
     ctx.register({id:'composer-draft',area:'composer.middleware',order:0,data:{handler:draft=>composerDraft(ctx,draft)}});
+    ctx.register({id:'gmail',area:'panes',title:'Wisp Gmail',data:{placement:'right',width:'380px'},render:()=>h(GmailWorkflow,{ctx})});
+    ctx.register({id:'mail-card',area:TRANSCRIPT_DIRECTIVE_AREA,data:{name:'wisp-mail',render:({attrs,sessionId})=>{
+      if(attrs.id===undefined)return h(GmailWorkflow,{ctx,sessionId,configurationOnly:true});
+      return /^[a-f0-9]{32}$/.test(attrs.id)?h(GmailWorkflow,{ctx,draftId:attrs.id,sessionId}):null;
+    }}});
   }
 };

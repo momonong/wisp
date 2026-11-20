@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 from pathlib import Path
+import sqlite3
 import sys
 from typing import Literal
 
@@ -57,6 +58,51 @@ class ReviewInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     session_id: str = Field(min_length=1, max_length=256)
     text: str = Field(min_length=1, max_length=8000)
+
+
+class MailVersion(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    session_id: str = Field(min_length=1, max_length=256)
+    version: int = Field(ge=1, strict=True)
+
+
+class MailEdit(MailVersion):
+    body: str = Field(min_length=1, max_length=32000)
+
+
+def mail_call(operation, *args):
+    try:
+        return operation(*args)
+    except ValueError as error:
+        code = 404 if str(error) == 'GMAIL_DRAFT_NOT_FOUND' else 409
+        raise HTTPException(status_code=code, detail=str(error)) from None
+    except (sqlite3.Error, OSError):
+        raise HTTPException(status_code=503, detail='無法讀寫 Wisp Gmail 草稿，請檢查 profile 路徑與權限。') from None
+
+
+@router.get('/gmail/status')
+def gmail_status():
+    return mail_call(runtime.get_gmail_service().status)
+
+
+@router.get('/gmail/drafts')
+def gmail_drafts(session_id: str = Query(min_length=1, max_length=256)):
+    return {'drafts':mail_call(runtime.get_gmail_service().list_drafts, session_id)}
+
+
+@router.get('/gmail/drafts/{draft_id}')
+def gmail_draft(draft_id: str, session_id: str = Query(min_length=1, max_length=256)):
+    return mail_call(runtime.get_gmail_service().get_draft, session_id, draft_id)
+
+
+@router.post('/gmail/drafts/{draft_id}/edit')
+def gmail_edit(draft_id: str, body: MailEdit):
+    return mail_call(runtime.get_gmail_service().edit_draft, body.session_id, draft_id, body.version, body.body)
+
+
+@router.post('/gmail/drafts/{draft_id}/send')
+def gmail_approve_send(draft_id: str, body: MailVersion):
+    return mail_call(runtime.get_gmail_service().approve_send, body.session_id, draft_id, body.version)
 
 
 @router.post('/review-input')

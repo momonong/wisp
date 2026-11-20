@@ -5,6 +5,7 @@ author: Wisp
 provides_tools:
   - wisp_propose
   - wisp_status
+  - wisp_gmail
 provides_hooks:
   - pre_llm_call
   - pre_tool_call

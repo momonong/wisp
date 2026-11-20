@@ -1,0 +1,35 @@
+{
+  "searched": [
+    "subject:會議改期"
+  ],
+  "thread_formats": [
+    "full"
+  ],
+  "oauth_refreshes": 1,
+  "sent": [
+    {
+      "threadId": "fixture-thread-1",
+      "to": "last@example.invalid",
+      "subject": "會議改期｜合成驗收",
+      "inReplyTo": "<fixture-message-2@example.invalid>",
+      "references": "<fixture-message-1@example.invalid> <fixture-message-2@example.invalid>",
+      "body": "收到，確認改到週五上午十點，謝謝。"
+    }
+  ],
+  "model_tools": [
+    "wisp_gmail"
+  ],
+  "zero_send_checkpoints": {
+    "credentials_missing": 0,
+    "model_draft_proposed": 0,
+    "card_rendered": 0,
+    "edited_and_saved": 0,
+    "page_reloaded": 0,
+    "model_send_refused": 0
+  },
+  "gui_send_requests": 1,
+  "model_send_access": "refused",
+  "terminal_in_mail_session": "blocked",
+  "reopened_sent_status": true,
+  "no_send_after_reopen": true
+}
