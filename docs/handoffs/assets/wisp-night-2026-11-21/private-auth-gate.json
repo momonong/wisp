@@ -1,0 +1,1 @@
+{"hermes_commit": "caafe5389ae585ef77387a962aee05b1bcf17029", "loopback_health_status": 200, "auth_required": true, "anonymous_tasks_loopback_status": 401, "anonymous_tasks_https_asgi_status": 401, "official_password_login_https_asgi_status": 200, "authenticated_identity_https_asgi_status": 200, "authenticated_tasks_https_asgi_status": 200, "initial_tasks": 0}
