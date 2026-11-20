@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
 
-async function load({revealPane}={}){
+async function load({revealPane,viewport={width:1400,height:900,narrow:false},touch=false}={}){
   let session='chat-a',epoch=1;
   let hookIndex=0;
   const states=[],effects=[],pendingEffects=[],timers=new Set();
@@ -21,9 +21,11 @@ async function load({revealPane}={}){
   };
   const useRef=initial=>useState({current:initial})[0];
   const atom=get=>({get});
-  const sdk={host:{revealPane,state:{focusedStoredSessionId:atom(()=>session),profile:atom(()=>''),focusedSessionProfile:atom(()=>'')}},gatewayActivationEpoch:()=>epoch,
-    useGatewayActivationEpoch:()=>epoch,useValue:a=>a.get(),Button:'button',Textarea:'textarea',TRANSCRIPT_DIRECTIVE_AREA:'transcript.directives'};
-  const context=vm.createContext({console,crypto:webcrypto,setTimeout,clearTimeout,setInterval:fn=>{timers.add(fn);return fn;},clearInterval:fn=>timers.delete(fn),URLSearchParams});
+  const sdk={host:{revealPane,state:{focusedStoredSessionId:atom(()=>session),profile:atom(()=>''),focusedSessionProfile:atom(()=>''),viewport:atom(()=>viewport)}},gatewayActivationEpoch:()=>epoch,
+    useGatewayActivationEpoch:()=>epoch,useValue:a=>a.get(),Button:'button',Textarea:'textarea',TRANSCRIPT_DIRECTIVE_AREA:'transcript.directives',
+    Dialog:'dialog-shell',DialogContent:'dialog-content',DialogTitle:'dialog-title',DialogTrigger:'dialog-trigger'};
+  const window={matchMedia:()=>({matches:touch})};
+  const context=vm.createContext({console,crypto:webcrypto,window,setTimeout,clearTimeout,setInterval:fn=>{timers.add(fn);return fn;},clearInterval:fn=>timers.delete(fn),URLSearchParams});
   const jsx=(type,props,...children)=>({type,props:{...props,children:children.length?children:props?.children}});
   const modules={
     '@hermes/plugin-sdk':new vm.SyntheticModule(Object.keys(sdk),function(){for(const[k,v]of Object.entries(sdk))this.setExport(k,v);},{context}),
@@ -39,6 +41,9 @@ async function load({revealPane}={}){
   return {api:module.namespace,switchSession:()=>{session='chat-b';epoch++;},mount:ctx=>{
     const contributions=[];module.namespace.default.register({...ctx,register:c=>contributions.push(c)});
     return mountElement(contributions[0].render());
+  },mountDirective:(ctx,id)=>{
+    const contributions=[];module.namespace.default.register({...ctx,register:c=>contributions.push(c)});
+    return mountElement(contributions[1].data.render({attrs:{id},sessionId:session}));
   },mountOverview:ctx=>mountElement({type:module.namespace.SourceOverview,props:{ctx}}),
     mountCard:props=>mountElement({type:module.namespace.TaskCard,props}),
     mountNotes:props=>mountElement({type:module.namespace.TaskNotes,props})};
@@ -347,6 +352,101 @@ const baseTask={objective_id:'fixture',session_id:'chat-a',objective:'避免重�
   requests:[],permissions:[],checks:[],events:[],capabilities:developmentReady};
 const acceptance=[{steps:'連按儲存兩次',expected:'只送出一次',command_id:'test'}];
 const findButton=(tree,label)=>nodes(tree).find(node=>node.type==='button'&&content(node)===label);
+const controls=tree=>nodes(tree).find(node=>node.type==='footer'&&node.props['aria-label']==='任務操作');
+
+test('compact review keeps unified diff and evidence in the scroller and the actions in a safe footer',async()=>{
+  const {mountCard}=await load();
+  const patch='--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-original\n+'+'long'.repeat(200)+'\n';
+  const task={...baseTask,status:'REVIEW',changes:['app.py'],diff:patch,checks:[{
+    id:'test',version:2,fingerprint:'candidate',exit_code:0,stdout:'PASS',
+  }],candidate_fingerprint:'candidate'};
+  const act=async()=>{};
+  const tree=mountCard({task,act,docked:true}).render();
+  const viewport=nodes(tree).find(node=>node.props?.['aria-label']==='任務內容');
+  const footer=controls(tree);
+  assert.equal(viewport.props.style.overflowY,'auto');
+  assert.ok(!nodes(viewport).includes(footer));
+  assert.match(footer.props.style.paddingBlockEnd,/safe-area-inset-bottom/);
+  const button=findButton(footer,'批准套用');
+  assert.equal(button.props.style.minWidth,'44px');
+  assert.equal(button.props.style.minHeight,'44px');
+  assert.ok(findButton(footer,'繼續調整'));
+  const unified=nodes(viewport).find(node=>node.type==='pre'&&node.props.children.includes(patch));
+  assert.equal(unified.props.style.whiteSpace,'pre-wrap');
+  assert.equal(unified.props.style.overflowWrap,'anywhere');
+  assert.match(content(viewport),/PASS/);
+});
+
+test('compact source preview and final apply stay distinct and use the current approval version',async()=>{
+  const {mountCard}=await load();
+  const task={...baseTask,status:'ACCEPTED',completion:{}};
+  const calls=[];
+  const preview={objective_id:task.objective_id,approval_version:2,token:'a'.repeat(64),ready:true,
+    repo:'/fixture',files:['app.py'],conflicts:[]};
+  const act=async(current,action,extra)=>{
+    calls.push([current.approval_version,action,extra]);
+    return action==='preview_apply'?preview:task;
+  };
+  const flow=mountCard({task,act,docked:true});
+  const footer=()=>controls(flow.render());
+  assert.equal(findButton(footer(),'確認套回這些檔案'),undefined);
+  await findButton(footer(),'預覽套回範圍').props.onClick();
+  assert.equal(findButton(footer(),'確認套回這些檔案').props.disabled,false);
+  task.approval_version=3;
+  assert.ok(findButton(footer(),'確認套回這些檔案')?.props.disabled??true);
+  assert.deepEqual(calls,[[2,'preview_apply',undefined]]);
+});
+
+test('compact approval footer displays the exact pending command before sending its ID and version',async()=>{
+  const {mountCard}=await load();
+  const task={...baseTask,status:'WAITING_APPROVAL',permissions:[
+    {id:'first',version:2,decision:'pending',argv:['node','first.js']},
+    {id:'second',version:2,decision:'pending',argv:['node','second.js']},
+    {id:'stale',version:1,decision:'pending',argv:['node','stale.js']}]};
+  const calls=[];
+  const flow=mountCard({task,docked:true,act:async(current,action,extra)=>{calls.push([current.approval_version,action,extra]);}});
+  let footer=controls(flow.render());
+  assert.match(content(footer),/first\.js/);
+  const select=nodes(footer).find(node=>node.type==='select');
+  select.props.onChange({target:{value:'second'}});
+  footer=controls(flow.render());
+  assert.match(content(footer),/\["node","second\.js"\]/);
+  assert.doesNotMatch(content(footer),/stale\.js/);
+  await findButton(footer,'允許這次命令').props.onClick();
+  assert.deepEqual(calls.map(([version,action,extra])=>[version,action,{...extra}]),[[2,'check',{request_id:'second',allow:true}]]);
+});
+
+test('iPad portrait pane shows one task and can switch to another card in the same chat',async()=>{
+  const {mount}=await load({viewport:{width:820,height:1180,narrow:false}});
+  const second={...baseTask,objective_id:'task-2',objective:'另一個任務'};
+  const flow=mount({rest:async()=>({tasks:[baseTask,second]})});
+  flow.render();await flow.flush();
+  let tree=flow.render();
+  assert.equal(nodes(tree).filter(node=>node.props?.task).length,1);
+  assert.equal(card(tree).docked,true);
+  const picker=nodes(tree).find(node=>node.type==='select'&&node.props['aria-label']==='選擇任務');
+  picker.props.onChange({target:{value:second.objective_id}});
+  tree=flow.render();
+  assert.equal(card(tree).task.objective_id,second.objective_id);
+});
+
+test('iPad landscape transcript expands the same task in the SDK dialog and closes on focus change',async()=>{
+  const {mountDirective,switchSession}=await load({viewport:{width:1180,height:820,narrow:false},touch:true});
+  const task={...baseTask,objective_id:'d'.repeat(32)};
+  const paths=[];
+  const flow=mountDirective({rest:async path=>{paths.push(path);return task;}},task.objective_id);
+  flow.render();await flow.flush();
+  let tree=flow.render();
+  assert.ok(findButton(tree,'展開 Wisp 任務'));
+  assert.equal(card(tree),undefined);
+  nodes(tree).find(node=>node.type==='dialog-shell').props.onOpenChange(true);
+  tree=flow.render();
+  assert.equal(card(tree).docked,true);
+  assert.equal(card(tree).task.objective_id,task.objective_id);
+  assert.deepEqual(paths,[`/tasks/${task.objective_id}?session_id=chat-a`]);
+  switchSession();
+  assert.equal(card(flow.render()),undefined);
+});
 
 test('goal draft displays both spec tiers, required actions, and a ready-only start gate',async()=>{
   const {mountCard}=await load();const calls=[];

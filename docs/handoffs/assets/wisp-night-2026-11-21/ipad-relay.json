@@ -1,0 +1,270 @@
+{
+  "contexts": "Chromium desktop and independent iPad emulation",
+  "before": [
+    {
+      "patch_sha256": "b7e21d6e6613ce07e373b47412d9ff962d07d28bb69a3531dc2e484392667637",
+      "test_sha256": "5c7d94a69e202b75985efc9efcd8aa2bbc99f21471ba0e5a52e5e378d2ed271e",
+      "round": 2,
+      "applied": false,
+      "dimensions": {
+        "clientWidth": 916,
+        "scrollWidth": 916,
+        "whiteSpace": "pre"
+      },
+      "archive_patch_sha256": "20e5d1507e62fbfc2ebaa8838145b2782dce542310b35ab9a6f8c240f994bc6a",
+      "archive_test_sha256": "94d8f6ae96472e0177d1a197931d9ce0710dcd4d08b31ccde7b19d12c9514027",
+      "touch_points": 0,
+      "standalone_display_mode": false,
+      "apply_hit_area": {
+        "width": 80,
+        "height": 44
+      }
+    },
+    {
+      "patch_sha256": "b7e21d6e6613ce07e373b47412d9ff962d07d28bb69a3531dc2e484392667637",
+      "test_sha256": "5c7d94a69e202b75985efc9efcd8aa2bbc99f21471ba0e5a52e5e378d2ed271e",
+      "round": 2,
+      "applied": false,
+      "dimensions": {
+        "clientWidth": 715,
+        "scrollWidth": 715,
+        "whiteSpace": "pre-wrap"
+      },
+      "archive_patch_sha256": "20e5d1507e62fbfc2ebaa8838145b2782dce542310b35ab9a6f8c240f994bc6a",
+      "archive_test_sha256": "94d8f6ae96472e0177d1a197931d9ce0710dcd4d08b31ccde7b19d12c9514027",
+      "touch_points": 1,
+      "standalone_display_mode": false,
+      "apply_hit_area": {
+        "width": 80.00000381469727,
+        "height": 44
+      }
+    }
+  ],
+  "reopened": [
+    {
+      "patch_sha256": "b7e21d6e6613ce07e373b47412d9ff962d07d28bb69a3531dc2e484392667637",
+      "test_sha256": "5c7d94a69e202b75985efc9efcd8aa2bbc99f21471ba0e5a52e5e378d2ed271e",
+      "round": 2,
+      "applied": true,
+      "dimensions": {
+        "clientWidth": 916,
+        "scrollWidth": 916,
+        "whiteSpace": "pre"
+      },
+      "archive_patch_sha256": "20e5d1507e62fbfc2ebaa8838145b2782dce542310b35ab9a6f8c240f994bc6a",
+      "archive_test_sha256": "94d8f6ae96472e0177d1a197931d9ce0710dcd4d08b31ccde7b19d12c9514027",
+      "touch_points": 0,
+      "standalone_display_mode": false,
+      "hit_areas": {}
+    },
+    {
+      "patch_sha256": "b7e21d6e6613ce07e373b47412d9ff962d07d28bb69a3531dc2e484392667637",
+      "test_sha256": "5c7d94a69e202b75985efc9efcd8aa2bbc99f21471ba0e5a52e5e378d2ed271e",
+      "round": 2,
+      "applied": true,
+      "dimensions": {
+        "clientWidth": 715,
+        "scrollWidth": 715,
+        "whiteSpace": "pre-wrap"
+      },
+      "archive_patch_sha256": "20e5d1507e62fbfc2ebaa8838145b2782dce542310b35ab9a6f8c240f994bc6a",
+      "archive_test_sha256": "94d8f6ae96472e0177d1a197931d9ce0710dcd4d08b31ccde7b19d12c9514027",
+      "touch_points": 1,
+      "standalone_display_mode": false,
+      "hit_areas": {}
+    }
+  ],
+  "portrait": {
+    "root": {
+      "x": 0,
+      "y": 0,
+      "width": 768,
+      "height": 1024,
+      "top": 0,
+      "right": 768,
+      "bottom": 1024,
+      "left": 0
+    },
+    "dialog": {
+      "x": 8,
+      "y": 8,
+      "width": 752,
+      "height": 1008,
+      "top": 8,
+      "right": 760,
+      "bottom": 1016,
+      "left": 8
+    },
+    "inner_height": 1024,
+    "screen_orientation": "portrait-primary",
+    "visual_viewport": {
+      "width": 768,
+      "height": 1024,
+      "offset_top": 0,
+      "scale": 1
+    },
+    "scroll_before": 0,
+    "scroll_top": 1702.6666259765625,
+    "scroll_height": 2566,
+    "client_height": 863,
+    "footer_before": {
+      "x": 8.666666984558105,
+      "y": 950.6666870117188,
+      "width": 750.6666870117188,
+      "height": 64.66667175292969,
+      "top": 950.6666870117188,
+      "right": 759.3333539962769,
+      "bottom": 1015.3333587646484,
+      "left": 8.666666984558105
+    },
+    "footer_after": {
+      "x": 8.666666984558105,
+      "y": 950.6666870117188,
+      "width": 750.6666870117188,
+      "height": 64.66667175292969,
+      "top": 950.6666870117188,
+      "right": 759.3333539962769,
+      "bottom": 1015.3333587646484,
+      "left": 8.666666984558105
+    },
+    "card": {
+      "x": 8.666666984558105,
+      "y": 87.33333587646484,
+      "width": 750.6666870117188,
+      "height": 928,
+      "top": 87.33333587646484,
+      "right": 759.3333539962769,
+      "bottom": 1015.3333358764648,
+      "left": 8.666666984558105
+    },
+    "footer_bottom_gap": 0.6666412353515625,
+    "passed": true,
+    "viewport": {
+      "width": 768,
+      "height": 1024
+    },
+    "viewport_bottom_gap": 8.666641235351562,
+    "footer_y_after_diff_scroll": 950.6666870117188
+  },
+  "landscape": {
+    "root": {
+      "x": 0,
+      "y": 0,
+      "width": 1024,
+      "height": 768,
+      "top": 0,
+      "right": 1024,
+      "bottom": 768,
+      "left": 0
+    },
+    "dialog": {
+      "x": 132,
+      "y": 8,
+      "width": 760,
+      "height": 752,
+      "top": 8,
+      "right": 892,
+      "bottom": 760,
+      "left": 132
+    },
+    "inner_height": 768,
+    "screen_orientation": "landscape-primary",
+    "visual_viewport": {
+      "width": 1024,
+      "height": 768,
+      "offset_top": 0,
+      "scale": 1
+    },
+    "scroll_before": 0,
+    "scroll_top": 1958.6666259765625,
+    "scroll_height": 2566,
+    "client_height": 607,
+    "footer_before": {
+      "x": 132.6666717529297,
+      "y": 694.6666870117188,
+      "width": 758.6666870117188,
+      "height": 64.66667175292969,
+      "top": 694.6666870117188,
+      "right": 891.3333587646484,
+      "bottom": 759.3333587646484,
+      "left": 132.6666717529297
+    },
+    "footer_after": {
+      "x": 132.6666717529297,
+      "y": 694.6666870117188,
+      "width": 758.6666870117188,
+      "height": 64.66667175292969,
+      "top": 694.6666870117188,
+      "right": 891.3333587646484,
+      "bottom": 759.3333587646484,
+      "left": 132.6666717529297
+    },
+    "card": {
+      "x": 132.6666717529297,
+      "y": 87.33333587646484,
+      "width": 758.6666870117188,
+      "height": 672,
+      "top": 87.33333587646484,
+      "right": 891.3333587646484,
+      "bottom": 759.3333358764648,
+      "left": 132.6666717529297
+    },
+    "footer_bottom_gap": 0.6666412353515625,
+    "passed": true,
+    "viewport": {
+      "width": 1024,
+      "height": 768
+    },
+    "viewport_bottom_gap": 8.666641235351562,
+    "footer_y_after_diff_scroll": 694.6666870117188
+  },
+  "source": {
+    "task": "7773b2fd265da5d7",
+    "chat": "86aff3392db03cb4",
+    "integration": "APPLIED",
+    "files_applied": [
+      "save-button.mjs",
+      "save-button.test.mjs"
+    ],
+    "source_files": {
+      "README.md": "8d5cf276d3223fb86cd4c098f14591a153e7bba54f6011459f549deafdc98311",
+      "index.html": "59925a43d5379dcd2527bc1ecf3d5147a54cc7eab1efae91c922aaf7f3929c71",
+      "save-button.mjs": "26571d8fba9cfe9170e18f1c0696f2180f066d208b2e1281bb92b87526eefad6",
+      "save-button.test.mjs": "07b76c3fb8c3d3b41d46712edac411b1804bfa8667ac5e440da2ca38c4182d82"
+    },
+    "same_as_candidate": true,
+    "current": {
+      "round": 2,
+      "diff_hash": "b7e21d6e6613ce07",
+      "candidate_fingerprint": "854279defddc44f53f507e55e9d656fc1b9074bd56d603d72f7f0fdfd642ca23",
+      "checks": [
+        {
+          "id": "test",
+          "version": 2,
+          "exit_code": 0,
+          "stdout": "✔ single save (4.498596ms)\n✔ double click during save submits once (3.162081ms)\n✔ failed save reports the retry prompt and can be retried (1.438292ms)\nℹ tests 3\nℹ suites 0\nℹ pass 3\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 53.468491\n",
+          "stderr": "",
+          "code": ""
+        }
+      ]
+    },
+    "history": [
+      {
+        "round": 1,
+        "diff_hash": "20e5d1507e62fbfc",
+        "checks": [
+          {
+            "id": "test",
+            "version": 1,
+            "exit_code": 0,
+            "stdout": "✔ single save (7.626038ms)\n✔ double click during save submits once (0.483153ms)\nℹ tests 2\nℹ suites 0\nℹ pass 2\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 95.488305\n",
+            "stderr": "",
+            "code": ""
+          }
+        ]
+      }
+    ],
+    "fresh_source_node_pass": 3,
+    "independent_retry_check": "passed"
+  }
+}

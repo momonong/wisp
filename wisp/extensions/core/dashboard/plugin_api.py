@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 # Dashboard and agent loaders use different module names. State is in SQLite,
@@ -17,7 +17,13 @@ if name not in sys.modules:
     package = importlib.util.module_from_spec(spec); sys.modules[name] = package; spec.loader.exec_module(package)
 runtime = importlib.import_module(name + '.runtime')
 get_service = runtime.get_service
-router = APIRouter()
+
+
+def private_response(response: Response):
+    response.headers['Cache-Control'] = 'private, no-store'
+
+
+router = APIRouter(dependencies=[Depends(private_response)])
 
 
 @router.get('/overview')

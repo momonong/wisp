@@ -48,7 +48,9 @@ class PluginTests(unittest.TestCase):
         self.assertEqual(client.post('/action',json=payload).status_code,200)
         self.assertEqual(client.post('/action',json=payload).status_code,409)
         self.assertEqual(len(self.launched),1)
-        self.assertEqual(client.get('/tasks',params={'session_id':'chat-b'}).json()['tasks'],[])
+        listing = client.get('/tasks', params={'session_id':'chat-b'})
+        self.assertEqual(listing.json()['tasks'], [])
+        self.assertIn('no-store', listing.headers.get('cache-control', ''))
 
     def test_rest_apply_preview_confirm_reopen_rollback_and_project_sharing(self):
         from fastapi import FastAPI

@@ -1,5 +1,6 @@
 import { createElement as h, useEffect, useRef, useState } from 'react';
-import { host, useValue, Button, Textarea, gatewayActivationEpoch, useGatewayActivationEpoch, TRANSCRIPT_DIRECTIVE_AREA } from '@hermes/plugin-sdk';
+import { host, useValue, Button, Textarea, Dialog, DialogContent, DialogTitle, DialogTrigger,
+  gatewayActivationEpoch, useGatewayActivationEpoch, TRANSCRIPT_DIRECTIVE_AREA } from '@hermes/plugin-sdk';
 
 const labels={DRAFT:'草稿・尚未開工',PROPOSED:'等你批准',RUNNING:'OpenCode 開發中',VERIFYING:'離線驗證中',WAITING_APPROVAL:'等待命令批准',REVIEW:'等待你驗收',ACCEPTED:'候選已接受',
   REJECTED:'提案已拒絕',FAILED:'執行未通過',CANCEL_REQUESTED:'已要求取消',PROCESS_TERMINATED:'程序已停止',TERMINATION_UNKNOWN:'結果尚未確認'};
@@ -12,6 +13,14 @@ const box={padding:'14px',borderBottom:'1px solid var(--ui-stroke-secondary)',fo
 const muted={color:'var(--ui-text-secondary)'};
 const wrap={overflowWrap:'anywhere'};
 const actionsRow={display:'flex',gap:'8px',marginTop:'12px',flexWrap:'wrap'};
+const touchTarget={minWidth:'44px',minHeight:'44px',maxWidth:'100%',whiteSpace:'normal'};
+const scrollArea={minWidth:0,minHeight:0,overflowY:'auto',overflowX:'hidden'};
+const taskLayout={display:'flex',flexDirection:'column',height:'100%',minHeight:0,minWidth:0,overflow:'hidden'};
+const selectStyle={...touchTarget,width:'100%',background:'var(--ui-bg-secondary)',color:'inherit',
+  padding:'8px',border:'1px solid var(--ui-stroke-secondary)'};
+const footerStyle={flex:'0 0 auto',minWidth:0,maxHeight:'50%',overflowY:'auto',padding:'8px 12px',
+  paddingBlockEnd:'max(12px, env(safe-area-inset-bottom, 0px))',borderTop:'1px solid var(--ui-stroke-secondary)',
+  background:'var(--ui-bg-primary)'};
 const active=new Set(['RUNNING','WAITING_APPROVAL','VERIFYING','CANCEL_REQUESTED']);
 
 export function objectivePreview(objective){
@@ -134,8 +143,9 @@ function actionFailure(error){
   ];
   return `${code}。${hints.find(([match])=>code.includes(match))?.[1]??'請先核對任務狀態與收據；若結果尚未確認，不要重複送出。'}`;
 }
-function control(label,onClick,{primary=false,disabled=false,...props}={}){
-  return h(Button,{type:'button',variant:primary?'default':'secondary',size:'touch',onClick,disabled,...props},label);
+function control(label,onClick,{primary=false,disabled=false,style,...props}={}){
+  return h(Button,{type:'button',variant:primary?'default':'secondary',size:'touch',onClick,disabled,
+    style:{...touchTarget,...style},...props},label);
 }
 function details(title,children,open=false){return h('details',{open,style:{marginTop:'12px'}},h('summary',{style:{cursor:'pointer',fontWeight:600}},title),children);}
 
@@ -241,13 +251,14 @@ function checkDetails(checks,open){
     h('strong',null,`${check.id}：${check.exit_code===0?'通過':'未通過'}（exit ${check.exit_code??'未知'}）`),checkOutput(check)))),open);
 }
 
-function roundDetails(record,open,feedback=record.feedback){
+function roundDetails(record,open,feedback=record.feedback,docked=false){
   const {changes=[],checks=[],diff}=record;
   return h('div',null,
     feedback&&h('p',{style:{...wrap,whiteSpace:'pre-wrap'}},'本輪回饋',h('br'),feedback),
     h('strong',null,`修改檔案（${changes.length}）`),
     changes.length>0?fileList(changes):h('p',{style:muted},'沒有檔案變更。'),
-    diff&&details('候選 Diff',h('pre',{style:{whiteSpace:'pre',overflow:'auto',maxHeight:'360px',fontSize:'12px',
+    diff&&details(docked?'候選 Diff（Unified）':'候選 Diff',h('pre',{style:{whiteSpace:docked?'pre-wrap':'pre',overflowWrap:docked?'anywhere':undefined,
+      overflow:docked?'visible':'auto',maxHeight:docked?undefined:'360px',fontSize:'12px',
       background:'var(--ui-bg-quaternary)',padding:'10px'}},diff),open),
     checkDetails(checks,open));
 }
@@ -278,10 +289,20 @@ function goalSpecification(task,fields){
     })));
 }
 
-export function TaskCard({task,act,busy,copyPatch}){
+export function TaskCard({task,act,busy,copyPatch,docked=false,before}){
   const [feedback,setFeedback]=useState('');
-  const [preview,setPreview]=useState(null),[project,setProject]=useState(null),[confirmUndo,setConfirmUndo]=useState(false),[verifyPreview,setVerifyPreview]=useState(null);
+  const [loadedPreview,setPreview]=useState(null),[project,setProject]=useState(null),[confirmUndo,setConfirmUndo]=useState(null),[loadedVerify,setVerifyPreview]=useState(null);
   const [modeVersion,setModeVersion]=useState(null),[discussionVersion,setDiscussionVersion]=useState(null),[revisionVersion,setRevisionVersion]=useState(null);
+  const [commandId,setCommandId]=useState(null);
+  const applyTarget=useRef(null),verifyTarget=useRef(null);
+  const preview=loadedPreview?.objective_id===task.objective_id&&loadedPreview.approval_version===task.approval_version?loadedPreview:null;
+  const verifyPreview=loadedVerify?.version===task.approval_version?loadedVerify.result:null;
+  useEffect(()=>{
+    if(docked&&preview)applyTarget.current?.scrollIntoView({block:'start'});
+  },[docked,preview]);
+  useEffect(()=>{
+    if(docked&&verifyPreview)verifyTarget.current?.scrollIntoView({block:'start'});
+  },[docked,verifyPreview]);
   const loadPreview=async(current=task)=>{setPreview(null);const result=await act(current,'preview_apply');if(result)setPreview(result);};
   const approveApply=async()=>{
     if(busy||!canAccept(task))return;
@@ -290,7 +311,11 @@ export function TaskCard({task,act,busy,copyPatch}){
   };
   const loadProject=async()=>{const result=await act(task,'project_context');if(result)setProject(result);};
   const shareProject=async()=>{const result=await act(task,'share_project',{allow:!project.sharing.enabled});if(result)setProject(result);};
-  const previewVerify=async()=>{setVerifyPreview(null);const result=await act(task,'preview_verify');if(result)setVerifyPreview(result);};
+  const previewVerify=async()=>{
+    setVerifyPreview(null);
+    const result=await act(task,'preview_verify');
+    if(result)setVerifyPreview({version:task.approval_version,result});
+  };
   const canRevise=['REVIEW','FAILED'].includes(task.status) && task.requests_used<task.limits.max_requests && !task.requests.some(r=>['inflight','unknown'].includes(r.status));
   const pending=task.permissions.filter(p=>p.version===task.approval_version && p.decision==='pending');
   const development=task.capabilities?.development,verification=task.capabilities?.verification;
@@ -300,14 +325,54 @@ export function TaskCard({task,act,busy,copyPatch}){
   const selectingMode=modeVersion===task.approval_version;
   const editingRevision=revisionVersion===task.approval_version;
   const history=task.round_history??[];
+  const selectedCommand=pending.find(command=>command.id===commandId)??pending[0];
+  const canPreviewApply=task.completion&&(!task.integration||task.integration.status==='ROLLED_BACK');
+  const canRollback=['APPLIED','APPLYING','ROLLING_BACK','RECOVERY_REQUIRED'].includes(task.integration?.status);
+  const approveRevision=control('批准這次修正',async()=>{
+    const result=await act(task,'revise',{feedback});
+    if(result){setFeedback('');setRevisionVersion(null);}
+  },{primary:docked,disabled:busy||!feedback.trim()||development?.ready!==true});
   const editFeedback=h('div',null,h('label',null,'需要調整的地方',
     h(Textarea,{value:feedback,onChange:e=>setFeedback(e.target.value),maxLength:8000,rows:3,
-      autoFocus:editingRevision,style:{width:'100%',margin:'8px 0'}})),
-    control('批准這次修正',async()=>{
-      const result=await act(task,'revise',{feedback});
-      if(result){setFeedback('');setRevisionVersion(null);}
-    },{disabled:busy||!feedback.trim()||development?.ready!==true}));
-  return h('article',{style:box,'aria-label':objectivePreview(task.objective)},
+      autoFocus:editingRevision,style:{width:'100%',margin:'8px 0',fontSize:docked?'16px':undefined}})),
+    !(docked&&review)&&approveRevision);
+  const proposedActions=(draft||proposed)&&[
+    draft&&fields&&control('確認定稿並開工',()=>act(task,'lock_goal'),{key:'lock',primary:true,disabled:busy||!readyToLock}),
+    draft&&control('繼續討論修改',async()=>{
+      const updated=await act(task,'discuss');
+      if(updated)setDiscussionVersion(updated.approval_version);
+    },{key:'discuss',disabled:busy}),
+    proposed&&control('批准開發',()=>act(task,'approve'),{key:'approve',primary:true,disabled:busy||development?.ready!==true}),
+    proposed&&control('拒絕提案',()=>act(task,'reject'),{key:'reject',disabled:busy}),
+    control(selectingMode&&docked?'返回任務操作':'切換協作層級',()=>setModeVersion(selectingMode?null:task.approval_version),
+      {key:'mode',disabled:busy,'aria-expanded':selectingMode})];
+  const modeActions=selectingMode&&Object.entries(modes).filter(([value])=>value!==mode).map(([value,label])=>
+    control(label,async()=>{if(await act(task,'switch_mode',{mode:value}))setModeVersion(null);},{disabled:busy,key:value}));
+  const cancelAction=active.has(task.status)&&control(task.status==='CANCEL_REQUESTED'?'正在確認停止…':'取消這個任務',
+    ()=>act(task,'cancel'),{disabled:busy||task.status==='CANCEL_REQUESTED'});
+  const commandActions=command=>[
+    control('允許這次命令',()=>act(task,'check',{request_id:command.id,allow:true}),{key:'allow',primary:true,disabled:busy||verification?.ready!==true}),
+    control('拒絕命令',()=>act(task,'check',{request_id:command.id,allow:false}),{key:'deny',disabled:busy})];
+  const reviewActions=review&&[
+    control('批准套用',approveApply,{key:'accept',primary:true,disabled:busy||!canAccept(task)}),
+    control('繼續調整',()=>{if(!editingRevision)setFeedback('');setRevisionVersion(editingRevision?null:task.approval_version);},
+      {key:'revise',disabled:busy||!canRevise||development?.ready!==true,'aria-expanded':editingRevision})];
+  const previewVerifyAction=control('預覽重新驗證',previewVerify,{disabled:busy});
+  const verifyAction=verifyPreview&&control('批准離線檢查（不呼叫模型）',async()=>{
+    const result=await act(task,'verify',{preview_token:verifyPreview.token});
+    if(result)setVerifyPreview(null);
+  },{primary:true,disabled:busy||verification?.ready!==true});
+  const previewApplyAction=canPreviewApply&&control('預覽套回範圍',()=>loadPreview(),{disabled:busy||task.verification_upgrade_required===true});
+  const applyAction=canPreviewApply&&preview&&control('確認套回這些檔案',async()=>{
+    const result=await act(task,'apply',{preview_token:preview.token});
+    if(result)setPreview(null);
+  },{primary:true,disabled:busy||!canApply(task,preview)});
+  const rollbackEnabled=canRollback&&confirmUndo===task.integration.id;
+  const rollbackAction=canRollback&&control('確認撤回／回復',async()=>{
+    const result=await act(task,'rollback',{apply_id:task.integration.id});
+    if(result){setConfirmUndo(null);setPreview(null);}
+  },{disabled:busy||!rollbackEnabled});
+  const body=h('div',{style:box},
     h('div',{style:{display:'flex',justifyContent:'space-between',gap:'12px',alignItems:'baseline'}},
       h('strong',null,labels[task.status]??task.status),h('span',{style:muted},`批准版本 ${task.approval_version}`)),
     h('p',{style:{...wrap,fontSize:'15px',margin:'10px 0'}},objectivePreview(task.objective)),
@@ -326,29 +391,16 @@ export function TaskCard({task,act,busy,copyPatch}){
       h('p',null,'驗收命令：'),h('ul',null,...task.allowed_commands.map(c=>h('li',{key:c.id},h('code',null,JSON.stringify(c.argv))))),
       h('p',{style:muted},'只修改候選副本，原專案保持原樣。')),task.status==='PROPOSED'),
     (draft||proposed||canRevise) && development?.ready!==true && h('p',{role:'status'},`開發暫不能啟動：${capabilityMessage(development)}`),
-    (draft||proposed)&&h('div',{style:actionsRow},
-      draft&&fields&&control('確認定稿並開工',()=>act(task,'lock_goal'),{primary:true,disabled:busy||!readyToLock}),
-      draft&&control('繼續討論修改',async()=>{
-        const updated=await act(task,'discuss');
-        if(updated)setDiscussionVersion(updated.approval_version);
-      },{disabled:busy}),
-      proposed&&control('批准開發',()=>act(task,'approve'),{primary:true,disabled:busy||development?.ready!==true}),
-      proposed&&control('拒絕提案',()=>act(task,'reject'),{disabled:busy}),
-      control('切換協作層級',()=>setModeVersion(selectingMode?null:task.approval_version),{disabled:busy,'aria-expanded':selectingMode})),
+    !docked&&proposedActions&&h('div',{style:actionsRow},...proposedActions),
     (draft||proposed)&&selectingMode&&h('div',{role:'group','aria-label':'選擇協作層級'},
-      h('div',{style:actionsRow},...Object.entries(modes).filter(([value])=>value!==mode).map(([value,label])=>h('div',{key:value},
-        control(label,async()=>{
-          if(await act(task,'switch_mode',{mode:value}))setModeVersion(null);
-        },{disabled:busy})))),
+      !docked&&h('div',{style:actionsRow},modeActions),
       h('p',{style:muted},'切換為日常交辦會關閉這份開發提案。')),
     ...pending.map(p=>h('section',{key:p.id,style:{background:'var(--ui-bg-quaternary)',padding:'12px',marginTop:'12px'}},
       h('strong',null,'驗收命令需要批准'),h('pre',{style:{...wrap,whiteSpace:'pre-wrap'}},JSON.stringify(p.argv)),
       h('p',null,'在候選副本的唯讀隔離環境執行，關閉網路。'),
       verification?.ready!==true&&h('p',{role:'status'},capabilityMessage(verification)),
-      h('div',{style:{display:'flex',gap:'8px',flexWrap:'wrap'}},
-        control('允許這次命令',()=>act(task,'check',{request_id:p.id,allow:true}),{primary:true,disabled:busy||verification?.ready!==true}),
-        control('拒絕命令',()=>act(task,'check',{request_id:p.id,allow:false}),{disabled:busy})))),
-    active.has(task.status) && h('div',{style:{marginTop:'12px'}},control(task.status==='CANCEL_REQUESTED'?'正在確認停止…':'取消這個任務',()=>act(task,'cancel'),{disabled:busy||task.status==='CANCEL_REQUESTED'})),
+      !docked&&h('div',{style:actionsRow},commandActions(p)))),
+    !docked&&cancelAction&&h('div',{style:actionsRow},cancelAction),
     task.status==='TERMINATION_UNKNOWN' && h('p',{role:'status'},'程序或模型結果尚未確認。已停止自動派發，請保留此任務與收據；不會自動重試或改投另一個模型。'),
     task.error && h('p',{role:'alert',style:wrap},failureMessage(task)),
     task.verification && h('p',{role:'status',style:wrap},verificationMessage(task)),
@@ -356,44 +408,41 @@ export function TaskCard({task,act,busy,copyPatch}){
     (review||task.completion||task.diff||task.checks.length>0||history.length>0)&&
       h('section',{'aria-label':'Diff 驗收',style:{marginTop:'12px'}},
         h('h3',{style:{margin:'0 0 6px',fontSize:'15px'}},`Round ${task.round??1}`),
-        roundDetails(task,review||task.status==='ACCEPTED',task.feedback?.at(-1)?.text??''),
+        roundDetails(task,review||task.status==='ACCEPTED',task.feedback?.at(-1)?.text??'',docked),
         task.diff&&control('複製候選 Patch',()=>copyPatch(task),{disabled:busy}),
-        review&&h('div',null,h('div',{style:actionsRow},
-          control('批准套用',approveApply,{primary:true,disabled:busy||!canAccept(task)}),
-          control('繼續調整',()=>{if(!editingRevision)setFeedback('');setRevisionVersion(editingRevision?null:task.approval_version);},
-            {disabled:busy||!canRevise||development?.ready!==true,'aria-expanded':editingRevision})),
+        review&&h('div',null,!docked&&h('div',{style:actionsRow},reviewActions),
           !canAccept(task)&&h('p',{style:muted},'目前候選尚未通過全部驗收。'),
           canRevise&&editingRevision&&editFeedback),
         history.length>0&&details('追修歷史',h('div',null,...history.map(record=>h('div',{key:record.round},
-          details(`Round ${record.round}`,h('div',null,roundDetails(record,false),
+          details(`Round ${record.round}`,h('div',null,roundDetails(record,false,record.feedback,docked),
             record.native_session&&h('p',{style:muted},`OpenCode session ${record.native_session}`)))))))),
-    canVerify(task) && details('接手修正與離線驗證',h('div',null,
+    canVerify(task) && details('接手修正與離線驗證',h('div',{ref:verifyTarget},
       task.verification_upgrade_required&&h('p',{role:'status'},'這筆候選使用舊版驗收紀錄。請核對候選檔案權限並重新驗證，再接受套回。'),
       h('p',null,'可在候選目錄手動補完原範圍，再執行已列出的驗收命令。這不會重派模型、重置額度或改寫原停止紀錄。'),
       verification?.ready!==true&&h('p',{role:'status'},`離線驗收暫不能啟動：${capabilityMessage(verification)}`),
       task.candidate_directory&&h('p',{style:wrap},'候選目錄：',h('code',null,task.candidate_directory)),
-      control('預覽重新驗證',previewVerify,{disabled:busy}),
+      !docked&&previewVerifyAction,
       verifyPreview&&h('div',null,h('p',null,`已修改 ${verifyPreview.files.length} 個檔案；總上限 ${verifyPreview.max_seconds} 秒，模型請求 0 次。`),
         h('ul',null,...verifyPreview.commands.map(c=>h('li',{key:c.id},h('code',{style:wrap},JSON.stringify(c.argv))))),
-        control('批准離線檢查（不呼叫模型）',async()=>{const result=await act(task,'verify',{preview_token:verifyPreview.token});if(result)setVerifyPreview(null);},{primary:true,disabled:busy||verification?.ready!==true})))),
+        !docked&&verifyAction)),docked&&!!verifyPreview),
     canRevise&&!review&&details('退回修正',editFeedback),
     task.completion && h('section',{'aria-label':'套回原專案',style:{marginTop:'16px',padding:'12px',background:'var(--ui-bg-quaternary)'}},
       h('strong',null,'套回原專案'),h('p',{role:'status','aria-live':'polite'},integrationMessage(task)),
-      (!task.integration||task.integration.status==='ROLLED_BACK') && control('預覽套回範圍',()=>loadPreview(),{disabled:busy||task.verification_upgrade_required===true}),
-      preview && (!task.integration||task.integration.status==='ROLLED_BACK') && h('div',null,
+      !docked&&previewApplyAction,
+      preview&&canPreviewApply&&h('div',{ref:applyTarget},
         h('p',{style:wrap},`目的地：${preview.repo}`),h('ul',null,...preview.files.map(name=>h('li',{key:name},h('code',null,name)))),
         preview.conflicts.length>0 && h('p',{role:'alert'},`來源已改變：${preview.conflicts.join('、')}。這次不會覆蓋；候選 Patch 仍可複製。`),
         preview.ready && h('p',null,'將先備份原檔，再套回這份已驗收的候選。'),
-        control('確認套回這些檔案',async()=>{const result=await act(task,'apply',{preview_token:preview.token});if(result)setPreview(null);},{primary:true,disabled:busy||!canApply(task,preview)})),
+        !docked&&applyAction),
       task.integration?.conflicts?.length>0 && h('p',{role:'alert',style:wrap},`需核對：${task.integration.conflicts.join('、')}`),
       task.integration && details('套用收據與原檔備份',h('div',{style:wrap},
         h('p',null,`操作 ${task.integration.id}`),h('p',null,`備份：${task.integration.backup}`),
         h('p',null,`批准來源：${task.integration.actor==='human'?'GUI 操作':'已獲授權的委託操作者'}`))),
-      ['APPLIED','APPLYING','ROLLING_BACK','RECOVERY_REQUIRED'].includes(task.integration?.status) && details('撤回／回復本次套用',h('div',null,
+      canRollback && details('撤回／回復本次套用',h('div',null,
         h('p',null,'僅恢復仍符合本次候選的檔案；發現後來的編輯會保留並停止。這不會刪除任務或備份。'),
-        h('label',{style:{display:'flex',alignItems:'center',gap:'8px',padding:'8px 0'}},
-          h('input',{type:'checkbox',checked:confirmUndo,onChange:e=>setConfirmUndo(e.target.checked),disabled:busy}),'我要恢復套用前的原檔'),
-        control('確認撤回／回復',async()=>{const result=await act(task,'rollback',{apply_id:task.integration.id});if(result){setConfirmUndo(false);setPreview(null);}},{disabled:busy||!confirmUndo})))),
+        h('label',{style:{display:'flex',alignItems:'center',gap:'8px',padding:'8px 0',minHeight:'44px'}},
+          h('input',{type:'checkbox',checked:rollbackEnabled,onChange:e=>setConfirmUndo(e.target.checked?task.integration.id:null),disabled:busy}),'我要恢復套用前的原檔'),
+        !docked&&rollbackAction))),
     details(`決策與待辦 · ${(task.notes??[]).filter(n=>n.status==='open').length} 項未完成`,h(TaskNotes,{task,act,busy})),
     details('專案接續與進度',h('section',{'aria-label':'專案接續'},
       control(project?'重新整理專案摘要':'讀取專案摘要',loadProject,{disabled:busy}),
@@ -411,17 +460,70 @@ export function TaskCard({task,act,busy,copyPatch}){
     details('追溯來源',h('div',null,h('p',{style:{...muted,...wrap}},`對話 ${task.session_id} · 任務 ${task.objective_id}`),
       task.native_session&&h('p',{style:{...muted,...wrap}},`OpenCode session ${task.native_session}`),
       h('ol',null,...(task.events??[]).slice(-12).map(event=>h('li',{key:event.seq},`${new Date(event.at*1000).toLocaleTimeString()} · ${event.kind}`))))));
+  const label=objectivePreview(task.objective);
+  if(!docked)return h('article',{'aria-label':label},body);
+
+  const showVerification=canVerify(task);
+  const footer=proposedActions||selectedCommand||cancelAction||reviewActions||showVerification||canPreviewApply||canRollback;
+  return h('article',{style:taskLayout,'aria-label':label},
+    h('div',{'aria-label':'任務內容',role:'region',tabIndex:0,style:{...scrollArea,flex:'1 1 auto'}},before,body),
+    footer&&h('footer',{'aria-label':'任務操作',style:footerStyle},
+      selectedCommand&&h('div',null,
+        pending.length>1&&h('select',{'aria-label':'選擇待批准命令',value:selectedCommand.id,disabled:busy,style:selectStyle,
+          onChange:e=>setCommandId(e.target.value)},
+        ...pending.map(command=>h('option',{key:command.id,value:command.id},command.argv.join(' ')))),
+        h('p',{style:{...wrap,margin:'4px 0'}},'驗收命令需要批准'),
+        h('pre',{style:{...scrollArea,...wrap,whiteSpace:'pre-wrap',maxHeight:'70px',margin:'4px 0'}},
+          JSON.stringify(selectedCommand.argv))),
+      selectingMode&&proposedActions&&h('p',{style:{...muted,margin:'4px 0'}},'切換為日常交辦會關閉這份開發提案。'),
+      h('div',{style:{...actionsRow,marginTop:0}},
+        selectingMode&&proposedActions?modeActions:proposedActions,
+        selectingMode&&proposedActions&&proposedActions.at(-1),
+        selectedCommand&&commandActions(selectedCommand),cancelAction,
+        editingRevision&&review?approveRevision:reviewActions,
+        editingRevision&&review&&control('返回驗收',()=>setRevisionVersion(null),{disabled:busy}),
+        showVerification&&(verifyAction||previewVerifyAction),previewApplyAction,applyAction,rollbackAction)));
+}
+
+function useDialogFrame(open){
+  const [frame,setFrame]=useState(null);
+  useEffect(()=>{
+    if(!open||typeof window==='undefined'||!window.visualViewport)return;
+    // Hermes fits #root to the keyboard, but the SDK dialog portals outside #root.
+    const viewport=window.visualViewport;
+    const update=()=>{
+      if(Math.abs(viewport.scale-1)>0.01||viewport.height<=0)return;
+      const zoom=Number.parseFloat(window.getComputedStyle(document.documentElement).zoom)||1;
+      setFrame({height:`${Math.max(0,viewport.height/zoom-16)}px`,top:`${(viewport.offsetTop+viewport.height/2)/zoom}px`});
+    };
+    update();
+    viewport.addEventListener('resize',update);
+    viewport.addEventListener('scroll',update);
+    return()=>{
+      viewport.removeEventListener('resize',update);
+      viewport.removeEventListener('scroll',update);
+      setFrame(null);
+    };
+  },[open]);
+  return frame;
 }
 
 function Workflow({ctx,taskId,sessionId}){
   useValue(host.state.focusedStoredSessionId);useValue(host.state.profile);useValue(host.state.focusedSessionProfile);useGatewayActivationEpoch();
+  const viewport=useValue(host.state.viewport);
+  const touch=typeof window!=='undefined'&&window.matchMedia?.('(any-pointer: coarse)')?.matches;
+  const compact=viewport.narrow||(viewport.width>0&&viewport.width<=900)||touch;
   const scope=currentScope();
   const key=JSON.stringify([scope.key,taskId,sessionId]);
   const [data,setData]=useState(null),[fetchError,setFetchError]=useState(null),[actionError,setActionError]=useState(null),
     [operation,setOperation]=useState(null),[notice,setNotice]=useState(null);
+  const [selection,setSelection]=useState(null),[expandedScope,setExpandedScope]=useState(null);
   const actionGeneration=useRef(0);
   const busy=operation?.key===key;
   const permitted=sameScope(scope)&&(!sessionId||scope.session===sessionId);
+  const dialogOpen=!!(compact&&taskId&&permitted&&expandedScope===key);
+  const frame=useDialogFrame(dialogOpen);
+  useEffect(()=>{setExpandedScope(null);},[key]);
   useEffect(()=>{
     let alive=true,polling=false;
     const refresh=async()=>{
@@ -464,17 +566,46 @@ function Workflow({ctx,taskId,sessionId}){
     try{const copied=await ctx.os.writeClipboard(task.diff);if(sameScope(scope))setNotice({key,message:copied?'候選 Patch 已複製。來源套用狀態請看任務收據。':'剪貼簿未完成，請重試。'});}
     catch(e){if(sameScope(scope))setActionError({key,message:'無法複製 Patch，請確認剪貼簿權限後再試。來源檔案沒有因此改動。'});}
   };
-  return h('div',{style:{height:'100%',overflow:'auto',color:'var(--ui-text-primary)',fontFamily:'inherit'}},
-    h('header',{style:box},h('h2',{style:{margin:0,fontSize:'16px',fontWeight:600}},'Wisp 開發任務'),
-      h('p',{style:{...muted,margin:'6px 0 0'}},'留在這個對話，核對範圍、看進度與驗收。'),
-      !taskId&&details('模型來源與用量',h(SourceOverview,{ctx}))),
-    !permitted?h('p',{style:box},'請開啟任務所屬的對話與 profile。'):
-    h('div',null,readError&&h('p',{role:'alert',style:{...box,...wrap}},`進度暫時無法更新：${readError}。請查看 Backend 連線狀態；畫面保留上次讀取的結果。`),
+  const messages=permitted?h('div',null,readError&&h('p',{role:'alert',style:{...box,...wrap}},`進度暫時無法更新：${readError}。請查看 Backend 連線狀態；畫面保留上次讀取的結果。`),
       failedAction&&h('section',{style:{...box,...wrap}},h('p',{role:'alert'},`操作未完成：${failedAction}`),control('關閉操作提示',()=>setActionError(null))),
       notice?.key===key&&h('p',{role:'status',style:box},notice.message),
       tasks===null&&!readError&&h('p',{role:'status',style:box},'正在讀取這個對話的任務…'),
-      tasks?.length===0&&h('div',{style:box},h('p',null,'這個對話還沒有開發任務。'),h('p',{style:muted},'直接在聊天中描述要修正的問題。Wisp 會先列出可修改檔案與驗收方式，等你批准後再交給 OpenCode。')),
-      ...(tasks??[]).map(task=>h(TaskCard,{key:JSON.stringify([scope.key,task.objective_id]),task,act,busy,copyPatch}))));
+      tasks?.length===0&&h('div',{style:box},h('p',null,'這個對話還沒有開發任務。'),h('p',{style:muted},'直接在聊天中描述要修正的問題。Wisp 會先列出可修改檔案與驗收方式，等你批准後再交給 OpenCode。'))):
+    h('p',{style:box},'請開啟任務所屬的對話與 profile。');
+  const viewStyle={color:'var(--ui-text-primary)',fontFamily:'inherit'};
+  const current=permitted&&(tasks?.find(task=>selection?.key===key&&selection.id===task.objective_id)??tasks?.[0]);
+  const renderCard=(task,docked,before)=>h(TaskCard,{key:JSON.stringify([scope.key,task.objective_id]),
+    task,act,busy,copyPatch,docked,before});
+  const header=h('header',{style:box},h('h2',{style:{margin:0,fontSize:'16px',fontWeight:600}},'Wisp 開發任務'),
+    h('p',{style:{...muted,margin:'6px 0 0'}},'留在這個對話，核對範圍、看進度與驗收。'),
+    !taskId&&details('模型來源與用量',h(SourceOverview,{ctx})));
+  const picker=!taskId&&tasks?.length>1&&
+    h('div',{style:{...box,flexShrink:0}},h('label',{style:{display:'block'}},'選擇任務',
+      h('select',{'aria-label':'選擇任務',value:current?.objective_id,disabled:busy,style:selectStyle,
+        onChange:e=>setSelection({key,id:e.target.value})},
+      ...tasks.map(task=>h('option',{key:task.objective_id,value:task.objective_id},
+        `${labels[task.status]??task.status} · ${objectivePreview(task.objective)}`)))));
+  if(compact&&taskId){
+    const close=()=>setExpandedScope(null);
+    return h(Dialog,{open:dialogOpen,onOpenChange:open=>setExpandedScope(open&&permitted&&sameScope(scope)?key:null)},
+      current&&h('section',{style:box},
+        h('strong',null,objectivePreview(current.objective)),
+        h('p',{style:muted},labels[current.status]??current.status),
+        h(DialogTrigger,{asChild:true},control('展開 Wisp 任務',undefined))),
+      !current&&messages,
+      dialogOpen&&h(DialogContent,{showCloseButton:false,bodyClassName:'flex flex-1 flex-col overflow-hidden p-0',
+        'aria-describedby':undefined,
+        style:{...viewStyle,width:'min(calc(100% - 16px), 760px)',height:'calc(100dvh - 16px)',
+          maxWidth:'none',maxHeight:'none',...frame}},
+        h('header',{style:{...box,display:'flex',justifyContent:'space-between',alignItems:'center',gap:'8px',flexShrink:0,
+          paddingBlockStart:'max(8px, env(safe-area-inset-top, 0px))'}},
+          h(DialogTitle,null,'Wisp 任務'),control('關閉任務',close)),
+        h('div',{style:{...taskLayout,flex:'1 1 auto'}},current?renderCard(current,true,messages):messages)));
+  }
+  if(compact&&current)return h('div',{style:{...taskLayout,...viewStyle}},picker,
+    h('div',{style:{...taskLayout,flex:'1 1 0'}},renderCard(current,true,h('div',null,header,messages))));
+  return h('div',{style:{height:'100%',overflow:'auto',...viewStyle}},header,messages,
+    ...(permitted?(tasks??[]):[]).map(task=>renderCard(task,false)));
 }
 
 export default {
