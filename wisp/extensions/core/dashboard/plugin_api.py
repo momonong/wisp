@@ -33,7 +33,8 @@ class Action(BaseModel):
     session_id: str = Field(min_length=1, max_length=256)
     task_id: str = Field(pattern='^[a-f0-9]{32}$')
     version: int = Field(ge=1, strict=True)
-    action: Literal['approve','reject','revise','cancel','accept','check','preview_apply','apply','rollback','project_context','share_project','preview_verify','verify','record_note','update_note']
+    action: Literal['approve','reject','revise','cancel','accept','check','preview_apply','apply','rollback','project_context','share_project','preview_verify','verify','record_note','update_note','lock_goal','discuss','switch_mode']
+    mode: Literal['daily','quick_fix','focused_goal','full_goal'] | None = None
     feedback: str = Field(default='', max_length=8000)
     request_id: str = Field(default='', max_length=64)
     allow: StrictBool = False
@@ -44,6 +45,20 @@ class Action(BaseModel):
     note_text: str = Field(default='', max_length=1000)
     note_revision: int = Field(default=1, ge=1, strict=True)
     note_status: Literal['open','done','withdrawn'] = 'open'
+
+
+class ReviewInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    session_id: str = Field(min_length=1, max_length=256)
+    text: str = Field(min_length=1, max_length=8000)
+
+
+@router.post('/review-input')
+def review_input(body: ReviewInput):
+    try:
+        return get_service().review_input(body.session_id, body.text)
+    except (ValueError, OSError) as error:
+        raise HTTPException(status_code=409,detail=str(error)) from None
 
 
 @router.get('/tasks')
@@ -64,6 +79,8 @@ def action(body: Action):
     service=get_service()
     try:
         args=(body.session_id,body.task_id,body.version)
+        if body.action=='switch_mode':
+            return service.switch_mode(*args, body.mode)
         if body.action=='record_note':
             return service.record_note(*args,body.note_id,body.note_kind,body.note_text)
         if body.action=='update_note':

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<title>儲存草稿</title>
+<main>
+  <h1>儲存草稿</h1>
+  <label>內容 <input id="draft"></label>
+  <label><input type="checkbox" id="fail">模擬儲存失敗</label>
+  <button id="save" type="button">儲存</button>
+  <p role="status"></p>
+</main>
+<script type="module">
+  import { bindSave } from './save-button.mjs';
+  const status = document.querySelector('[role="status"]');
+  bindSave(document.querySelector('#save'), async () => {
+    await new Promise(resolve => setTimeout(resolve, 250));
+    if (document.querySelector('#fail').checked) throw new Error('儲存失敗');
+    sessionStorage.setItem('draft', document.querySelector('#draft').value);
+  }, message => { status.textContent = message; });
+</script>
+</html>

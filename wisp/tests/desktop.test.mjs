@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
 
-async function load(){
+async function load({revealPane}={}){
   let session='chat-a',epoch=1;
   let hookIndex=0;
   const states=[],effects=[],pendingEffects=[],timers=new Set();
@@ -19,14 +19,18 @@ async function load(){
       old?.cleanup?.();effects[index]={deps,cleanup:effect()};
     });
   };
+  const useRef=initial=>useState({current:initial})[0];
   const atom=get=>({get});
-  const sdk={host:{state:{focusedStoredSessionId:atom(()=>session),profile:atom(()=>''),focusedSessionProfile:atom(()=>'')}},gatewayActivationEpoch:()=>epoch,
+  const sdk={host:{revealPane,state:{focusedStoredSessionId:atom(()=>session),profile:atom(()=>''),focusedSessionProfile:atom(()=>'')}},gatewayActivationEpoch:()=>epoch,
     useGatewayActivationEpoch:()=>epoch,useValue:a=>a.get(),Button:'button',Textarea:'textarea',TRANSCRIPT_DIRECTIVE_AREA:'transcript.directives'};
   const context=vm.createContext({console,crypto:webcrypto,setTimeout,clearTimeout,setInterval:fn=>{timers.add(fn);return fn;},clearInterval:fn=>timers.delete(fn),URLSearchParams});
   const jsx=(type,props,...children)=>({type,props:{...props,children:children.length?children:props?.children}});
   const modules={
     '@hermes/plugin-sdk':new vm.SyntheticModule(Object.keys(sdk),function(){for(const[k,v]of Object.entries(sdk))this.setExport(k,v);},{context}),
-    react:new vm.SyntheticModule(['createElement','useState','useEffect'],function(){this.setExport('createElement',jsx);this.setExport('useState',useState);this.setExport('useEffect',useEffect);},{context})};
+    react:new vm.SyntheticModule(['createElement','useState','useEffect','useRef'],function(){
+      this.setExport('createElement',jsx);this.setExport('useState',useState);this.setExport('useEffect',useEffect);
+      this.setExport('useRef',useRef);
+    },{context})};
   const module=new vm.SourceTextModule(await readFile('wisp/extensions/core/desktop/plugin.js','utf8'),{context});
   await module.link(name=>modules[name]);await module.evaluate();
   const mountElement=element=>({
@@ -40,7 +44,10 @@ async function load(){
     mountNotes:props=>mountElement({type:module.namespace.TaskNotes,props})};
 }
 
-function nodes(tree){return tree&&typeof tree==='object'?[tree,...(tree.props?.children??[]).flatMap(nodes)]:[];}
+function nodes(tree){
+  if(Array.isArray(tree))return tree.flatMap(nodes);
+  return tree&&typeof tree==='object'?[tree,...(tree.props?.children??[]).flatMap(nodes)]:[];
+}
 function content(tree){return nodes(tree).flatMap(node=>(node.props?.children??[]).filter(child=>typeof child==='string')).join(' ');}
 function card(tree){return nodes(tree).find(node=>node.props?.task)?.props;}
 
@@ -203,6 +210,27 @@ test('stale session actions cannot send or publish into another session',async()
   assert.equal(calls,0);
 });
 
+test('a delayed poll cannot overwrite a discussed draft or strip its capability snapshot',async()=>{
+  const {mount}=await load();
+  const task={objective_id:'x',status:'DRAFT',approval_version:2,capabilities:{development:{ready:true}}};
+  let pollCalls=0,completePoll;
+  const flow=mount({rest:async(path,options)=>{
+    if(options){
+      assert.equal(options.body.action,'discuss');
+      assert.equal(options.body.version,2);
+      return {objective_id:'x',status:'DRAFT',approval_version:3};
+    }
+    if(++pollCalls===1)return {tasks:[task]};
+    return new Promise(resolve=>{completePoll=resolve;});
+  }});
+  flow.render();await flow.flush();
+  const poll=flow.poll();
+  await card(flow.render()).act(task,'discuss');
+  assert.equal(card(flow.render()).task.capabilities?.development.ready,true);
+  completePoll({tasks:[task]});await poll;
+  assert.equal(card(flow.render()).task.approval_version,3);
+});
+
 test('unknown and failed checks never enable acceptance',async()=>{
   const {api}=await load();
   const task={status:'REVIEW',approval_version:1,candidate_fingerprint:'one',requests:[],allowed_commands:[{id:'test'}],checks:[{id:'test',version:1,fingerprint:'one',exit_code:0}]};
@@ -211,12 +239,219 @@ test('unknown and failed checks never enable acceptance',async()=>{
     {...task,requests:[{status:'unknown'}]}])assert.equal(api.canAccept(changed),false);
 });
 
-test('desktop registers one same-window pane and one transcript directive',async()=>{
+test('desktop registers the same-window pane, transcript directive and composer middleware',async()=>{
   const {api}=await load();const contributions=[];
   api.default.register({register:c=>contributions.push(c)});
-  assert.deepEqual(Array.from(contributions,c=>c.area),['panes','transcript.directives']);
+  assert.deepEqual(Array.from(contributions,c=>c.area),['panes','transcript.directives','composer.middleware']);
   assert.equal(contributions[0].title,'Wisp 任務');
   assert.equal(contributions[1].data.name,'wisp-task');
+  assert.equal(typeof contributions[2].data.handler,'function');
+});
+
+function composer(api,rest){
+  const contributions=[];
+  api.default.register({rest,register:entry=>contributions.push(entry)});
+  const middleware=contributions.find(entry=>entry.area==='composer.middleware');
+  assert.ok(middleware,'the composer middleware must be registered');
+  return middleware.data.handler;
+}
+
+test('goal draft intercepts the slash command and preserves the full brief and attachments',async()=>{
+  const revealed=[];
+  const {api}=await load({revealPane:id=>revealed.push(id)});const calls=[];
+  const submit=composer(api,(...args)=>calls.push(args));
+  const attachments=[{id:'attachment-1'}];
+  for(const [text,brief] of [
+    ['/goal draft  範圍\n\n  驗收條件  ',' 範圍\n\n  驗收條件  '],
+    ['  /goal\tDRAFT\r\n請先釐清','請先釐清'],
+    ['/goal draft','']
+  ]){
+    const rewritten=await submit({text,attachments});
+    assert.equal(rewritten.text,`Wisp Goal 草稿（尚未開工）\n${brief}`);
+    assert.equal(rewritten.attachments,attachments);
+  }
+  for(const text of ['/goal','/goal draftiness','/goal draft-foo','  /clear']){
+    const input={text,attachments};
+    assert.equal(await submit(input),input);
+  }
+  assert.deepEqual(calls,[]);
+  assert.deepEqual(revealed,Array(3).fill('wisp-core:workflow'));
+  const failedPane=await load({revealPane:()=>{throw Error('Pane unavailable');}});
+  const stillSafe=await composer(failedPane.api)({text:'/goal draft',attachments});
+  assert.equal(stillSafe.text,'Wisp Goal 草稿（尚未開工）\n');
+});
+
+test('composer awaits same-session review recording without changing the submitted draft',async()=>{
+  const {api}=await load();
+  const task={objective_id:'quick-1',session_id:'chat-a',approval_version:3,status:'REVIEW'};
+  const input={text:'失敗時應該可以重試  ',attachments:[{id:'attachment-1'}]};
+  const calls=[];
+  let finishRecording,released=false;
+  const submit=composer(api,async(path,options)=>{
+    calls.push({path,options});
+    return options?new Promise(resolve=>{finishRecording=resolve;}):{tasks:[task]};
+  });
+  const submission=submit(input).then(draft=>{released=true;return draft;});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(released,false);
+  assert.deepEqual(calls.map(call=>call.path),['/tasks?session_id=chat-a','/review-input']);
+  assert.equal(calls[1].options.method,'POST');
+  assert.deepEqual({...calls[1].options.body},{session_id:'chat-a',text:input.text});
+  finishRecording({recorded:true});
+  assert.equal(await submission,input);
+
+  // An older backend may still return a receipt. Keep all response metadata out of the chat.
+  const oldBackend=composer(api,async(path,options)=>options?
+    {receipt:'a'.repeat(32),task_id:task.objective_id,version:task.approval_version}:{tasks:[task]});
+  assert.equal(await oldBackend(input),input);
+});
+
+test('composer keeps normal messages when review is ambiguous, unavailable, or stale',async()=>{
+  const task={objective_id:'quick-1',session_id:'chat-a',approval_version:3,status:'REVIEW',mode:'quick_fix'};
+  const input={text:'可以解釋目前的測試嗎？'};
+  for(const tasks of [[],[{...task,mode:'focused_goal'}],[task,{...task,objective_id:'quick-2'}],[{...task,session_id:'chat-b'}]]){
+    const {api}=await load();const calls=[];
+    const submit=composer(api,async(path)=>{calls.push(path);return {tasks};});
+    assert.equal(await submit(input),input);
+    assert.deepEqual(calls,['/tasks?session_id=chat-a']);
+  }
+  for(const response of [new Error('OFFLINE'),{recorded:false},null]){
+    const {api}=await load();
+    const submit=composer(api,async(path)=>{
+      if(path!=='/review-input')return {tasks:[task]};
+      if(response instanceof Error)throw response;
+      return response;
+    });
+    assert.equal(await submit(input),input);
+  }
+  for(const switchDuring of ['read','receipt']){
+    const {api,switchSession}=await load();let posted=false;
+    const submit=composer(api,async(path)=>{
+      if(path!=='/review-input'){
+        if(switchDuring==='read')switchSession();
+        return {tasks:[task]};
+      }
+      posted=true;
+      switchSession();
+      return {recorded:true};
+    });
+    assert.equal(await submit(input),input);
+    assert.equal(posted,switchDuring==='receipt');
+  }
+});
+
+const developmentReady={development:{ready:true},verification:{ready:true}};
+const baseTask={objective_id:'fixture',session_id:'chat-a',objective:'避免重複儲存',approval_version:2,
+  status:'PROPOSED',provider:'hermes-openai-api',model:'fixture',requests_used:0,limits:{max_requests:8,max_seconds:600},
+  repo:'/fixture',allowed_paths:['app.py'],read_paths:['app.py'],allowed_commands:[{id:'test',argv:['python3','app.py']}],
+  requests:[],permissions:[],checks:[],events:[],capabilities:developmentReady};
+const acceptance=[{steps:'連按儲存兩次',expected:'只送出一次',command_id:'test'}];
+const findButton=(tree,label)=>nodes(tree).find(node=>node.type==='button'&&content(node)===label);
+
+test('goal draft displays both spec tiers, required actions, and a ready-only start gate',async()=>{
+  const {mountCard}=await load();const calls=[];
+  const act=async(task,action,extra)=>{calls.push({version:task.approval_version,action,...extra});return task;};
+  const task={...baseTask,status:'DRAFT',mode:'focused_goal',spec_ready:false,spec:{fields:{
+    boundary:'儲存連按',scope:'只調整按鈕',approach:'送出時停用'},acceptance}};
+  const flow=mountCard({task,busy:false,act});
+  let rendered=flow.render();
+  for(const value of ['小型 Goal','草稿・尚未開工','問題邊界','儲存連按','只調整按鈕','送出時停用',
+    '操作步驟','連按儲存兩次','預期結果','只送出一次','驗證測試','python3'])assert.ok(content(rendered).includes(value),value);
+  assert.deepEqual(calls,[]);
+  assert.equal(findButton(rendered,'確認定稿並開工').props.disabled,true);
+  assert.equal(findButton(rendered,'批准開發'),undefined);
+  await findButton(rendered,'繼續討論修改').props.onClick();
+  assert.match(content(flow.render()),/原對話/);
+  findButton(flow.render(),'切換協作層級').props.onClick();
+  await findButton(flow.render(),'大型 Goal').props.onClick();
+  assert.deepEqual(calls,[{version:2,action:'discuss'},{version:2,action:'switch_mode',mode:'full_goal'}]);
+  task.mode='full_goal';
+  task.spec={fields:{audience:'編輯者',deliverable:'儲存工作流程',architecture:'前後端分工',
+    interface:'提交介面契約',milestones:'兩階段交付',stop_conditions:'測試失敗即停止'},acceptance};
+  task.spec_ready=true;
+  rendered=flow.render();
+  for(const value of ['大型 Goal','編輯者','儲存工作流程','前後端分工','提交介面契約','兩階段交付','測試失敗即停止'])
+    assert.ok(content(rendered).includes(value),value);
+  assert.equal(findButton(rendered,'確認定稿並開工').props.disabled,false);
+  await findButton(rendered,'確認定稿並開工').props.onClick();
+  assert.deepEqual(calls.at(-1),{version:2,action:'lock_goal'});
+  task.capabilities={development:{ready:false}};
+  assert.equal(findButton(flow.render(),'確認定稿並開工').props.disabled,true);
+});
+
+test('goal delivery keeps locked acceptance entries and exposes each test command and real result',async()=>{
+  const {mountCard}=await load();
+  const second={steps:'重新開啟',expected:'按鈕仍可用',command_id:'second'};
+  const pending={steps:'切換對話',expected:'仍保留設定',command_id:'third'};
+  const task={...baseTask,mode:'full_goal',status:'REVIEW',
+    spec:{fields:{audience:'後來的草稿'},acceptance:[]},
+    locked_spec:{fields:{audience:'核准的使用者'},acceptance:[...acceptance,second,pending]},
+    acceptance_results:[{...acceptance[0],argv:['python3','app.py'],result:'passed',
+      evidence:{id:'test',exit_code:0,stdout:'CHECK_OK',stderr:''}},
+    {...second,argv:['python3','reload.py'],result:'failed',
+      evidence:{id:'second',exit_code:1,stdout:'',stderr:'CHECK_FAILED'}},
+    {...pending,argv:['python3','switch.py'],result:'pending',evidence:null}]};
+  const tree=mountCard({task,busy:false}).render();
+  const rendered=content(tree);
+  assert.match(rendered,/核准的使用者/);
+  assert.doesNotMatch(rendered,/後來的草稿/);
+  const items=nodes(tree).filter(node=>node.type==='details');
+  const passed=items.find(item=>content(item.props.children[0]).includes('連按儲存兩次'));
+  const failed=items.find(item=>content(item.props.children[0]).includes('重新開啟'));
+  const awaitingTest=items.find(item=>content(item.props.children[0]).includes('切換對話'));
+  assert.match(content(passed),/通過.*python3.*CHECK_OK/);
+  assert.match(content(failed),/未通過.*reload.py.*CHECK_FAILED/);
+  assert.match(content(awaitingTest),/待驗證.*switch.py/);
+  const output=nodes(passed).find(node=>node.type==='pre');
+  assert.equal(output.props.style.background,'var(--ui-bg-quaternary)');
+  assert.equal(output.props.style.color,'var(--ui-text-primary)');
+});
+
+test('diff review shows round history and approval requests a versioned preview before apply',async()=>{
+  const {mountCard}=await load();
+  const check={id:'test',version:2,exit_code:0,fingerprint:'candidate',stdout:'ROUND_TWO_OK'};
+  const task={...baseTask,status:'REVIEW',round:2,native_session:'oc-session',changes:['app.py'],diff:'+ new guard',
+    candidate_fingerprint:'candidate',checks:[check],feedback:[{version:2,text:'失敗時可重試'}],
+    round_history:[{round:1,changes:['form.py'],diff:'+ prior guard',checks:[{...check,stdout:'ROUND_ONE_OK'}],
+      feedback:'',native_session:'oc-session'}]};
+  const calls=[];
+  const preview={objective_id:task.objective_id,approval_version:task.approval_version,ready:true,token:'a'.repeat(64),
+    repo:'/fixture',files:['app.py'],conflicts:[]};
+  const act=async(current,action,extra)=>{
+    calls.push({status:current.status,version:current.approval_version,action,...extra});
+    if(action==='accept'){task.status='ACCEPTED';task.completion={};return {...task};}
+    if(action==='preview_apply')return preview;
+    return task;
+  };
+  const flow=mountCard({task,busy:false,act});
+  let tree=flow.render();
+  for(const value of ['Round 2','app.py','+ new guard','ROUND_TWO_OK','Round 1','form.py','+ prior guard','ROUND_ONE_OK','失敗時可重試'])
+    assert.ok(content(tree).includes(value),value);
+  assert.equal(findButton(tree,'批准套用').props.disabled,false);
+  assert.equal(findButton(tree,'繼續調整').props.disabled,false);
+  await findButton(tree,'批准套用').props.onClick();
+  assert.deepEqual(calls,[{status:'REVIEW',version:2,action:'accept'},{status:'ACCEPTED',version:2,action:'preview_apply'}]);
+  tree=flow.render();
+  assert.equal(findButton(tree,'確認套回這些檔案').props.disabled,false);
+  await findButton(tree,'確認套回這些檔案').props.onClick();
+  assert.deepEqual(calls.at(-1),{status:'ACCEPTED',version:2,action:'apply',preview_token:preview.token});
+  assert.match(content(flow.render()),/Round 1/);
+});
+
+test('continue adjusting opens local feedback without accepting or applying the candidate',async()=>{
+  const {mountCard}=await load();
+  const task={...baseTask,status:'REVIEW',changes:['app.py'],diff:'+ pending'};
+  const actions=[];
+  const flow=mountCard({task,busy:false,act:async(current,action,extra)=>{actions.push({action,...extra});return current;}});
+  const tree=flow.render();
+  assert.match(content(tree),/Round 1/);
+  assert.equal(findButton(tree,'批准套用').props.disabled,true);
+  findButton(tree,'繼續調整').props.onClick();
+  assert.deepEqual(actions,[]);
+  const editor=nodes(flow.render()).find(node=>node.type==='textarea');
+  editor.props.onChange({target:{value:'錯誤後可再試一次'}});
+  await findButton(flow.render(),'批准這次修正').props.onClick();
+  assert.deepEqual(actions,[{action:'revise',feedback:'錯誤後可再試一次'}]);
 });
 
 test('source application requires accepted state and preview matching its version',async()=>{

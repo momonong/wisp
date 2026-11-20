@@ -7,5 +7,6 @@ provides_tools:
   - wisp_status
 provides_hooks:
   - pre_llm_call
+  - pre_tool_call
 requires_auth:
   - openai-codex

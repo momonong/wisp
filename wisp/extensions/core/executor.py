@@ -239,7 +239,7 @@ def run_task(service, ident, version, runtime, transport=None):
         send({'kind':'start','data':{'directory':str(service.candidate(ident)),'control_dir':str(control),'sdk_entry':runtime['sdk'],
             'protocol':getattr(transport,'protocol',runtime.get('protocol','chat')),
             'model':task['model'],'objective':task['objective'],'allowed_paths':task['allowed_paths'],'read_paths':task['read_paths'],
-            'budget':service.budget(ident,version),
+            'budget':service.budget(ident,version),'locked_spec':task.get('locked_spec'),
             'allowed_commands':task['allowed_commands'],'native_session':task['native_session'],'feedback':task['feedback']}})
         while line := child.stdout.readline(MAX_WIRE + 1):
             require(len(line) <= MAX_WIRE and line.endswith(b'\n'), 'WORKER_MESSAGE_LIMIT')
