@@ -6,6 +6,7 @@ provides_tools:
   - wisp_propose
   - wisp_status
   - wisp_gmail
+  - wisp_agy_handoff
 provides_hooks:
   - pre_llm_call
   - pre_tool_call

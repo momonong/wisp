@@ -6,22 +6,20 @@ import {spawn} from 'node:child_process';
 import {hash,digest,fail,secureRoot,writeDurable,materializeSnapshot} from './workspace-tools.mjs';
 import {prepareProjectWorkspace,readProjectSnapshot,readSourceSnapshot,verifyProjectChanges,exportProjectPatch} from './project-workspace.mjs';
 import {bindPythonRuntime,runP1Check} from './p1-check.mjs';
-import {AGY_MODEL} from './agy-worker.mjs';
 import {LEGACY_PROFILE,validateProfile,canEditProject,projectCheck} from './project-profile.mjs';
-import {executionProfile,validateExecution,selectedWorker,MAX_EXECUTION_MINUTES,MAX_PROJECT_CALLS} from './project-execution.mjs';
+import {ARCHIVED_AGY,AGY_HANDOFF_GUIDANCE,executionProfile,validateExecution,selectedWorker,MAX_EXECUTION_MINUTES,MAX_PROJECT_CALLS} from './project-execution.mjs';
 import {validateRouting,selectRoute,parseGoalPlan,assignGoalPlan,planningPrompt} from './project-routing.mjs';
 import {buildPreparedInputContext,completionInstruction,checkPreparedCompletion} from './prepared-inputs.mjs';
 
-const VERSION='1.5.3', UUID=/^[a-f0-9-]{36}$/;
+const UUID=/^[a-f0-9-]{36}$/;
 const profileOf=s=>s.profile??LEGACY_PROFILE;
-const executionOf=s=>s.execution??executionProfile('agy');
-const gateOf=s=>s.schemaVersion===2?fileURLToPath(new URL('./project-tool-gate.mjs',import.meta.url)):GATE;
-const GATE=fileURLToPath(new URL('./agy-tool-gate.mjs',import.meta.url));
+const executionOf=s=>s.schemaVersion===1?ARCHIVED_AGY:s.execution;
+const PROJECT_GATE=fileURLToPath(new URL('./project-tool-gate.mjs',import.meta.url));
+const ARCHIVED_THOR_GATE=fileURLToPath(new URL('./agy-tool-gate.mjs',import.meta.url));
 const json=async p=>JSON.parse(await readFile(p,'utf8'));
 const save=(p,v,exclusive=false)=>writeDurable(p,JSON.stringify(v,null,2)+'\n',exclusive);
 const stamp=()=>new Date().toISOString();
 const code=e=>/^[A-Z_0-9]+$/.test(e.message)?e.message:'PROJECT_OPERATION_FAILED';
-const shell=s=>"'"+s.replaceAll("'","'\\''")+"'";
 
 // Kernel-owned lock is released if the caller exits; pending intent remains durable.
 async function withLock(stateDir,fn){
@@ -47,20 +45,28 @@ async function withRemoteLock(stateDir,action,operationId,fn){
 async function state(stateDir){
   await secureRoot(stateDir);const s=await json(join(stateDir,'project.json'));
   if(![1,2].includes(s.schemaVersion)||!UUID.test(s.projectId)||s.workspaceDir!==join(stateDir,'workspace'))fail('PROJECT_STATE_INVALID');
-  if(s.schemaVersion===1&&s.model!==AGY_MODEL)fail('PROJECT_STATE_INVALID');
-  if(s.schemaVersion===2){validateExecution(s.execution);if(digest(validateProfile(s.profile))!==s.profileHash||digest(s.execution)!==s.executionHash||s.model!==s.execution.model||digest(s.sourceFiles)!==digest(s.profile.sourceFiles))fail('PROJECT_STATE_INVALID');}
-  if(s.routing&&digest(validateRouting(s.routing))!==s.routingHash)fail('PROJECT_ROUTING_CHANGED');
+  if(s.schemaVersion===1&&s.model!==ARCHIVED_AGY.model)fail('PROJECT_STATE_INVALID');
+  if(s.schemaVersion===2){validateExecution(s.execution,{historical:true});if(digest(validateProfile(s.profile))!==s.profileHash||digest(s.execution)!==s.executionHash||s.model!==s.execution.model||digest(s.sourceFiles)!==digest(s.profile.sourceFiles))fail('PROJECT_STATE_INVALID');}
+  if(s.routing&&digest(validateRouting(s.routing,{historical:true}))!==s.routingHash)fail('PROJECT_ROUTING_CHANGED');
   return s;
 }
 async function put(stateDir,s){await save(join(stateDir,'project.json'),s);}
 function settled(s){if(s.pending)fail('PROJECT_PENDING');}
+function requiresManualHandoff(s){
+  return executionOf(s).backend==='agy'||s.routing?.profiles.some(p=>p.enabled&&p.execution.backend==='agy');
+}
+function requireActiveBackend(s){
+  if(requiresManualHandoff(s))fail('AGY_MANUAL_HANDOFF');
+}
 async function controls(s){
   for(const [path,expected] of Object.entries(s.controls))if(hash(await readFile(join(s.workspaceDir,path)))!==expected)fail('PROJECT_CONTROL_CHANGED');
-  if(s.schemaVersion===1||executionOf(s).backend==='agy'||s.routing){
-  const entries=await readdir(join(s.workspaceDir,'.agents'));if(entries.sort().join(',')!=='agents,hooks.json')fail('PROJECT_CONTROL_CHANGED');
-  if((await readdir(join(s.workspaceDir,'.agents/agents'))).join(',')!==`${s.schemaVersion===1?'calcifer-thor':'calcifer-worker'}.md`)fail('PROJECT_CONTROL_CHANGED');
+  if(s.schemaVersion===1||executionOf(s).backend==='agy'||Object.hasOwn(s.controls,'.agents/hooks.json')){
+    const entries=await readdir(join(s.workspaceDir,'.agents'));if(entries.sort().join(',')!=='agents,hooks.json')fail('PROJECT_CONTROL_CHANGED');
+    if((await readdir(join(s.workspaceDir,'.agents/agents'))).join(',')!==`${s.schemaVersion===1?'calcifer-thor':'calcifer-worker'}.md`)fail('PROJECT_CONTROL_CHANGED');
+  }else if((await readdir(s.workspaceDir)).includes('.agents')){
+    fail('PROJECT_CONTROL_CHANGED');
   }
-  if(hash(await readFile(gateOf(s)))!==s.gateHash)fail('PROJECT_GATE_CHANGED');
+  if(hash(await readFile(s.schemaVersion===1?ARCHIVED_THOR_GATE:PROJECT_GATE))!==s.gateHash)fail('PROJECT_GATE_CHANGED');
   const context=await json(join(dirname(s.workspaceDir),'context.json'));
   if(digest({sources:context.sources,text:context.text})!==context.hash||context.hash!==s.contextHash)fail('PROJECT_CONTEXT_CHANGED');
   for(const source of context.sources)if(hash(await readFile(source.path))!==source.hash)fail('PROJECT_CONTEXT_SOURCE_CHANGED');
@@ -75,35 +81,36 @@ async function sourceMatches(s){try{return(await readSourceSnapshot(s.repo,s.sou
 async function statusOf(stateDir,s){
   let files=[],changes=[],workspaceError,workspaceManifestHash;
   try{const values=await snapshots(stateDir,s);workspaceManifestHash=values.after.manifest.hash;files=values.after.manifest.files.map(f=>f.path);changes=values.changes.map(f=>({path:f.path,beforeHash:f.beforeHash,afterHash:f.afterHash}));}catch(error){workspaceError=code(error);}
-  return {projectId:s.projectId,remoteCommandId:s.remoteCommandId??null,cancellation:s.cancellation??null,projectName:profileOf(s).name,backend:executionOf(s).backend,execution:executionOf(s),profile:profileOf(s),routing:s.routing??null,goal:s.goal??null,status:s.pending?'unknown':workspaceError?'failed':s.status,code:workspaceError??s.code,repo:s.repo,workspaceDir:s.workspaceDir,conversationId:s.conversationId,model:s.model,agyVersion:executionOf(s).backend==='agy'?s.agyVersion:undefined,turnsUsed:s.budget?.used??0,maxTurns:s.budget?.maxTurns??null,maxMinutes:s.budget?.maxMinutes??null,deadlineAt:s.budget?.deadlineAt??null,lastTask:s.lastTask,lastResponse:s.lastTask?.response,lastChecks:s.lastChecks,changedFiles:changes,files,workspaceManifestHash,workspaceError:workspaceError??null,sourceMatches:await sourceMatches(s),contextHash:s.contextHash,pending:s.pending,authorization:s.budget?.note??null,resourceAllocation:s.budget&&s.routing?{budgetId:s.budget.id,usedByProfile:{...s.budget.usedByProfile},reallocations:s.resourceReallocations??s.budget.reallocations??[],...(s.preparedBudgetCorrection?{preparedBudgetCorrection:s.preparedBudgetCorrection}:{})}:null};
+  return {...(requiresManualHandoff(s)?{manualHandoff:AGY_HANDOFF_GUIDANCE}:{}),projectId:s.projectId,remoteCommandId:s.remoteCommandId??null,cancellation:s.cancellation??null,projectName:profileOf(s).name,backend:executionOf(s).backend,execution:executionOf(s),profile:profileOf(s),routing:s.routing??null,goal:s.goal??null,status:s.pending?'unknown':workspaceError?'failed':s.status,code:workspaceError??s.code,repo:s.repo,workspaceDir:s.workspaceDir,conversationId:s.conversationId,model:s.model,agyVersion:executionOf(s).backend==='agy'?s.agyVersion:undefined,turnsUsed:s.budget?.used??0,maxTurns:s.budget?.maxTurns??null,maxMinutes:s.budget?.maxMinutes??null,deadlineAt:s.budget?.deadlineAt??null,lastTask:s.lastTask,lastResponse:s.lastTask?.response,lastChecks:s.lastChecks,changedFiles:changes,files,workspaceManifestHash,workspaceError:workspaceError??null,sourceMatches:await sourceMatches(s),contextHash:s.contextHash,pending:s.pending,authorization:s.budget?.note??null,resourceAllocation:s.budget&&s.routing?{budgetId:s.budget.id,usedByProfile:{...s.budget.usedByProfile},reallocations:s.resourceReallocations??s.budget.reallocations??[],...(s.preparedBudgetCorrection?{preparedBudgetCorrection:s.preparedBudgetCorrection}:{})}:null};
 }
 export async function projectStatus({stateDir}){return statusOf(stateDir,await state(stateDir));}
 
-export async function createProject({stateDir,repo,sourceFiles,seedContents={},context,model,effort,agyVersion=VERSION,profile,backend='agy',routing}){
-  const legacy=profile===undefined;
-  if(routing){routing=validateRouting(routing);if(legacy)fail('ROUTING_REQUIRES_PROJECT_PROFILE');}
+export async function createProject({stateDir,repo,sourceFiles,seedContents={},context,model,effort,profile,backend,routing}){
+  if(backend==='agy'||(!backend&&!routing))fail('AGY_MANUAL_HANDOFF');
+  if(routing){routing=validateRouting(routing);if(!profile)fail('ROUTING_REQUIRES_PROJECT_PROFILE');}
   const execution=routing?{...routing.profiles.find(p=>p.id===routing.planner).execution}:executionProfile(backend,{model,effort});
-  if(legacy)model??=AGY_MODEL;
-  if(resolve(stateDir)!==stateDir||legacy&&(model!==AGY_MODEL||agyVersion!==VERSION||backend!=='agy'))fail('PROJECT_PROFILE_INVALID');
-  if(!legacy){profile=validateProfile(profile);if(sourceFiles&&digest([...sourceFiles].sort())!==digest(profile.sourceFiles))fail('PROJECT_SOURCE_SCOPE_INVALID');sourceFiles=profile.sourceFiles;model=execution.model;}
-  const selectedProfile=profile??LEGACY_PROFILE,gate=legacy?GATE:fileURLToPath(new URL('./project-tool-gate.mjs',import.meta.url)),agentName=legacy?'calcifer-thor':'calcifer-worker';
+  if(resolve(stateDir)!==stateDir)fail('PROJECT_PROFILE_INVALID');
   if(!context||typeof context.text!=='string'||!Array.isArray(context.sources)||digest({sources:context.sources,text:context.text})!==context.hash)fail('PROJECT_CONTEXT_INVALID');
   await secureRoot(repo);if(stateDir===repo||stateDir.startsWith(repo+'/')||repo.startsWith(stateDir+'/'))fail('STATE_ROOT_INSIDE_SOURCE');
+  profile=validateProfile(profile??{...LEGACY_PROFILE,sourceFiles});
+  if(sourceFiles&&digest([...sourceFiles].sort())!==digest(profile.sourceFiles))fail('PROJECT_SOURCE_SCOPE_INVALID');
+  sourceFiles=profile.sourceFiles;
   await mkdir(dirname(stateDir),{recursive:true,mode:0o700});await secureRoot(dirname(stateDir));
   try{await mkdir(stateDir,{mode:0o700});}catch(error){if(error.code==='EEXIST')fail('PROJECT_EXISTS');throw error;}
   return withLock(stateDir,async()=>{
-    const workspace=await prepareProjectWorkspace({repo,stateDir,sourceFiles,seedContents,profile:selectedProfile});
-    for(const rule of selectedProfile.writeRules){await mkdir(join(workspace.workspaceDir,rule.root),{recursive:true,mode:0o700});await secureRoot(join(workspace.workspaceDir,rule.root));}
+    const workspace=await prepareProjectWorkspace({repo,stateDir,sourceFiles,seedContents,profile});
+    for(const rule of profile.writeRules){await mkdir(join(workspace.workspaceDir,rule.root),{recursive:true,mode:0o700});await secureRoot(join(workspace.workspaceDir,rule.root));}
     for(const folder of ['tasks','checks','exports','protected'])await mkdir(join(stateDir,folder),{mode:0o700});
     await save(join(stateDir,'context.json'),context,true);
     const seeded=await readProjectSnapshot(workspace.workspaceDir);
-    const protectedTests=Object.fromEntries(Object.entries(seeded.contents).filter(([p])=>p.startsWith(selectedProfile.check.testDir+'/')));
+    const protectedTests=Object.fromEntries(Object.entries(seeded.contents).filter(([p])=>p.startsWith(profile.check.testDir+'/')));
     await save(join(stateDir,'protected/tests.json'),protectedTests,true);
-    const agent=`---\nname: ${agentName}\ndescription: Project developer with Calcifer host tests\ntools:\n  - view_file\n  - list_dir\n  - find_by_name\n  - grep_search\n  - write_to_file\n  - replace_file_content\n  - multi_replace_file_content\nmainAgent: true\nsubagent: false\nmodel: inherit\ncommandExecutionPolicy: off\n---\nDevelop only this isolated workspace. Read AGENTS.md and applicable project requirements. Only file tools are available under the Calcifer gate. The host runs Python tests after your turn, so do not claim to have executed them. Preserve input fixtures and frozen rules. Do not use shell, web, MCP, subagents, services, credentials, hardware or other workspaces. Finish when the requested change and relevant tests are written; report concise changes and remaining limitations.\n`;
-    const hook={"calcifer-file-scope":{PreToolUse:[{matcher:'*',hooks:[{type:'command',command:`${shell(process.execPath)} ${shell(gate)} ${shell(join(stateDir,'gate.json'))}`,timeout:5}]}]}};
-    const controlFiles={'AGENTS.md':context.text,...(execution.backend==='agy'||routing?{[`.agents/agents/${agentName}.md`]:agent,'.agents/hooks.json':JSON.stringify(hook,null,2)+'\n'}:{})};
-    for(const[path,text]of Object.entries(controlFiles)){await mkdir(dirname(join(workspace.workspaceDir,path)),{recursive:true,mode:0o700});await writeDurable(join(workspace.workspaceDir,path),text,true);}
-    const s={schemaVersion:legacy?1:2,...(!legacy?{profile,profileHash:digest(profile),execution,executionHash:digest(execution)}:{}),...(routing?{routing,routingHash:digest(routing),goal:null}:{}),projectId:randomUUID(),createdAt:stamp(),...workspace,model,...(execution.backend==='agy'?{agyVersion}:{}),conversationId:null,status:'ready',contextHash:context.hash,gateHash:hash(await readFile(gate)),controls:Object.fromEntries(Object.entries(controlFiles).map(([p,t])=>[p,hash(t)])),protectedTestsHash:digest(protectedTests),budget:null,pending:null,tasks:0,lastTask:null,lastChecks:null};
+    await writeDurable(join(workspace.workspaceDir,'AGENTS.md'),context.text,true);
+    const s={schemaVersion:2,profile,profileHash:digest(profile),execution,executionHash:digest(execution),
+      ...(routing?{routing,routingHash:digest(routing),goal:null}:{}),projectId:randomUUID(),createdAt:stamp(),...workspace,
+      model:execution.model,conversationId:null,status:'ready',contextHash:context.hash,
+      gateHash:hash(await readFile(PROJECT_GATE)),controls:{'AGENTS.md':hash(context.text)},
+      protectedTestsHash:digest(protectedTests),budget:null,pending:null,tasks:0,lastTask:null,lastChecks:null};
     await put(stateDir,s);return statusOf(stateDir,s);
   });
 }
@@ -111,7 +118,7 @@ export async function createProject({stateDir,repo,sourceFiles,seedContents={},c
 export async function reallocateProject({stateDir,fromProfileId,toProfileId,calls,note,operationId=null}){
   if(typeof fromProfileId!=='string'||typeof toProfileId!=='string'||fromProfileId===toProfileId||!Number.isSafeInteger(calls)||calls<1||calls>MAX_PROJECT_CALLS||typeof note!=='string'||!note.trim()||note.length>4096)fail('REALLOCATION_INVALID');
   return withRemoteLock(stateDir,'reallocate',operationId,async()=>{
-    const s=await state(stateDir);settled(s);
+    const s=await state(stateDir);settled(s);requireActiveBackend(s);
     if(s.status==='unknown')fail('PROJECT_PENDING');
     if(!s.routing)fail('REALLOCATION_REQUIRES_ROUTING');
     budget(s);
@@ -154,7 +161,7 @@ async function replaceableInitialAuthorization(stateDir,s){
 
 export async function authorizeProject({stateDir,maxTurns,maxMinutes=null,note,allowedProfileIds,operationId=null}){
   if(!Number.isSafeInteger(maxTurns)||maxTurns<1||maxTurns>MAX_PROJECT_CALLS||(maxMinutes!==null&&(!Number.isSafeInteger(maxMinutes)||maxMinutes<1||maxMinutes>MAX_EXECUTION_MINUTES))||typeof note!=='string'||!note.trim()||note.length>4096)fail('AUTHORIZATION_INVALID');
-  return withRemoteLock(stateDir,'authorize',operationId,async()=>{const s=await state(stateDir);settled(s);
+  return withRemoteLock(stateDir,'authorize',operationId,async()=>{const s=await state(stateDir);settled(s);requireActiveBackend(s);
     if(s.routing&&!s.goal?.plan&&maxTurns<2)fail('GOAL_REQUIRES_PLANNER_AND_WORKER_BUDGET');
     let replacesUnstartedAuthorizationId=null;
     if(s.budget&&s.budget.used<s.budget.maxTurns&&(!s.budget.deadlineAt||Date.parse(s.budget.deadlineAt)>Date.now())){
@@ -233,7 +240,6 @@ async function finalizeAttempt(stateDir,s,terminal,{signal,onEvent,checker}={}){
 async function activateRoute(stateDir,s,route){
   // Native conversation IDs belong to one assigned task, backend and model.
   s.execution={...route.execution};s.executionHash=digest(s.execution);s.model=s.execution.model;s.conversationId=null;
-  if(s.execution.backend==='agy')s.agyVersion=s.execution.version;
   await put(stateDir,s);
 }
 function failedWorkerCheckpoint(s){
@@ -346,14 +352,14 @@ export async function workProject({stateDir,task,signal,onEvent,resume=false,ope
   if(operationId!==null&&!UUID.test(operationId))fail('PROJECT_OPERATION_ID_INVALID');
   if(typeof task!=='string'||!task.trim()||Buffer.byteLength(task)>65536)fail('PROJECT_TASK_INVALID');
   return withRemoteLock(stateDir,'work',operationId,async()=>{
-    const s=await state(stateDir);settled(s);s.remoteCommandId=operationId;await put(stateDir,s);
+    const s=await state(stateDir);settled(s);requireActiveBackend(s);s.remoteCommandId=operationId;await put(stateDir,s);
     if(s.routing)return runGoal(stateDir,s,{task,signal,onEvent,resume},deps);
     return executeTask(stateDir,s,{task,signal,onEvent},deps);
   });
 }
 export async function resumeProjectGoal({stateDir,signal,onEvent,operationId=null},deps={}){
   if(operationId!==null&&!UUID.test(operationId))fail('PROJECT_OPERATION_ID_INVALID');
-  return withRemoteLock(stateDir,'resume',operationId,async()=>{const s=await state(stateDir);settled(s);if(!s.routing||!s.goal)fail('NO_ROUTED_GOAL');s.remoteCommandId=operationId;await put(stateDir,s);return runGoal(stateDir,s,{task:s.goal.task,signal,onEvent,resume:true},deps);});
+  return withRemoteLock(stateDir,'resume',operationId,async()=>{const s=await state(stateDir);settled(s);requireActiveBackend(s);if(!s.routing||!s.goal)fail('NO_ROUTED_GOAL');s.remoteCommandId=operationId;await put(stateDir,s);return runGoal(stateDir,s,{task:s.goal.task,signal,onEvent,resume:true},deps);});
 }
 // Restore only a completed worker whose durable dispatch and terminal receipts
 // agree with the accepted goal result. Selection never creates a new conversation.
@@ -376,7 +382,7 @@ export async function revisePreparedProject({stateDir,note,taskId=null}){
  if(typeof note!=='string'||!note.trim()||note.length>8000)fail('REVISION_REASON_REQUIRED');
  if(taskId!==null&&(typeof taskId!=='string'||!taskId.trim()||taskId.length>128))fail('REVISION_TASK_MISMATCH');
  return withLock(stateDir,async()=>{
-  const s=await state(stateDir);settled(s);if(s.status==='unknown')fail('PROJECT_PENDING');budget(s);await controls(s);
+  const s=await state(stateDir);settled(s);requireActiveBackend(s);if(s.status==='unknown')fail('PROJECT_PENDING');budget(s);await controls(s);
   const prepared=await(await import('./prepared-project.mjs')).readPreparedTask({stateDir});
   if(!prepared||s.goal?.status!=='completed'||s.goal.task!==prepared.task)fail('REVISION_REQUIRES_COMPLETED_PREPARED_GOAL');
   const last=s.goal.results.at(-1);if(!last||s.lastTask.id!==last.taskId||s.lastTask.kind!=='work')fail('REVISION_TASK_MISMATCH');
@@ -392,7 +398,6 @@ export async function revisePreparedProject({stateDir,note,taskId=null}){
   const id=randomUUID(),at=stamp();await save(join(stateDir,`revision-${id}.json`),{id,at,note,budgetId:s.budget.id,turnsUsed:s.budget.used,goal:s.goal,lastTask:s.lastTask,previousExecution:executionOf(s),previousConversationId:s.conversationId,selectedTask:evidence.task,conversationId:evidence.conversationId,evidenceHash:evidence.evidenceHash},true);
   s.goal.revisions??=[];s.goal.revisions.push({id,at,note,previousFinalManifestHash:s.goal.finalManifestHash,previousTaskId:selected.taskId,planTaskId:selected.planTaskId,evidenceHash:evidence.evidenceHash});
   s.execution={...assignment.execution};s.executionHash=digest(s.execution);s.model=s.execution.model;s.conversationId=evidence.conversationId;
-  if(s.execution.backend==='agy')s.agyVersion=s.execution.version;
   // The selected task's old receipt stays intact; its correction begins from the
   // current accepted workspace, including all later completed tasks.
   s.lastTask={...evidence.task,finalManifestHash:after.manifest.hash,status:'failed',checks:[{stage:'acceptance-review',status:'failed',code:'ACCEPTANCE_REVIEW_FAILED',stderr:note}]};
@@ -408,13 +413,13 @@ export async function abandonProjectGoal({stateDir,note,operationId=null}){
   });
 }
 async function executeTask(stateDir,s,{task,signal,onEvent,kind='work',route=null,goalTaskId=null},deps={}){
-    budget(s);const context=await controls(s);const initial=await snapshots(stateDir,s);
+    validateExecution(executionOf(s));budget(s);const context=await controls(s);const initial=await snapshots(stateDir,s);
     const prepared=await(await import('./prepared-project.mjs')).readPreparedTask({stateDir});
     const inputs=prepared?buildPreparedInputContext(initial.after,s.sourceFiles):null;
     if(signal?.aborted)fail('PROJECT_CANCELLED_BEFORE_SEND');
     const taskId=`task-${String(++s.tasks).padStart(4,'0')}-${randomUUID().slice(0,8)}`,taskDir=join(stateDir,'tasks',taskId);await mkdir(taskDir,{mode:0o700});await writeDurable(join(taskDir,'task.txt'),task,true);
     s.lastTask={id:taskId,remoteCommandId:s.remoteCommandId??null,task,kind,route,goalTaskId,execution:{...executionOf(s)},status:'preparing',startedAt:stamp(),attempts:0};await put(stateDir,s);
-    let prompt=`${s.conversationId?'Continue the same project workspace and prior conversation. The unchanged full Playbook is in AGENTS.md.':`Applicable rules (complete, fixed snapshot):\n${context.text}`}\n\nCURRENT TASK:\n${task}\n\nProject: ${profileOf(s).name}. ${kind==='plan'?'READ-ONLY PLANNING. No file edits or tools; return the requested plan JSON only.':`Editable scope: ${JSON.stringify(profileOf(s).writeRules)}. Other files are read-only inputs. The host will run unittest and frozen regressions after you finish, and provide concrete failures. Do not run tests yourself or claim they ran. ${executionOf(s).backend==='agy'?'Only scoped file tools; no shell.':'Native commands are confined to the configured workspace sandbox.'} Do not use web, MCP, subagents or outside paths. Make the requested scoped change and tests, then return a concise explanation. State explicitly if work is incomplete.`}`;
+    let prompt=`${s.conversationId?'Continue the same project workspace and prior conversation. The unchanged full Playbook is in AGENTS.md.':`Applicable rules (complete, fixed snapshot):\n${context.text}`}\n\nCURRENT TASK:\n${task}\n\nProject: ${profileOf(s).name}. ${kind==='plan'?'READ-ONLY PLANNING. No file edits or tools; return the requested plan JSON only.':`Editable scope: ${JSON.stringify(profileOf(s).writeRules)}. Other files are read-only inputs. The host will run unittest and frozen regressions after you finish, and provide concrete failures. Do not run tests yourself or claim they ran. Native commands are confined to the configured workspace sandbox. Do not use web, MCP, subagents or outside paths. Make the requested scoped change and tests, then return a concise explanation. State explicitly if work is incomplete.`}`;
     if(inputs){
       const {text,...receipt}=inputs;
       await save(join(taskDir,'input-context.json'),receipt,true);
@@ -437,7 +442,7 @@ async function executeTask(stateDir,s,{task,signal,onEvent,kind='work',route=nul
       onEvent?.({event:'dispatch',attempt,used:s.budget.used,max:s.budget.maxTurns,kind,profileId:route?.profileId,model:s.model,effort:executionOf(s).effort});
       let terminal;
       try{
-        terminal=await(deps.worker??(r=>selectedWorker(executionOf(s).backend,r)))({prompt,directory:s.workspaceDir,evidenceDir,model:s.model,effort:executionOf(s).effort,expectedVersion:executionOf(s).version,writeRoots:kind==='plan'?[]:profileOf(s).writeRules.map(r=>r.root),readOnlyPaths:before.manifest.files.filter(f=>kind==='plan'||!canEditProject(f.path,profileOf(s))).map(f=>f.path),agentName:s.schemaVersion===1?'calcifer-thor':'calcifer-worker',conversationId:s.conversationId,timeoutMs:s.budget.deadlineAt===null?null:Math.max(1000,Date.parse(s.budget.deadlineAt)-Date.now()),signal,fileTools:kind!=='plan',onEvent});
+        terminal=await(deps.worker??(r=>selectedWorker(executionOf(s).backend,r)))({prompt,directory:s.workspaceDir,evidenceDir,model:s.model,effort:executionOf(s).effort,expectedVersion:executionOf(s).version,writeRoots:kind==='plan'?[]:profileOf(s).writeRules.map(r=>r.root),readOnlyPaths:before.manifest.files.filter(f=>kind==='plan'||!canEditProject(f.path,profileOf(s))).map(f=>f.path),conversationId:s.conversationId,timeoutMs:s.budget.deadlineAt===null?null:Math.max(1000,Date.parse(s.budget.deadlineAt)-Date.now()),signal,fileTools:kind!=='plan',onEvent});
         await save(join(evidenceDir,'worker-result.json'),terminal,true);
         const result=await finalizeAttempt(stateDir,s,terminal,{signal,onEvent,checker:deps.checker});
         if(result.status==='completed'||result.code==='WORKER_INCOMPLETE')return result;

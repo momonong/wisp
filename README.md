@@ -2,6 +2,8 @@
 
 Wisp 是日常與開發共用的個人助理，沿用官方 Hermes Desktop、Webapp 與 agent 引擎。
 
+安裝此工作樹的 Wisp Core 後，想把一項工作交給 Antigravity（agy）時，可以對 Wisp 說「把這個需求拆成子任務，整理成我可以親自交給 agy 的目標文件」。Wisp 會在原對話附上 Markdown，列出目標、執行順序、每步交付物和驗收條件。你可以先檢查或修改文件，再自行開啟官方 agy 交辦。
+
 **目前原始碼版本為 Wisp 0.1.4 預覽版。** Ubuntu 設定桌面後，`wisp` 開啟官方 Hermes Desktop。Windows 的標準安裝預設開啟 Webapp。5090 筆電已另行配置 Git Bash，輸入 `wisp` 即開啟 Windows 原生桌面，連到本機 WSL2 開發後端。`wisp desktop` 與 `wisp webapp` 仍可開啟原 Windows profile 的對話。
 
 - [安裝與下載](https://momonong.me/sites/wisp/)：目前仍是已部署的 **0.1.3**，與本次 Git 交付分開。
@@ -27,7 +29,7 @@ Windows 原生安裝、Webapp 建置、供應商登入、基本對話與立即�
 以下保留舊版 CLI 的發布內容與各階段限制。舊段落中的「目前」依各自標示日期解讀。
 
 > **0.0.8｜2026-11-09：可保存、修訂與交付的通用 CLI 工作階段。**
-> 使用 `node bin/calcifer.mjs --help`；安裝啟動器後可用 `calcifer --…`。支援明確模型池內的任務分配、Codex／agy adapters、隔離 Python 驗收、JSON／JSONL、完成成果修訂及 patch／文件交付。
+> 使用 `node bin/calcifer.mjs --help`；安裝啟動器後可用 `calcifer --…`。支援明確模型池內的任務分配、Codex adapter、隔離 Python 驗收、JSON／JSONL、完成成果修訂及 patch／文件交付。當時的 agy 工作階段可查閱既有結果。
 > Thor 是驗收案例，不是產品綁定。此版本驗證平台為 Linux；Windows 原生不支援目前的 `/usr/bin/flock`、Python 3.12 與 Linux namespaces 隔離器，WSL 尚待筆電驗收，禁止無隔離 fallback。
 > 先讀 [CLI 操作](docs/project-cli.md)、[Windows 交接與實驗順序](docs/handoffs/windows-thor-2026-11-09.md) 與 [版本驗證](docs/validation-0.0.8.md)。模型登入、額度與原始私有 sessions 不包含在 Git。
 > 本版本保存現有遠端控制程式與範本，不部署或改網路。OpenCode／Pi 真實同模型比較、正式 UI、多帳號額度調度及機器人操作仍有獨立範圍。

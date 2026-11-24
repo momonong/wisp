@@ -79,7 +79,7 @@ test('source and usage panel is a local read with no claim of account quota or i
   await button.props.onClick();const text=content(flow.render());
   assert.equal(calls.length,1);assert.match(calls[0][0],/overview\?session_id=chat-a/);
   assert.equal(calls[0].length,1);
-  for(const pattern of [/hydrogen/,/example-model/,/尚未接通/,/未查詢/,/不是.*帳戶/])assert.match(text,pattern);
+  for(const pattern of [/hydrogen/,/example-model/,/目標文件.*你下載並交給 agy/,/Broker 開發接點尚未接通/,/未查詢/,/不是.*帳戶/])assert.match(text,pattern);
   switchSession();assert.doesNotMatch(content(flow.render()),/example-model|hydrogen/);
 });
 

@@ -1,10 +1,10 @@
-> 本頁保留 Thor 驗收案例與舊入口。通用用法及 Codex／agy 選擇請讀 [project-cli.md](project-cli.md)。Thor 不是產品固定專案。
+> 本頁記錄過去的 Thor 驗收。舊 agy 工作階段可查看狀態、差異、成果及原始回條。新的 agy 任務由 Wisp 整理文件，再由使用者親自交辦。現行 Codex 用法見 [通用 CLI](project-cli.md)。
 
 # Wisp｜舊版 CLI 的 Thor 驗收案例
 
 早期的 `calcifer` 終端入口保留同一份隔離工作區與模型對話，接受自然語言需求，讓模型改檔，再跑 Python 測試並匯出累積 patch。本案例的執行後端是 **Antigravity CLI 1.5.3 / Gemini 4 Argon Medium**。OpenCode／Pi 的比較另有驗收紀錄。
 
-## 日常使用
+## 當時的驗收流程
 
 已初始化的本機直接執行：
 
@@ -23,7 +23,7 @@ calcifer thor test
 calcifer thor export
 ```
 
-首度在另一台相容 Linux 主機準備時，使用 Node 22.19 以上、既有已登入 agy 1.5.3、Python 3.12、bwrap/unshare/timeout/flock/git。沒有隱性安裝或服務啟動：
+當時的驗收環境使用 Node 22.19 以上、agy 1.5.3、Python 3.12 及 bwrap/unshare/timeout/flock/git。以下保留當時的初始化命令。
 
 ```sh
 node bin/calcifer.mjs thor init --repo /absolute/thor-repo

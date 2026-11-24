@@ -2,7 +2,7 @@
 
 目前：主機控制層、HTTP 邊界與手機介面已完成本機驗收。正式 HTTPS 開通尚待本次具體部署批准與私人終端密碼設定。`https://workbench.example.com/calcifer/` 是準備中的目的地，不能把此文件當成已上線證明。
 
-舊版 `calcifer` CLI 遠端工作台讓不同裝置接續同一個主機工作階段。主機持有檔案、Playbook、原生 agy／Codex CLI、模型資源批准與測試證據，手機負責傳送命令和讀取結果。伺服器使用明確的專案登錄表，Thor 是當時選用的驗收工作階段。現行 Wisp 介面見 [Wisp 使用說明](../wisp/README.md)。
+舊版 `calcifer` CLI 遠端工作台讓不同裝置接續同一個主機工作階段。主機持有檔案、Playbook、Codex CLI、模型資源批准與測試證據，手機負責傳送命令和讀取結果。伺服器使用明確的專案登錄表，Thor 是當時選用的驗收工作階段。舊 agy 工作階段可查閱。新的 agy 任務透過人工文件交接。現行 Wisp 介面見 [Wisp 使用說明](../wisp/README.md)。
 
 ## 已提供的操作
 

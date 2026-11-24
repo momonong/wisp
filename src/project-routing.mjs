@@ -7,12 +7,12 @@ const text=(x,max)=>typeof x==='string'&&x.trim().length>0&&Buffer.byteLength(x)
 const strings=x=>Array.isArray(x)&&new Set(x).size===x.length&&x.every(v=>typeof v==='string');
 const exact=(x,keys)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===keys.length&&Object.keys(x).every(k=>keys.includes(k));
 
-export function validateRouting(r){
+export function validateRouting(r,options){
  if(!exact(r,['schemaVersion','planner','dataClass','maxTasks','profiles','preferences'])||r.schemaVersion!==1||!id(r.planner)||!['cloud-allowed','local-only'].includes(r.dataClass)||!Number.isSafeInteger(r.maxTasks)||r.maxTasks<1||r.maxTasks>6||!Array.isArray(r.profiles)||!r.profiles.length||r.profiles.length>12)fail('ROUTING_CONFIG_INVALID');
  const ids=new Set();
  for(const p of r.profiles){
   if(!exact(p,['id','execution','capabilities','enabled','available','maxCalls','resource','expiresAt'])||!id(p.id)||ids.has(p.id)||!strings(p.capabilities)||!p.capabilities.length||p.capabilities.some(k=>!['plan',...KINDS].includes(k))||typeof p.enabled!=='boolean'||typeof p.available!=='boolean'||!Number.isSafeInteger(p.maxCalls)||p.maxCalls<0||p.maxCalls>MAX_PROJECT_CALLS||!['included','existing-credits'].includes(p.resource)||p.expiresAt!==null&&(!/^\d{4}-\d{2}-\d{2}T/.test(p.expiresAt)||!Number.isFinite(Date.parse(p.expiresAt))))fail('ROUTING_PROFILE_INVALID');
-  validateExecution(p.execution);ids.add(p.id);
+  validateExecution(p.execution,options);ids.add(p.id);
  }
  if(!r.profiles.some(p=>p.id===r.planner&&p.capabilities.includes('plan'))||!exact(r.preferences,KINDS)||KINDS.some(k=>!strings(r.preferences[k])||!r.preferences[k].length||r.preferences[k].some(v=>!ids.has(v))))fail('ROUTING_PREFERENCES_INVALID');
  return structuredClone(r);
@@ -36,6 +36,7 @@ export function selectRoute({routing:r,kind,preferredProfileId,allowedProfileIds
  }
  if(!eligible.length)throw Object.assign(new Error('NO_ELIGIBLE_PROFILE'),{excluded});
  const chosen=eligible.find(p=>p.id===preferredProfileId)??eligible[0];
+ validateExecution(chosen.execution);
  return {profileId:chosen.id,execution:{...chosen.execution},kind,resource:chosen.resource,
   reason:chosen.id===preferredProfileId?'ELIGIBLE_PLANNER_RECOMMENDATION':'AUTHORIZED_TASK_PREFERENCE',excluded};
 }

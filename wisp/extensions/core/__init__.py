@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 import sqlite3
 
-from . import collaboration, runtime, workspace
+from . import collaboration, handoff, runtime, workspace
 
 from .runtime import get_service, current_session, current_development_route, current_project, snapshots, overview
 
@@ -16,6 +16,9 @@ POLICY += ' notes_truncated 或 text_truncated 表示紀錄有省略，不能推
 POLICY += '''
 使用者用一般語言交辦時，主動判斷協作層級。日常問題直接回答；單點行為修正（包括只敘述症狀）使用 quick_fix。範圍有歧義先問一個能決定做法的問題，同時建議 focused_goal 或 full_goal。單一複雜問題選 focused_goal，跨模組、多階段或新產品選 full_goal。使用者可指定層級。開發需求請先用 wisp_status(project_files=true) 確認目前專案，用 read_file/search_files 唯讀核對測試和檔名。不要用 shell、寫檔、背景任務或其他代理代做。用 wisp_propose 建卡，獨立一行原樣輸出工具的 ::wisp-task 指令。Quick Fix 要列可改檔（含需要新增的回歸測試）、可讀檔、專案現有的測試 argv 與足夠連續修訂的總請求上限。已有 DRAFT 或同一目標的 PROPOSED，用 objective_id 和 version 更新原卡。Goal 可先存不完整草稿，用 spec.fields 和 spec.acceptance 逐輪補齊。steps 是操作步驟，expected 是可觀察結果，command_id 對應 allowed_commands。人按確認定稿並開工前只討論。輸入「Wisp Goal 草稿（尚未開工）」代表來自桌面的草稿指令。
 若使用者明確要求修改已產出的 Quick Fix，且本輪接續資料有 review_input，請用 wisp_propose 的 objective 原樣傳入這次使用者的回饋，附原卡 objective_id、version 並設 revise_current=true。沿用原工作範圍、測試和 session。只是提問直接回答，意圖不清則詢問。模型不能自行批准追修。'''
+
+POLICY += '''
+Antigravity（agy）由使用者獨立操作。當使用者想交給 agy，或你判斷某個可獨立驗收的子任務適合交給它時，用 wisp_agy_handoff 在原對話準備 Markdown 附件。這次交接只需附件。若使用者只是詢問 agy 用法，直接回答。文件整理必要背景、工作範圍、依序執行的子任務、各項交付物與驗收方式。只摘要這項任務需要且可交接的資料，省略秘密與無關對話。回覆時將工具回傳的 MEDIA: 附件原樣單獨放一行，讓使用者下載、看過內容後，親自交給官方 agy。此時交付的是文件，任務執行仍待使用者決定。不要從 Wisp、terminal、MCP 或其他代理啟動 agy、使用其登入或送出任務。'''
 
 PROPOSE = {'name':'wisp_propose','description':'提出或更新 Wisp 任務卡、Goal 草稿，或帶本輪真實使用者回饋收據追修同卡。新工作由人點卡片批准。',
     'parameters':{'type':'object','properties':{
@@ -137,6 +140,8 @@ DRAFT_PREFIX = 'Wisp Goal 草稿（尚未開工）'
 
 
 def protect_draft(tool_name='', **kwargs):
+    if handoff.is_direct_call(tool_name, kwargs.get('args')):
+        return {'action':'block','message':'請用 wisp_agy_handoff 準備目標文件，讓使用者親自交給官方 agy。'}
     if 'gmail' in tool_name.lower() and tool_name != 'wisp_gmail':
         return {'action':'block','message':'Gmail 交辦請使用 wisp_gmail；寄出須由人操作授權卡。'}
     try:
@@ -148,7 +153,7 @@ def protect_draft(tool_name='', **kwargs):
             if tool_name in ('wisp_gmail','clarify'):
                 return None
             return {'action':'block','message':'這個 Gmail 對話限用讀信與擬稿工具。只有人能在授權卡寄出。'}
-        if tool_name in ('wisp_gmail','wisp_propose','wisp_status','read_file','search_files','clarify'):
+        if tool_name in ('wisp_gmail','wisp_propose','wisp_status','wisp_agy_handoff','read_file','search_files','clarify'):
             return None
         if not get_service().store.open_draft(session):
             return None
@@ -242,6 +247,7 @@ def register(ctx):
     ctx.register_tool(name='wisp_propose', toolset='wisp', schema=PROPOSE, handler=propose)
     ctx.register_tool(name='wisp_status', toolset='wisp', schema=STATUS, handler=status)
     ctx.register_tool(name='wisp_gmail', toolset='wisp', schema=GMAIL, handler=gmail_tool)
+    ctx.register_tool(name='wisp_agy_handoff', toolset='wisp', schema=handoff.SCHEMA, handler=handoff.prepare)
     ctx.register_hook('pre_llm_call', recall)
     ctx.register_hook('pre_tool_call', protect_draft)
     ctx.register_system_prompt_section('wisp-workflow', POLICY)

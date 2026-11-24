@@ -16,7 +16,7 @@ async function setup(t,{workerCalls=2,maxTurns=5}={}){
  const profile={schemaVersion:1,name:'Selected revision fixture',sourceFiles:['app/value.py','checks/test_value.py'],writeRules:[{root:'app',extensions:['.py']},{root:'docs',extensions:['.md']}],check:{kind:'python-unittest',testDir:'checks',timeoutMs:10000}};
  const execution={backend:'codex',model:'gpt-6-astra',version:'0.167.0-alpha.3.2',effort:'high'};
  const routing={schemaVersion:1,planner:'plan',dataClass:'cloud-allowed',maxTasks:2,profiles:[
-  {id:'plan',execution:{backend:'agy',model:'gemini-4-argon-high',version:'1.5.3',effort:'high'},capabilities:['plan'],enabled:true,available:true,maxCalls:1,resource:'included',expiresAt:null},
+  {id:'plan',execution:{backend:'codex',model:'gpt-6.1-sol',version:'0.167.0-alpha.3.2',effort:'high'},capabilities:['plan'],enabled:true,available:true,maxCalls:1,resource:'existing-credits',expiresAt:null},
   {id:'worker',execution,capabilities:['implementation'],enabled:true,available:true,maxCalls:workerCalls,resource:'existing-credits',expiresAt:null},
   {id:'docs',execution:{...execution,model:'gpt-6.1-terra',effort:'medium'},capabilities:['routine'],enabled:true,available:true,maxCalls:2,resource:'existing-credits',expiresAt:null}
  ],preferences:{implementation:['worker'],routine:['docs'],reasoning:['worker']}};

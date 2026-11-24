@@ -1,6 +1,9 @@
 import importlib.util
+import json
 from pathlib import Path
+import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -28,10 +31,54 @@ class PluginTests(unittest.TestCase):
             def register_hook(self,*a,**kw): pass
             def register_system_prompt_section(self,*a,**kw): pass
         ctx=Context(); wisp_test_core.register(ctx)
-        self.assertEqual({t['name'] for t in ctx.tools},{'wisp_propose','wisp_status','wisp_gmail'})
+        self.assertEqual({t['name'] for t in ctx.tools},{'wisp_propose','wisp_status','wisp_gmail','wisp_agy_handoff'})
         self.assertTrue(all('approve' not in t['schema']['parameters'].get('properties',{}) for t in ctx.tools))
         gmail=next(t for t in ctx.tools if t['name']=='wisp_gmail')
         self.assertEqual(set(gmail['schema']['parameters']['properties']['action']['enum']), {'status','search','read','draft'})
+
+    def test_agy_handoff_returns_a_local_markdown_attachment_without_starting_a_task(self):
+        import wisp_test_core as core
+        folder = Path(self.tmp.name) / 'documents'
+        folder.mkdir()
+        def cache_document(data, name):
+            path = folder / name
+            path.write_bytes(data)
+            return str(path)
+        tools = {}
+        ctx = SimpleNamespace(register_tool=lambda **tool: tools.update({tool['name']: tool}),
+                              register_hook=lambda *args: None, register_system_prompt_section=lambda *args: None)
+        core.register(ctx)
+        args = {'title':'搜尋結果', 'goal':'保留篩選條件', 'context':'已有清單頁',
+                'scope':'只調整清單', 'tasks':[{'task':'重現操作','deliverable':'失敗案例'},
+                                          {'task':'修正返回行為','deliverable':'保留篩選的清單'}],
+                'acceptance':['返回後仍顯示相同篩選']}
+        handler = tools['wisp_agy_handoff']['handler']
+        with patch.dict(sys.modules, {'gateway.platforms.base':SimpleNamespace(cache_document_from_bytes=cache_document)}), \
+                patch.object(core,'get_service',side_effect=AssertionError('handoff dispatched a task')):
+            result = json.loads(handler(args))
+            self.assertIn('error', json.loads(handler({**args, 'tasks':[]})))
+            self.assertIn('error', json.loads(handler({**args, 'destination':'elsewhere'})))
+        path, = folder.iterdir()
+        self.assertEqual(path.suffix,'.md')
+        self.assertEqual(result['attachment'], 'MEDIA:' + str(path))
+        content = path.read_text(encoding='utf-8')
+        for value in ('搜尋結果','保留篩選條件','已有清單頁','只調整清單','失敗案例','保留篩選的清單','返回後仍顯示相同篩選'):
+            self.assertIn(value,content)
+        self.assertLess(content.index('重現操作'), content.index('修正返回行為'))
+
+    def test_direct_agy_tools_redirect_to_the_document_but_discussing_agy_is_allowed(self):
+        import wisp_test_core as core
+        with patch.object(core.runtime, 'get_gmail_service') as mail, patch.object(core,'get_service') as service:
+            mail.return_value.is_mail_session.return_value = False
+            service.return_value.store.open_draft.return_value = None
+            for command in ('agy', '/opt/bin/agy --print', '& "C:\\Apps\\agy.exe" -p', 'cd project && agy -p task'):
+                reply = core.protect_draft('terminal', args={'command':command}, session_id='chat-a')
+                self.assertEqual(reply['action'],'block',command)
+                self.assertIn('wisp_agy_handoff',reply['message'])
+            self.assertEqual(core.protect_draft('mcp_agy_run',session_id='chat-a')['action'],'block')
+            for command in ('git status','echo "agy"','git log -- agy','echo "guide; agy handoff"'):
+                self.assertIsNone(core.protect_draft('terminal',args={'command':command},session_id='chat-a'),command)
+            self.assertIsNone(core.protect_draft('wisp_agy_handoff',session_id='chat-a'))
 
     def test_natural_mail_intent_protects_first_and_reopened_turn_before_any_mail_call(self):
         import wisp_test_core as core

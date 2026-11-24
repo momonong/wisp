@@ -49,7 +49,7 @@ Hermes 保留原對話、日常助理與工具；Wisp 擁有開發任務、批�
 
 - **已驗證平台**。Ubuntu x64 與 5090 筆電上的 Ubuntu WSL2 使用 Linux worker、Bun 1.4.4 和 OpenCode SDK 2.1.4。Hermes 0.23.2 已跑過真實模型開發範例。5090 的 0.23.3 已用真實模型完成 Quick Fix 兩輪追修與 Goal 逐條驗收。安裝器、GUI 與工作者共用前置檢查。缺少隔離工具或有效 runtime 時，會在啟動前保留提案。Windows 原生 worker 仍待移植。[Phase 1 實機驗收](handoffs/wisp-phase1-5090-2026-11-21.md)
 - **檢查界線**：檔案與版本前置檢查不主動測 kernel／AppArmor／user namespace。實際驗收仍使用原 Linux 隔離；不自動調整系統設定。離線驗收不依賴模型 runtime。
-- **模型**：支援 `hermes-openai-codex`（Hermes 的 ChatGPT／Codex 訂閱）與 `hermes-openai-api`（OpenAI Responses API）。提案依 Hermes profile 所選的供應商建立，已批准的任務保留其供應商和模型。OpenCode worker 只收到主機轉送的回應。agy、Broker、自架模型尚未接入，不靜默 fallback。
+- **模型**：支援 `hermes-openai-codex`（Hermes 的 ChatGPT／Codex 訂閱）與 `hermes-openai-api`（OpenAI Responses API）。提案依 Hermes profile 所選的供應商建立，已批准的任務保留其供應商和模型。OpenCode worker 只收到主機轉送的回應。Broker、自架模型尚未接入。若要交給 agy，可請 Wisp 整理 Markdown 目標文件，下載後親自交給官方 agy。
 - **候選範圍**：最多 64 個明列 UTF-8 檔、每檔 256 KiB、總計 2 MiB，拒絕隱藏／秘密檔名、symlink、binary、越界。這適合小型明確任務，尚不能接任意大型 repo。
 - **編輯**：`replace` 要唯一精確匹配；`replace_many` 同一檔最多 16 段，全部預驗後單次寫入，任一失敗則零修改。`edit` 可新增／整檔寫入。`search` 為 literal，提供 path 時只查核定檔。
 - **檢查**：支援 `python3`／`python`／`node`／`npm` 精確 argv，不安裝依賴、不接網路或正式資料。輸出每串流約 16 KiB 保留頭尾；截斷明示，超過每串流 1 MiB 或時間上限停止。
@@ -84,7 +84,7 @@ Ubuntu Webapp 有操作者協助的任務交付與重開接續驗證。5090 的 
 
 操作錯誤會保留至下一次明確操作或「關閉操作提示」，背景更新不會清掉。來源改變時先比對 Diff，候選改變時重驗；未確認結果先查原收據，不盲目重送。切換對話不沿用舊錯誤或成功提示。專案摘要核對已消失的 worker，UNKNOWN 保留而不重派。
 
-「模型來源與用量」是手動更新的本地唯讀畫面；讀取時間可見，不會自動呼叫供應商。統計包含取消前已占用的名額，不當作實際扣款。模型工具亦可用 `wisp_status` 的 `overview=true` 取得同一份資料。已批准任務的 provider 綁定傳輸接點；未知來源在 owner 啟動前拒絕，不默認改投 Codex。agy／Broker 仍未整合。
+「模型來源與用量」是手動更新的本地唯讀畫面；讀取時間可見，不會自動呼叫供應商。統計包含取消前已占用的名額，不當作實際扣款。模型工具亦可用 `wisp_status` 的 `overview=true` 取得同一份資料。已批准任務的 provider 綁定傳輸接點；未知來源在 owner 啟動前拒絕，不默認改投 Codex。Broker 尚未接入。agy 的人工交接只產生文件。
 
 ```bash
 # 使用已具備 FastAPI/httpx 的 Hermes Python；須容許本機子程序及 user namespaces。
