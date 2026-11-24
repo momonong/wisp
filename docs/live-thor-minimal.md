@@ -1,18 +1,17 @@
-# 真實 Python 任務最小接入
+# 歷史 Thor 驗收與已存報告
 
-本入口讓 Calcifer 控制資料快照、一次初始模型執行與至多一次修正、Python 驗證，以及 patch 交付。此路徑使用 **agy leaf executor**，不是 OpenCode／Pi 的 live benchmark，也不是完整 coding-agent 工作台。
+早期實驗曾以 agy 執行隔離的 Python 任務。現行入口保留 `inspect` 供讀取既有報告。新工作可由 Wisp 產生 Markdown 目標文件，再由使用者親自交給官方 agy。
 
-## 使用
+## 讀取舊報告
 
-先在工作目錄讀適用規則，確認模型、帳號、資料與資源已授權。固定本輪已核對的 `agy 1.5.3` 與 `gemini-4-argon-medium`；不自動更新、登入、換帳號或切模型。CLI 啟動期間若本機版本改變，先對帳，不能當成同版本證據。
+提供已保存且含有原 `stateDir` 的設定檔。
 
 ```sh
-node src/live-cli.mjs run --config /absolute/authorized-task.json
 node src/live-cli.mjs inspect --config /absolute/authorized-task.json
-node --test --test-concurrency=1 test/live-task.test.mjs test/agy-worker.test.mjs
+node --test test/live-cli.test.mjs
 ```
 
-`run` 是真實呼叫入口；離線測試使用注入的本機假程序，沒有外部生成。測試 Linux 沙箱需要現有 unshare／bwrap 權限；Python 為系統 `/usr/bin/python3.12`，不安裝套件、複製 venv 或修改全域 Python。
+舊 `run` 命令現在回傳 `AGY_MANUAL_HANDOFF`。以下記錄當時的測試環境與契約。
 
 設定是可信主控提供的任務契約，至少包含：
 

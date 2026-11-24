@@ -1,5 +1,5 @@
 import { homedir } from 'node:os';
-import { MAX_EXECUTION_MINUTES, MAX_PROJECT_CALLS } from './project-execution.mjs';
+import { AGY_HANDOFF_GUIDANCE, MAX_EXECUTION_MINUTES, MAX_PROJECT_CALLS } from './project-execution.mjs';
 import { isAbsolute, join, resolve, sep, dirname, basename } from 'node:path';
 import { lstat, readFile, realpath } from 'node:fs/promises';
 import { createInterface } from 'node:readline/promises';
@@ -11,8 +11,9 @@ const HELP = `Calcifer — 依任務分配模型的專案開發工作階段
 用法：calcifer [命令] --project 名稱 [--state /絕對路徑]
 同義入口：calcifer --status --project 名稱；每個命令也可寫成 --命令。
   list | version  列出既有專案／工具版本；不需要選擇專案。
-  init --repo /專案路徑 --profile /設定.json --backend codex|agy
+  init --repo /專案路徑 --profile /設定.json --backend codex
        [--model 模型ID --effort 深度]，或以 --routing /路由.json 取代 --backend
+  agy 採人工交接。請 Wisp 整理目標文件，再親自交給官方 agy。
   start [--yes]  啟動已準備的目標；先確認資源，再工作與成果交付。
   deliver  重做 patch 或文件交付，不呼叫模型。
   prepare --task-file /需求.md --title "目標" --turns N --note "範圍"
@@ -69,10 +70,11 @@ export function parseArgs(argv, home = homedir()) {
   const stateDir = opts['--state'] || join(home, '.local', 'state', 'calcifer', project||'default');
   for (const [k,v] of Object.entries({ '--state':stateDir,'--repo':opts['--repo'],'--seed':opts['--seed'],'--profile':opts['--profile'],'--routing':opts['--routing'],'--output':opts['--output'],'--task-file':opts['--task-file'],'--note-file':opts['--note-file'],'--documents':opts['--documents'] })) if (v && !isAbsolute(v)) throw usage(`${k} 請使用絕對路徑。`);
   if (command === 'init' && !opts['--repo']) throw usage('初始化需要 --repo /專案絕對路徑。');
-  if(command==='init'&&!legacy&&(!opts['--profile']||!opts['--routing']&&!['agy','codex'].includes(opts['--backend'])))throw usage('初始化需要 --profile /設定.json 與 --routing /路由.json 或 --backend codex|agy。');
+  if(opts['--backend']==='agy')throw new Error('AGY_MANUAL_HANDOFF');
+  if(command==='init'&&legacy&&!opts['--backend']&&!opts['--routing'])throw new Error('AGY_MANUAL_HANDOFF');
+  if(command==='init'&&(!legacy&&!opts['--profile']||!opts['--routing']&&!opts['--backend']))throw usage('初始化需要選擇 --backend codex 或 --routing /路由.json。通用專案另須 --profile /設定.json。');
   if(opts['--routing']&&['--backend','--model','--effort'].some(k=>opts[k]))throw usage('--routing 不能與固定 --backend、--model、--effort 同時使用。');
-  if(opts['--backend']&&!['agy','codex'].includes(opts['--backend']))throw usage('後端須為 codex 或 agy。');
-  if(command==='init'&&legacy&&opts['--backend']==='codex'&&!opts['--profile'])throw usage('Codex 接入請提供 --profile /設定.json，Thor 只是可選專案。');
+  if(opts['--backend']&&opts['--backend']!=='codex')throw usage('可用後端為 codex。');
   const task = positional.join(' ').trim();
   if (command === 'work' && !task&&!opts['--task-file']) throw usage('請在 work 後輸入需求，或用 --task-file 指定檔案。');
   if(task&&opts['--task-file'])throw usage('需求文字與 --task-file 不可同時提供。');
@@ -122,7 +124,8 @@ export async function main(argv = process.argv.slice(2), injected = {}) {
       resultData=statusView(s);
       if(machine)return;
       say(`狀態：${s.status ?? '未知'}　專案：${s.projectId ?? '未指定'}`);
-      say(`後端：${s.backend??'agy'}　專案設定：${s.projectName??'既有工作階段'}`);
+      say(`後端：${s.backend??'未記錄'}　專案設定：${s.projectName??'既有工作階段'}`);
+      if(s.manualHandoff)say(s.manualHandoff);
       if(s.routing)say(`模式：依任務選模；規劃 profile：${s.routing.planner}。${s.goal?`目標狀態：${s.goal.status}`:''}`);
       for(const a of s.goal?.assignments??[])say(`分配 ${a.taskId} → ${a.execution.model} / ${a.execution.effort}：${compact?'輸入 /status 查看分配理由':a.plannerReason}`);
       say(`模型：${s.model ?? '未指定'}　用量：${s.turnsUsed ?? 0}/${s.maxTurns ?? '未授權'}　期限：${s.maxTurns==null||s.maxTurns===0?'未授權':s.maxMinutes===null?'不設執行期限':s.deadlineAt??'首次派送後計時'}`);
@@ -185,7 +188,7 @@ export async function main(argv = process.argv.slice(2), injected = {}) {
           const routing=o['--routing']?api.validateRouting(JSON.parse(await readFile(o['--routing'],'utf8'))):undefined;
           const sourceFiles=profile?.sourceFiles??await api.thorSourceFiles(repo);
           const context = await api.loadProjectContext({repo,sourceFiles});
-          const status = await api.createProject({stateDir,repo,sourceFiles,context,profile,routing,backend:o['--backend']??'agy',model:o['--model'],effort:o['--effort'],seedContents:o['--seed'] ? await seedContents(o['--seed']) : {}});
+          const status = await api.createProject({stateDir,repo,sourceFiles,context,profile,routing,backend:o['--backend']??'codex',model:o['--model'],effort:o['--effort'],seedContents:o['--seed'] ? await seedContents(o['--seed']) : {}});
           if(p.project){
             try{await api.registerProject({home,project:p.project,stateDir});}
             catch(e){say(`工作區已建立於 ${stateDir}，登錄失敗；請保留此路徑，不要重做 init。`);throw e;}
@@ -230,6 +233,7 @@ export async function main(argv = process.argv.slice(2), injected = {}) {
           if(current.pending)throw new Error('PROJECT_PENDING');
           if(current.goal&&current.goal.task!==prepared.task)throw new Error('PREPARED_GOAL_MISMATCH');
           if(current.goal?.status==='completed')return execute({command:'deliver'});
+          if(current.manualHandoff)throw new Error('AGY_MANUAL_HANDOFF');
           say(`已準備：${prepared.title}${machine?'':'\n'+prepared.task}`);
           if(current.maxTurns==null||current.maxTurns===0){
             const authorized=await execute({command:'authorize',opts:{'--turns':String(prepared.maxTurns),'--note':prepared.note,...(o['--yes']?{'--yes':true}:{})}});
@@ -264,6 +268,7 @@ export async function main(argv = process.argv.slice(2), injected = {}) {
         }
         case 'reallocate': {
           const current=await api.projectStatus({stateDir});
+          if(current.manualHandoff&&!current.pending)throw new Error('AGY_MANUAL_HANDOFF');
           say(`改配尚未使用的呼叫：${o['--from']} → ${o['--to']}，${o['--calls']} 次。保留原授權與用量 ${current.turnsUsed}/${current.maxTurns}、期限、會話及資料範圍；不派送模型。`);
           if(!o['--yes']){
             if(machine||!input.isTTY||!output.isTTY){const e=usage('非互動環境不會等待確認。請核對改配範圍後明確加入 --yes。');e.reasonCode='CONFIRMATION_REQUIRED';throw e;}
@@ -274,7 +279,8 @@ export async function main(argv = process.argv.slice(2), injected = {}) {
         }
         case 'authorize': {
           const current=await api.projectStatus({stateDir});
-          const candidates=current.routing?current.routing.profiles.filter(p=>p.enabled).map(p=>`${p.id}: ${p.execution.backend}/${p.execution.model}/${p.execution.effort} (${p.resource==='existing-credits'?'允許扣用既有 credits':p.resource}, 最多 ${p.maxCalls} 次)`).join('；'):`${current.backend??'agy'} / ${current.model}`;
+          if(current.manualHandoff&&!current.pending)throw new Error('AGY_MANUAL_HANDOFF');
+          const candidates=current.routing?current.routing.profiles.filter(p=>p.enabled).map(p=>`${p.id}: ${p.execution.backend}/${p.execution.model}/${p.execution.effort} (${p.resource==='existing-credits'?'允許扣用既有 credits':p.resource}, 最多 ${p.maxCalls} 次)`).join('；'):`${current.backend??'未記錄'} / ${current.model}`;
           const duration=o['--minutes']===undefined?'不設執行期限':`${o['--minutes']} 分鐘，首次派送才計時`;
           say(`授權範圍：${candidates}；專案 ${current.projectName??current.projectId} 的隔離檔案、必要規則與需求。規劃、實作、修正合計上限 ${o['--turns']} 次呼叫；${duration}。不切帳號；僅使用已列出的供應商與既有資源，不購買額度或兌換 reset。${current.routing?'路由設定會綁定本階段授權。':'既有帳號是否允許額外扣點須由你先確認。'}`);
           if (!o['--yes']) {
@@ -341,8 +347,9 @@ export async function main(argv = process.argv.slice(2), injected = {}) {
 }
 function errorText(e) {
   if(e?.message==='GOAL_REQUIRES_PLANNER_AND_WORKER_BUDGET')return '路由新目標至少需要 2 次呼叫（規劃 1 次、執行至少 1 次）。請依階段範圍明確授權至少 2 次；已有計畫的接續或修正仍可授權 1 次。';
-  if (e?.code === 'ENOENT') return '尚未建立工作階段或必要檔案不存在。請先執行 calcifer init --repo /專案路徑 --profile /設定.json --backend codex或agy --project 名稱，並核對 --state。';
+  if(e?.message==='AGY_MANUAL_HANDOFF')return AGY_HANDOFF_GUIDANCE;
+  if (e?.code === 'ENOENT') return '尚未建立工作階段或必要檔案不存在。請先執行 calcifer init --repo /專案路徑 --profile /設定.json --backend codex --project 名稱，並核對 --state。';
   if (e?.name === 'AbortError') return '工作已取消；結果可能未知，請使用 recover 核對，不會自動重送。';
-  const messages={DOCUMENT_SOURCE_ACK_REQUIRED:'原成果缺少來源送入與完整性確認，不能再當作驗收完成交付。請保留原稿並進行具體修正；不會重設額度或自動重送。',PREPARED_GOAL_MISMATCH:'這個工作階段的目標與已準備需求不同；保留原任務，不自動替換。',PREPARED_AUTHORIZATION_MISMATCH:'現有授權與已準備的資源階段不符，不會自動重設或派送。',PREPARED_SCOPE_CHANGED:'已準備的專案或模型範圍有變動，停止啟動並保留原狀態。',DOCUMENT_RENDER_FAILED:'文件轉換失敗，診斷已保留。模型成果仍在；修正環境後用 /deliver 重試，不需重跑模型。',REGISTRY_IDENTITY_CHANGED:'已登錄工作階段的身分已改變，停止開啟；請核對原路徑，不會自動換一份。',REGISTRY_NAME_CONFLICT:'專案名稱已指向其他工作階段；請換一個名稱登錄，不會覆寫原資料。',REGISTRY_STATE_MISSING:'已登錄的工作階段不在原路徑，請核對原檔案；不會另建或重送任務。',AUTHORIZATION_REQUIRED:'尚無本階段模型授權。確認供應商與資料後，以 /authorize 次數 [分鐘] 設定資源上限；省略分鐘表示不設期限。',RESOURCE_LIMIT:'本階段呼叫次數或明確設定的期限已用完。成果已保存；下一階段須由你重新明確授權。',PROJECT_PENDING:'上一請求的結果尚未核對，不會重送。先用 /recover 或 status 查看原始請求。',PROJECT_BUSY:'這個工作區已有另一個操作在執行，請等該操作完成。',AGY_VERSION_CHANGED:'agy 版本已改變，必須先重新核對接入契約，沒有送出新任務。',AUTHORIZATION_ALREADY_ACTIVE:'既有授權仍有效，不會重設已使用次數。',PROJECT_EXISTS:'工作階段已存在。使用相同 --project 或 --state 即可接續。'};if(messages[e?.message])return messages[e.message];
+  const messages={DOCUMENT_SOURCE_ACK_REQUIRED:'原成果缺少來源送入與完整性確認，不能再當作驗收完成交付。請保留原稿並進行具體修正；不會重設額度或自動重送。',PREPARED_GOAL_MISMATCH:'這個工作階段的目標與已準備需求不同；保留原任務，不自動替換。',PREPARED_AUTHORIZATION_MISMATCH:'現有授權與已準備的資源階段不符，不會自動重設或派送。',PREPARED_SCOPE_CHANGED:'已準備的專案或模型範圍有變動，停止啟動並保留原狀態。',DOCUMENT_RENDER_FAILED:'文件轉換失敗，診斷已保留。模型成果仍在；修正環境後用 /deliver 重試，不需重跑模型。',REGISTRY_IDENTITY_CHANGED:'已登錄工作階段的身分已改變，停止開啟；請核對原路徑，不會自動換一份。',REGISTRY_NAME_CONFLICT:'專案名稱已指向其他工作階段；請換一個名稱登錄，不會覆寫原資料。',REGISTRY_STATE_MISSING:'已登錄的工作階段不在原路徑，請核對原檔案；不會另建或重送任務。',AUTHORIZATION_REQUIRED:'尚無本階段模型授權。確認供應商與資料後，以 /authorize 次數 [分鐘] 設定資源上限；省略分鐘表示不設期限。',RESOURCE_LIMIT:'本階段呼叫次數或明確設定的期限已用完。成果已保存；下一階段須由你重新明確授權。',PROJECT_PENDING:'上一請求的結果尚未核對，不會重送。先用 /recover 或 status 查看原始請求。',PROJECT_BUSY:'這個工作區已有另一個操作在執行，請等該操作完成。',AUTHORIZATION_ALREADY_ACTIVE:'既有授權仍有效，不會重設已使用次數。',PROJECT_EXISTS:'工作階段已存在。使用相同 --project 或 --state 即可接續。'};if(messages[e?.message])return messages[e.message];
   return `無法完成：${safe(e?.message || '未知錯誤').split('\n')[0].slice(0,500)}`;
 }

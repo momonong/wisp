@@ -41,8 +41,13 @@ class Store:
 
     def create(self, task):
         with self.connection() as conn:
+            # Check and insert under one write transaction. A second model turn
+            # cannot open a runnable side card while the user is discussing a draft.
+            if conn.execute("SELECT 1 FROM tasks WHERE session=? AND json_extract(body,'$.status')='DRAFT' LIMIT 1",
+                            (task['session_id'],)).fetchone():
+                raise ValueError('UPDATE_EXISTING_DRAFT')
             conn.execute('INSERT INTO tasks VALUES (?,?,?)', (task['objective_id'], task['session_id'], json.dumps(task)))
-            self.event(conn, task['objective_id'], 'proposed', {'version': 1})
+            self.event(conn, task['objective_id'], 'draft-created' if task['status']=='DRAFT' else 'proposed', {'version': 1})
 
     @staticmethod
     def event(conn, ident, kind, data):
@@ -77,6 +82,12 @@ class Store:
         with self.connection() as conn:
             rows = conn.execute('SELECT body FROM tasks WHERE session=? ORDER BY rowid DESC LIMIT 50', (session,)).fetchall()
             return [json.loads(row[0]) for row in rows]
+
+    def open_draft(self, session):
+        with self.connection() as conn:
+            row = conn.execute("SELECT id FROM tasks WHERE session=? AND json_extract(body,'$.status')='DRAFT' LIMIT 1",
+                               (session,)).fetchone()
+            return row[0] if row else None
 
     def events(self, ident, session):
         with self.connection() as conn:

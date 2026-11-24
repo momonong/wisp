@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -28,12 +29,15 @@ class IntegrationTests(WorkflowTests):
         for thread in self.threads: thread.join(5)
         super().tearDown()
 
-    def start(self, transport, *, max_requests=None, provider='hermes-openai-codex'):
+    def configure_worker(self, transport):
         from wisp_test_core.executor import run_task
         def launch(task):
             thread=threading.Thread(target=run_task,args=(self.service,task['objective_id'],task['approval_version'],RUNTIME,transport))
             thread.start(); self.threads.append(thread)
         self.service.launch=launch
+
+    def start(self, transport, *, max_requests=None, provider='hermes-openai-codex'):
+        self.configure_worker(transport)
         task=self.proposal(provider=provider)
         if max_requests is not None:
             self.service.store.update(task['objective_id'], lambda t: t['limits'].update(max_requests=max_requests), event='fixture-limit')
@@ -160,7 +164,17 @@ class IntegrationTests(WorkflowTests):
         self.assertEqual(task['status'],'REVIEW',json.dumps(task))
         self.assertEqual(task['checks'][0]['exit_code'],0,task['checks'])
         native=task['native_session']
-        self.service.revise('chat-a',ident,1,'Add a short review comment and rerun the check.')
+        feedback = 'Add a short review comment and rerun the check.'
+        self.assertTrue(self.service.review_input('chat-a',feedback)['recorded'])
+        self.assertNotIn('review_input', self.service.snapshot('chat-a',ident))
+        with self.assertRaisesRegex(ValueError,'REVIEW_INPUT_MISMATCH'):
+            self.service.revise('chat-a',ident,1,feedback,conversation_input=True)
+        self.assertEqual(self.service.bind_review_turn('chat-a',feedback,'turn-two'),{'objective_id':ident,'version':1})
+        with self.assertRaisesRegex(ValueError,'REVIEW_INPUT_MISMATCH'):
+            self.service.revise('chat-a',ident,1,'Different instructions',conversation_input=True)
+        with self.assertRaisesRegex(ValueError,'SESSION_MISMATCH'):
+            self.service.revise('chat-b',ident,1,feedback,conversation_input=True)
+        self.service.revise('chat-a',ident,1,feedback,conversation_input=True)
         self.assertEqual(self.service.snapshot('chat-a',ident)['checks'],[])
         task=self.wait_for(ident,{'WAITING_APPROVAL','FAILED','TERMINATION_UNKNOWN'})
         self.assertEqual(task['status'],'WAITING_APPROVAL',json.dumps(task))
@@ -175,6 +189,60 @@ class IntegrationTests(WorkflowTests):
         reopened=self.Service(self.root/'state').snapshot('chat-a',ident)
         self.assertEqual(reopened['status'],'ACCEPTED')
         self.assertIn('+# reviewed',reopened['diff'])
+        self.assertEqual(reopened['round'],2)
+        self.assertEqual(reopened['round_history'][0]['native_session'],native)
+        self.assertIn('+answer = 2',reopened['round_history'][0]['diff'])
+        self.assertEqual(reopened['round_history'][0]['checks'][0]['exit_code'],0)
+        preview=self.service.preview_apply('chat-a',ident,2)
+        self.service.apply('chat-a',ident,2,preview['token'])
+        # Rebuild the service in a new interpreter after applying both rounds.
+        child=subprocess.check_output([sys.executable,'-B','-c',
+            'import sys,json;from test_core import load_core;'
+            'print(json.dumps(load_core()(sys.argv[1]).snapshot("chat-a",sys.argv[2])))',
+            str(self.root/'state'),ident],cwd=Path(__file__).parent,text=True)
+        restored=json.loads(child)
+        self.assertEqual(restored['integration']['status'],'APPLIED')
+        self.assertEqual(restored['round_history'],reopened['round_history'])
+        self.assertEqual(restored['native_session'],native)
+        self.assertEqual(restored['diff'],reopened['diff'])
+
+    def test_goal_lock_is_the_first_dispatch_and_evidence_uses_the_locked_rows(self):
+        steps=[{'action':'edit','path':'app.py','content':'answer = 2\n'},
+               {'action':'check','command_id':'value'},None]
+        calls=[]
+        def transport(data, timeout):
+            calls.append(data['body'])
+            return response(len(calls),steps[len(calls)-1])
+        self.configure_worker(transport)
+        spec={'fields':{'boundary':'Value','scope':'app.py','approach':'Change the constant'},
+              'acceptance':[{'steps':'Run the value check','expected':'Print check passed','command_id':'value'}]}
+        brief={'objective':'Update the value','read_paths':['app.py','test.py'],'allowed_paths':['app.py'],
+               'allowed_commands':[{'id':'value','argv':['python3','-B','test.py']}],
+               'provider':'hermes-openai-api','model':'test-model','mode':'focused_goal','spec':spec}
+        ident=self.service.propose('chat-a',self.repo,brief)['objective_id']
+        before=(self.repo/'app.py').read_bytes()
+        with self.assertRaisesRegex(ValueError,'UPDATE_EXISTING_DRAFT'):
+            self.service.propose('chat-a',self.repo,{**brief,'mode':'quick_fix'})
+        with self.assertRaisesRegex(ValueError,'STATE_CONFLICT'):
+            self.service.approve('chat-a',ident,1)
+        self.assertEqual(self.threads,[])
+        self.assertEqual(calls,[])
+        self.assertFalse(self.service.candidate(ident).exists())
+        self.assertEqual((self.repo/'app.py').read_bytes(),before)
+        self.service.lock_goal('chat-a',ident,1)
+        with self.assertRaisesRegex(ValueError,'STATE_CONFLICT'):
+            self.service.edit_draft('chat-a',self.repo,ident,1,brief)
+        task=self.wait_for(ident,{'WAITING_APPROVAL','FAILED','TERMINATION_UNKNOWN'})
+        self.assertEqual(task['status'],'WAITING_APPROVAL',task.get('error'))
+        self.service.decide_check('chat-a',ident,1,task['permissions'][-1]['id'],True)
+        task=self.wait_for(ident,{'REVIEW','FAILED','TERMINATION_UNKNOWN'})
+        self.assertEqual(task['status'],'REVIEW',task.get('error'))
+        self.assertEqual(task['locked_spec'],spec)
+        row,=task['acceptance_results']
+        self.assertEqual((row['steps'],row['expected'],row['result']),('Run the value check','Print check passed','passed'))
+        self.assertEqual(row['argv'],['python3','-B','test.py'])
+        self.assertIn('check passed',row['evidence']['stdout'])
+        self.assertIn('Run the value check',str(calls[0]))
 
     def test_cancel_while_provider_outcome_unknown_never_redispatches(self):
         entered=threading.Event(); release=threading.Event(); calls=[]

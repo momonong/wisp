@@ -7,6 +7,23 @@ function wisp {
         return $?
     fi
     case "${1:-desktop}" in
+        status)
+            local target=127.0.0.1:18769 report line rc
+            shift
+            report=$(MSYS2_ARG_CONV_EXCL='*' wsl.exe -d Ubuntu --cd '~' --exec .local/bin/wisp status "$@") || {
+                rc=$?
+                printf 'WSL2 Ubuntu · %s · status unavailable\n%s\n' "$target" "$report" >&2
+                return "$rc"
+            }
+            while IFS= read -r line; do
+                if [[ "${line%$'\r'}" == "Serving at http://$target" ]]; then
+                    printf 'WSL2 Ubuntu · %s · active\n' "$target"
+                    return 0
+                fi
+            done <<< "$report"
+            printf 'WSL2 Ubuntu · %s · endpoint unconfirmed\n%s\n' "$target" "$report" >&2
+            return 1
+            ;;
         smoke)
             shift
             MSYS2_ARG_CONV_EXCL='*' wsl.exe -d Ubuntu --cd '~' --exec .local/bin/wisp smoke "$@"

@@ -1,11 +1,13 @@
 """The sole owner of workflow transitions and review evidence."""
 import copy
+import hashlib
 import json
 from pathlib import Path
 import time
 import uuid
 
 from .store import Store
+from . import collaboration as collab
 from . import workspace as ws
 from .provider import OPENAI_REASONING_EFFORTS, OpenAIAPITransport, supports_provider
 from .platform_support import assess, require_ready
@@ -70,7 +72,7 @@ class Service:
         require(modes == expected_modes, 'CANDIDATE_MODE_CHANGED')
         return after, changed, ws.fingerprint({'files': after, 'modes': modes})
 
-    def propose(self, session_id, cwd, brief, *, source=None):
+    def _proposal(self, session_id, cwd, brief, source):
         require(isinstance(session_id, str) and 0 < len(session_id) <= 256, 'SESSION_REQUIRED')
         # Trusted operator callers can attribute an explicit user delegation.
         # This keyword is deliberately absent from the model tool / GUI payload.
@@ -86,9 +88,12 @@ class Service:
         require(repo.is_dir() and repo.resolve() == repo, 'CANONICAL_REPO_REQUIRED')
         read_paths = brief.get('read_paths', [])
         allowed_paths = brief.get('allowed_paths', [])
-        require(isinstance(read_paths, list) and isinstance(allowed_paths, list) and allowed_paths, 'SCOPE_REQUIRED')
+        mode = brief.get('mode', collab.QUICK)
+        require(isinstance(mode, str) and (mode == collab.QUICK or mode in collab.FIELDS), 'INVALID_MODE')
+        is_goal = mode in collab.FIELDS
+        require(isinstance(read_paths, list) and isinstance(allowed_paths, list) and (is_goal or allowed_paths), 'SCOPE_REQUIRED')
         paths = list(dict.fromkeys(read_paths + allowed_paths))
-        before = ws.snapshot(repo, paths)
+        before = ws.snapshot(repo, paths) if paths else {}
         require(all(before[name] is not None for name in read_paths), 'READ_FILE_MISSING')
         limits = {'max_requests': 8, 'max_seconds': 600, **brief.get('limits', {})}
         require(set(limits) == {'max_requests', 'max_seconds'} and type(limits['max_requests']) is int and 1 <= limits['max_requests'] <= 32
@@ -112,12 +117,103 @@ class Service:
             'route': {'executor': 'opencode', 'reason': '跨檔案開發：完整目標交接一次，Hermes 保留對話入口。'}}
         if effort is not None:
             task['reasoning_effort'] = effort
+        task.update(mode=mode, round=1, round_history=[])
+        if is_goal:
+            task.update(status='DRAFT', spec=collab.clean_spec(mode, brief.get('spec', {}), task['allowed_commands']))
+        return task
+
+    def propose(self, session_id, cwd, brief, *, source=None):
+        task = self._proposal(session_id, cwd, brief, source)
         self.store.create(task)
         return self.public(task)
 
+    def edit_draft(self, session, cwd, ident, version, brief):
+        current = self.store.load(ident, session)
+        require(current['repo'] == str(Path(cwd).absolute()), 'PROJECT_MISMATCH')
+        selected = brief.get('mode', current.get('mode'))
+        require(selected in collab.FIELDS or selected == collab.QUICK, 'INVALID_MODE')
+        # A model may recommend a larger spec. Only a human changes a Goal into a quick fix.
+        require(selected != collab.QUICK or current.get('mode') == collab.QUICK, 'MODE_SWITCH_REQUIRES_HUMAN')
+        merged = {**current, **brief, 'mode': selected}
+        if selected != current.get('mode') and 'spec' not in brief:
+            merged['spec'] = {}
+        proposal = self._proposal(session, cwd, merged, None)
+        def edit(task):
+            require(task['status'] in ('DRAFT','PROPOSED') and not task.get('locked_spec'), 'STATE_CONFLICT')
+            if task.get('manual_mode'):
+                require(selected == task['mode'], 'MODE_SWITCH_REQUIRES_HUMAN')
+            for key in ('objective','read_paths','allowed_paths','allowed_commands','baseline','baseline_modes',
+                        'limits','mode','status'):
+                task[key] = proposal[key]
+            if selected in collab.FIELDS:
+                task['spec'] = proposal['spec']
+            task['approval_version'] += 1
+        return self.public(self.store.update(ident, edit, session=session, version=version, event='draft-updated'))
+
+    def discuss(self, session, ident, version):
+        def reopen(task):
+            require(task['status'] == 'DRAFT', 'STATE_CONFLICT')
+            task['approval_version'] += 1
+        return self.public(self.store.update(ident, reopen, session=session, version=version, event='draft-discussion'))
+
+    def switch_mode(self, session, ident, version, mode):
+        require(isinstance(mode, str) and (mode in collab.FIELDS or mode in (collab.QUICK,'daily')), 'INVALID_MODE')
+        def switch(task):
+            require(task['status'] in ('DRAFT','PROPOSED') and not task.get('locked_spec'), 'STATE_CONFLICT')
+            if mode != task.get('mode'):
+                old = task.get('spec') or {}
+                task['spec'] = {'fields':{}, 'acceptance': old.get('acceptance', [])}
+            task.update(mode=mode, manual_mode=True, approval_version=version+1)
+            task['status'] = ('REJECTED' if mode == 'daily' else 'PROPOSED'
+                              if mode == collab.QUICK and task['allowed_paths'] and task['allowed_commands'] else 'DRAFT')
+        return self.public(self.store.update(ident, switch, session=session, version=version, event='mode-changed'))
+
+    def review_input(self, session, text):
+        require(isinstance(text, str) and 0 < len(text.strip()) <= 8000, 'FEEDBACK_REQUIRED')
+        if self.store.open_draft(session):
+            return {'recorded':False}
+        candidates = [t for t in self.store.list(session) if t['status'] == 'REVIEW'
+                      and t.get('mode', collab.QUICK) == collab.QUICK]
+        if len(candidates) != 1:
+            return {'recorded':False}
+        card = candidates[0]
+        def record(task):
+            require(task['status'] == 'REVIEW', 'STATE_CONFLICT')
+            task['review_input'] = {'hash':hashlib.sha256(text.strip().encode()).hexdigest(),
+                                    'version':task['approval_version'], 'submitted_at':time.time()}
+        self.store.update(card['objective_id'], record, session=session, version=card['approval_version'])
+        return {'recorded':True}
+
+    def bind_review_turn(self, session, text, turn_id):
+        """Pair a Desktop submission with the actual Hermes turn. Never give the model a bearer token."""
+        if not isinstance(turn_id,str) or not turn_id:
+            return None
+        for card in self.store.list(session):
+            pending = card.get('review_input')
+            if not pending or card['status'] != 'REVIEW':
+                continue
+            bound = {}
+            def bind(task):
+                value = task.get('review_input')
+                if value != pending:
+                    return
+                if (isinstance(text,str) and value['hash'] == hashlib.sha256(text.strip().encode()).hexdigest()
+                        and value['version'] == task['approval_version'] and time.time()-value['submitted_at'] < 180
+                        and value.get('turn_id',turn_id) == turn_id):
+                    value['turn_id'] = turn_id
+                    bound.update(objective_id=task['objective_id'],version=task['approval_version'])
+                else:
+                    task.pop('review_input',None)
+            self.store.update(card['objective_id'],bind,session=session,version=card['approval_version'])
+            if bound:
+                return bound
+        return None
+
     @staticmethod
     def public(task):
-        result = {key: copy.deepcopy(value) for key, value in task.items() if key not in ('baseline', 'baseline_modes')}
+        result = {key: copy.deepcopy(value) for key, value in task.items() if key not in ('baseline', 'baseline_modes','review_input')}
+        result['spec_ready'] = collab.ready(task)
+        result['acceptance_results'] = collab.results(task)
         if needs_reverification(task):
             result['verification_upgrade_required'] = True
         return result
@@ -196,7 +292,8 @@ class Service:
         """One receipt-backed summary for both the GUI and conversation recall."""
         state = task['status']
         applied = (task.get('integration') or {}).get('status')
-        next_step = {'PROPOSED': '核對範圍後批准開發。', 'RUNNING': '查看目前進度，等待開發完成。',
+        next_step = {'DRAFT': '繼續釐清規格並核對逐條驗收。只有本人按確認定稿並開工才執行。',
+                'PROPOSED': '核對範圍後批准開發。', 'RUNNING': '查看目前進度，等待開發完成。',
                 'VERIFYING': '正在離線驗證候選，不會呼叫模型。',
                 'WAITING_APPROVAL': '核對並批准或拒絕驗收命令。', 'REVIEW': '核對 Diff 與測試，再接受候選或退回修正。',
                 'ACCEPTED': '候選已接受；預覽來源差異，再決定是否套回專案。',
@@ -223,6 +320,7 @@ class Service:
             'text':note['text'][:279]+'…' if len(note['text'])>280 else note['text'],
             'text_truncated':len(note['text'])>280} for note in pending[:4]]
         return {'objective_id': task['objective_id'], 'objective': task['objective'][:500],
+                'mode': task.get('mode',collab.QUICK), 'round':task.get('round',1), 'spec_ready':collab.ready(task),
                 'status': state, 'approval_version': task['approval_version'],
                 'requests_used': task['requests_used'], 'max_requests': task['limits']['max_requests'],
                 'updated_at': task['updated_at'], 'source': copy.deepcopy(task['source']),
@@ -289,12 +387,23 @@ class Service:
         return actor
 
     def approve(self, session, ident, version, *, actor='human'):
+        return self._approve(session, ident, version, actor, lock=False)
+
+    def lock_goal(self, session, ident, version, *, actor='human'):
+        return self._approve(session, ident, version, actor, lock=True)
+
+    def _approve(self, session, ident, version, actor, *, lock):
         def approved(t):
-            require(t['status'] == 'PROPOSED', 'STATE_CONFLICT')
+            if lock:
+                require(t['status'] == 'DRAFT', 'STATE_CONFLICT')
+                require(collab.ready(t), 'GOAL_SPEC_INCOMPLETE')
+                t.update(locked_spec=copy.deepcopy(t['spec']), locked_version=version, locked_at=time.time())
+            else:
+                require(t['status'] == 'PROPOSED' and t.get('mode', collab.QUICK) == collab.QUICK, 'STATE_CONFLICT')
             self._actor(t, actor)
             self.preflight('development')
             t.update(approval_actor=self._actor(t, actor), status='RUNNING', started_at=time.time(), deadline=time.time() + t['limits']['max_seconds'], process_status='STARTING')
-        self.store.update(ident, approved, session=session, version=version, event='approved')
+        self.store.update(ident, approved, session=session, version=version, event='goal-locked' if lock else 'approved')
         self._start(ident, version, initial=True)
         return self.snapshot(session, ident)
 
@@ -439,18 +548,27 @@ class Service:
                 t['error'] = str(code)[:200]
         return self.store.update(ident, settled, version=version, event='executor-settled')
 
-    def revise(self, session, ident, version, feedback, *, actor='human'):
+    def revise(self, session, ident, version, feedback, *, actor='human', conversation_input=False):
         require(isinstance(feedback, str) and 0 < len(feedback.strip()) <= 8000, 'FEEDBACK_REQUIRED')
         def revision(t):
             require(t['status'] in ('REVIEW', 'FAILED'), 'STATE_CONFLICT')
+            if conversation_input:
+                observed = t.get('review_input') or {}
+                require(t['status'] == 'REVIEW' and t.get('mode', collab.QUICK) == collab.QUICK
+                        and observed.get('turn_id') and observed.get('version') == version
+                        and observed.get('hash') == hashlib.sha256(feedback.strip().encode()).hexdigest(),
+                        'REVIEW_INPUT_MISMATCH')
+            t.pop('review_input', None)
             require(not any(r['status'] in ('inflight', 'unknown') for r in t['requests']), 'REQUEST_UNSETTLED')
             require(t['requests_used'] < t['limits']['max_requests'] and t['seconds_used'] < t['limits']['max_seconds'], 'BUDGET_EXHAUSTED')
             self._actor(t, actor)
             self.candidate_state(t)
             self.preflight('development')
+            collab.archive_round(t)
             t['approval_actor'] = self._actor(t, actor)
             t['approval_version'] += 1
-            t['feedback'].append({'version': t['approval_version'], 'text': feedback.strip(), 'source': t['source'], 'at': time.time()})
+            t['feedback'].append({'version': t['approval_version'], 'text': feedback.strip(), 'source': t['source'],
+                                  'channel': 'conversation' if conversation_input else 'card', 'at': time.time()})
             if t.get('verification'):
                 t.setdefault('verification_history', []).append(t.pop('verification'))
             t.update(status='RUNNING', checks=[], permissions=[], completion=None, diff='', changes=[],

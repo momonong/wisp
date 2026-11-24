@@ -26,6 +26,7 @@ export function checkView(checks){
 export function statusView(s){
  return {projectId:s.projectId,projectName:s.projectName,status:s.status,code:s.code,workspaceError:s.workspaceError??null,backend:s.backend,execution:s.execution,model:s.model,workspaceDir:s.workspaceDir,repo:s.repo,
   turnsUsed:s.turnsUsed,maxTurns:s.maxTurns,maxMinutes:s.maxMinutes,deadlineAt:s.deadlineAt,sourceMatches:s.sourceMatches,
+  ...(s.manualHandoff?{manualHandoff:s.manualHandoff}:{}),
   pending:s.pending?{taskId:s.pending.taskId,goalTaskId:s.pending.goalTaskId,phase:s.pending.phase,attempt:s.pending.attempt,startedAt:s.pending.startedAt}:null,
   cancellation:s.cancellation??null,resourceAllocation:s.resourceAllocation??null,
   routing:s.routing?{planner:s.routing.planner,profiles:s.routing.profiles?.map(p=>({id:p.id,execution:p.execution,enabled:p.enabled,available:p.available,maxCalls:p.maxCalls,resource:p.resource,expiresAt:p.expiresAt}))}:null,
@@ -46,6 +47,7 @@ export function nextActions(data,error){
  const code=error?.code??data?.code;
  if(data?.pending||data?.status==='unknown'||['PROJECT_PENDING','RESULT_UNKNOWN','PROJECT_OPERATION_UNKNOWN','CANCELLED'].includes(code))return ['recover'];
  if(code==='PROJECT_BUSY')return ['status'];
+ if(data?.manualHandoff)return data.goal?.status==='completed'?['result','export']:[];
  if(['RESOURCE_LIMIT','AUTHORIZATION_REQUIRED','CONFIRMATION_REQUIRED'].includes(code))return ['status','authorize'];
  if(data?.goal?.status==='completed')return ['result','export'];
  if(data?.goal?.status==='failed')return ['status','resume'];

@@ -1,6 +1,6 @@
 # Wisp｜舊版專案 CLI
 
-早期的 `calcifer` CLI 把目標拆成任務，依任務選擇已授權的模型，管理隔離工作區、驗證、恢復與 patch 交付。**專案、模型與執行管道分開設定**：Thor 是驗收案例，Codex／agy 是可選的執行管道。現行 Wisp 的啟動與安裝見 [Wisp 使用說明](../wisp/README.md)。
+早期的 `calcifer` CLI 把目標拆成任務，依任務選擇已授權的模型，管理隔離工作區、驗證、恢復與 patch 交付。Thor 是驗收案例。CLI 可自動執行已授權的 Codex 工作。要交給 agy 的任務可由 Wisp 產生 Markdown，讓使用者親自交辦。現行 Wisp 的啟動與安裝見 [Wisp 使用說明](../wisp/README.md)。
 
 目前支援 Linux、Node 22、Python 3.12 標準函式庫與 unittest。這條入口使用公開 CLI；OpenCode／Pi 底座研究仍保留。正式 UI、自動多帳號／quota broker 接入及其他語言驗證器仍未交付；遠端控制層的本機驗收與部署限制另見 [遠端工作台](remote-workbench.md)。
 
@@ -98,7 +98,7 @@ calcifer init --project taskboard-routed \
 calcifer status --project taskboard-routed
 ```
 
-沒有安裝啟動器時，使用 `node bin/calcifer.mjs` 取代 `calcifer`。公開 bin 不調整 PATH：Codex adapter 從 Linux 執行端 PATH 找 `codex`，agy adapter 固定讀該帳號 `~/.local/bin/agy`，兩者各自核對版本與登入。原開發機私人 wrapper 的 PATH 設定不包含於 Git。範例 routing 的 planner 需要 agy；只有相容 Codex 時可用下方單模型入口執行已拆分工作，仍須相應授權。
+沒有安裝啟動器時，使用 `node bin/calcifer.mjs` 取代 `calcifer`。Codex adapter 從 Linux 執行端的 PATH 找到 `codex`，並核對版本與登入。範例路由的規劃和執行均使用明確授權的 Codex 資源。
 
 專案設定列出名稱、允許讀取的 `sourceFiles`、可寫子目錄／副檔名 `writeRules`，以及 `check.testDir`、`check.timeoutMs`。目前可寫 `.py`／`.md`，驗證器是 `python-unittest`。Taskboard 的測試目錄是 `checks`；不是寫死 Thor 或 `tests`。
 
@@ -106,7 +106,7 @@ calcifer status --project taskboard-routed
 
 | 工作 | 初始候選 | 原因與限制 |
 | --- | --- | --- |
-| 規劃、拆分任務 | Gemini 4 Argon High／agy | 採使用者目前經驗作起點；每階段最多一次規劃，不反覆叫高成本模型 |
+| 規劃、拆分任務 | GPT-6 Astra High／Codex | 每份新計畫最多一次規劃，使用明確授權的既有 credits |
 | 困難分析、非平凡實作 | GPT-6 Astra High／Codex | 優先品質；可使用明確授權的既有 credits |
 | 邊界明確的例行工作 | GPT-6.1 Terra Medium／Codex | 先列為可驗證候選，並非已證明較佳；可在設定停用 |
 | 機械操作、測試、匯出 | 主機程式 | 不另派一個模型來重複跑檢查 |
@@ -172,7 +172,7 @@ calcifer init --project taskboard-astra \
   --backend codex --model gpt-6-astra --effort high
 ```
 
-單一模型模式不付出規劃呼叫，適合已拆好的工作。既有 Sol／Medium 與舊 Thor／agy 工作階段保留原設定，不靜默改模型。`calcifer thor` 仍等於 `calcifer --project thor`。
+單一模型模式適合已拆好的工作。既有 Codex 工作階段沿用原模型。舊 Thor／agy 工作階段可透過 `calcifer thor status` 或 `diff` 讀回。若要接續，請將必要背景交給 Wisp 整理成目標文件，再親自交給官方 agy。
 
 工作區預設位於 `~/.local/state/calcifer/<名稱>/workspace`，必須在原 repo 外。來源、規則、控制檔與舊測試會保存並核對。任意深度 `AGENTS.md` 不作一般可寫資料；Codex 既有 immutable inputs 逐檔套用唯讀保護，新建不允許的檔案再由 host diff 拒絕交付。原始 repo、Git、服務與硬體不因工作階段而獲得操作授權。
 
@@ -184,7 +184,7 @@ npm run test:project
 
 這是離線 fixtures、原生協定測試及隔離 Python 測試，不呼叫模型。真實專案驗收另保留每輪任務、分配理由、model／effort 請求、native session、用量、測試、patch 與停止原因。
 
-目前新設定鎖定 agy 1.5.3、Codex 0.167.0-alpha.3.2；既有舊設定保留其固定版本。CLI argv 證明請求了哪個 model／effort；Codex JSONL 未提供實際 model／effort 認證，不能冒充。帳號總額度變動不等於單一任務成本。agy 關閉額外 credits fallback；Codex 使用既有登入及明確授權的現有資源，不傳入 API key、不購買、不兌換 reset。
+新設定的 Codex 版本為 0.167.0-alpha.3.2，既有設定保留其固定版本。CLI argv 記錄請求的 model／effort。Codex JSONL 未提供實際 model／effort 認證。Codex 使用既有登入與明確授權的資源。
 
 官方介面：[Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode)、[permission profiles](https://learn.chatgpt.com/docs/permissions)。CLI 升級須核對契約及受影響驗證，不默默改用 latest。
 

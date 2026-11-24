@@ -13,7 +13,7 @@ test('real project API runs CPU checks and delivers an authenticated patch witho
  await mkdir(join(repo,'tools'),{recursive:true});await mkdir(join(repo,'tests'));await mkdir(control,{mode:0o700});
  await writeFile(join(repo,'tools/value.py'),'VALUE=1\n');await writeFile(join(repo,'tests/test_value.py'),'import unittest\nfrom tools.value import VALUE\nclass ValueTest(unittest.TestCase):\n def test_positive(self): self.assertGreater(VALUE,0)\n');
  const sources=[],text='Only use this synthetic acceptance project.',profile={schemaVersion:1,name:'Remote CPU acceptance',sourceFiles:['tools/value.py','tests/test_value.py'],writeRules:[{root:'tools',extensions:['.py']},{root:'tests',extensions:['.py']}],check:{kind:'python-unittest',testDir:'tests',timeoutMs:10000}};
- const created=await createProject({repo,stateDir,profile,context:{text,sources,hash:digest({sources,text})}});
+ const created=await createProject({repo,stateDir,profile,backend:'codex',context:{text,sources,hash:digest({sources,text})}});
  await writeFile(join(created.workspaceDir,'tools/value.py'),'VALUE=2\n');
  const verifierPath=join(root,'password.json');await writeFile(verifierPath,JSON.stringify(await createPasswordVerifier('synthetic-native-password')),{mode:0o600});
  const config={stateDir:control,verifierPath,projects:[{id:'sample',label:'CPU 驗收',stateDir}],port:0,origin:'http://127.0.0.1:0',allowHttp:true};let server=await createRemoteServer(config);t.after(()=>server.close());

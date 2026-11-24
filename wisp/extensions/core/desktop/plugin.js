@@ -1,11 +1,27 @@
-import { createElement as h, useEffect, useState } from 'react';
-import { host, useValue, Button, Textarea, gatewayActivationEpoch, useGatewayActivationEpoch, TRANSCRIPT_DIRECTIVE_AREA } from '@hermes/plugin-sdk';
+import { createElement as h, useEffect, useRef, useState } from 'react';
+import { host, useValue, Button, Textarea, Dialog, DialogContent, DialogTitle, DialogTrigger,
+  gatewayActivationEpoch, useGatewayActivationEpoch, TRANSCRIPT_DIRECTIVE_AREA } from '@hermes/plugin-sdk';
 
-const labels={PROPOSED:'等你批准',RUNNING:'OpenCode 開發中',VERIFYING:'離線驗證中',WAITING_APPROVAL:'等待命令批准',REVIEW:'等待你驗收',ACCEPTED:'候選已接受',
+const labels={DRAFT:'草稿・尚未開工',PROPOSED:'等你批准',RUNNING:'OpenCode 開發中',VERIFYING:'離線驗證中',WAITING_APPROVAL:'等待命令批准',REVIEW:'等待你驗收',ACCEPTED:'候選已接受',
   REJECTED:'提案已拒絕',FAILED:'執行未通過',CANCEL_REQUESTED:'已要求取消',PROCESS_TERMINATED:'程序已停止',TERMINATION_UNKNOWN:'結果尚未確認'};
+const modes={daily:'日常交辦',quick_fix:'動態微調',focused_goal:'小型 Goal',full_goal:'大型 Goal'};
+const goalFields={
+  focused_goal:{boundary:'問題邊界',scope:'改動範圍',approach:'實作方式'},
+  full_goal:{audience:'目標對象',deliverable:'成品樣貌',architecture:'技術架構',interface:'介面契約',milestones:'分階段驗收',stop_conditions:'停止條件'}
+};
 const box={padding:'14px',borderBottom:'1px solid var(--ui-stroke-secondary)',fontSize:'13px',lineHeight:1.6,minWidth:0};
 const muted={color:'var(--ui-text-secondary)'};
 const wrap={overflowWrap:'anywhere'};
+const actionsRow={display:'flex',gap:'8px',marginTop:'12px',flexWrap:'wrap'};
+const touchTarget={minWidth:'44px',minHeight:'44px',maxWidth:'100%',whiteSpace:'normal'};
+const scrollArea={minWidth:0,minHeight:0,overflowY:'auto',overflowX:'hidden'};
+const taskLayout={display:'flex',flexDirection:'column',height:'100%',minHeight:0,minWidth:0,overflow:'hidden'};
+const selectStyle={...touchTarget,width:'100%',background:'var(--ui-bg-secondary)',color:'inherit',
+  padding:'8px',border:'1px solid var(--ui-stroke-secondary)'};
+const footerStyle={flex:'0 0 auto',minWidth:0,maxHeight:'50%',overflowY:'auto',padding:'8px 12px',
+  paddingBlockEnd:'max(12px, env(safe-area-inset-bottom, 0px))',borderTop:'1px solid var(--ui-stroke-secondary)',
+  background:'var(--ui-bg-primary)'};
+const workflowStyle={color:'var(--ui-text-primary)',fontFamily:'inherit'};
 const active=new Set(['RUNNING','WAITING_APPROVAL','VERIFYING','CANCEL_REQUESTED']);
 
 export function objectivePreview(objective){
@@ -22,9 +38,40 @@ export function currentScope(){
   const session=host.state.focusedStoredSessionId.get();
   const profile=host.state.profile.get();
   const owner=host.state.focusedSessionProfile.get();
-  return {session,profile,owner,epoch:gatewayActivationEpoch(),key:JSON.stringify([session,profile,owner,gatewayActivationEpoch()])};
+  const epoch=gatewayActivationEpoch();
+  return {session,profile,owner,epoch,key:JSON.stringify([session,profile,owner,epoch])};
 }
 function sameScope(scope){return currentScope().key===scope.key && !!scope.session && (scope.profile||'default')===(scope.owner||'default');}
+
+function rewriteGoalDraft(draft){
+  const command=draft.text.match(/^\s*\/goal[ \t]+draft(?=\s|$)(?:[ \t]|\r?\n)?/i);
+  return command?{...draft,text:`Wisp Goal 草稿（尚未開工）\n${draft.text.slice(command[0].length)}`}:draft;
+}
+
+async function composerDraft(ctx,draft){
+  const rewritten=rewriteGoalDraft(draft);
+  if(rewritten!==draft){
+    try{
+      host.revealPane?.('wisp-core:workflow');
+    }catch{
+      console.warn('Wisp 無法展開任務面板。可從原對話開啟「Wisp 任務」查看草稿。');
+    }
+    return rewritten;
+  }
+  const scope=currentScope();
+  if(!draft.text.trim()||/^\s*\//.test(draft.text)||!sameScope(scope))return draft;
+  try{
+    // A fresh read also works after reopening a chat with its Wisp pane closed.
+    const {tasks}=await ctx.rest(`/tasks?session_id=${encodeURIComponent(scope.session)}`);
+    const reviewing=tasks.filter(task=>task.session_id===scope.session&&task.status==='REVIEW'&&(task.mode??'quick_fix')==='quick_fix');
+    if(reviewing.length!==1||!sameScope(scope))return draft;
+    // The backend matches this input to the actual next Hermes turn.
+    await ctx.rest('/review-input',{method:'POST',body:{session_id:scope.session,text:draft.text}});
+  }catch{
+    // An unavailable review endpoint must not interrupt chat.
+  }
+  return draft;
+}
 
 export async function performAction(ctx,scope,task,action,extra={}){
   if(!sameScope(scope))throw new Error('對話或連線已切換，請回到原對話後操作。');
@@ -83,6 +130,7 @@ function actionFailure(error){
     ['CANDIDATE_MODE_CHANGED','候選檔案權限與套回規則不符。請核對候選的權限，再重新執行離線驗收。'],
     ['CANDIDATE_CHANGED','候選內容已改變。請重新核對 Diff 與驗收結果，不能沿用舊預覽套回。'],
     ['VERSION_CONFLICT','批准版本已改變。請核對刷新後的任務卡，再決定下一步。'],
+    ['GOAL_SPEC_INCOMPLETE','請在原對話補齊規格、工作範圍與驗收清單。'],
     ['PREVIEW_','預覽已過期或內容已改變。請重新預覽並核對，舊批准不會自動重用。'],
     ['REQUEST_LIMIT','本任務模型額度已用完。請核對保留的候選；不會重置額度或自動重派。'],
     ['BUDGET_EXHAUSTED','本任務已達請求或時間上限。請先核對現有候選與收據，不重置額度。'],
@@ -96,8 +144,9 @@ function actionFailure(error){
   ];
   return `${code}。${hints.find(([match])=>code.includes(match))?.[1]??'請先核對任務狀態與收據；若結果尚未確認，不要重複送出。'}`;
 }
-function control(label,onClick,{primary=false,disabled=false}={}){
-  return h(Button,{type:'button',variant:primary?'default':'secondary',size:'touch',onClick,disabled},label);
+function control(label,onClick,{primary=false,disabled=false,style,...props}={}){
+  return h(Button,{type:'button',variant:primary?'default':'secondary',size:'touch',onClick,disabled,
+    style:{...touchTarget,...style},...props},label);
 }
 function details(title,children,open=false){return h('details',{open,style:{marginTop:'12px'}},h('summary',{style:{cursor:'pointer',fontWeight:600}},title),children);}
 
@@ -143,7 +192,8 @@ export function SourceOverview({ctx}){
       h('p',null,`離線驗收前置條件：${capabilityMessage(sources.capabilities?.verification)}`),
       h('p',{style:muted},'此檢查不啟動程序；核心隔離政策尚未由此檢查實測，執行驗收仍須通過原有隔離。'),
       h('ul',null,...sources.development_sources.map(source=>h('li',{key:source.id},`${source.label}：開發接點已實作`))),
-      h('p',null,'agy／API Quota Broker 開發接點尚未接通；不會自動轉用其他來源。'),
+      h('p',null,'要交給 agy 的工作，可在對話中請 Wisp 整理成目標文件，再由你下載並交給 agy。'),
+      h('p',null,'API Quota Broker 開發接點尚未接通。'),
       h('strong',null,'這個對話的開發用量'),
       h('p',null,`${usage.task_count} 個任務 · 已用 ${usage.requests_used} 次請求名額 · ${usage.dispatch_committed} 次已進入派送階段`),
       h('p',null,`已回應 ${usage.request_states.completed} · 失敗 ${usage.request_states.failed} · 請求未知 ${usage.request_states.unknown} · 處理中 ${usage.request_states.inflight}`),
@@ -187,21 +237,153 @@ export function TaskNotes({task,act,busy}){
     control('保存這筆紀錄',save,{disabled:busy||!text.trim()||notes.length>=32}));
 }
 
-export function TaskCard({task,act,busy,copyPatch}){
+function fileList(files){
+  return h('ul',null,...files.map(name=>h('li',{key:name},h('code',{style:wrap},name))));
+}
+
+function checkOutput(check){
+  const output=[check.stdout,check.stderr,check.code].filter(Boolean).join('\n');
+  return h('pre',{style:{whiteSpace:'pre-wrap',...wrap,maxHeight:'180px',overflow:'auto',
+    background:'var(--ui-bg-quaternary)',color:'var(--ui-text-primary)'}},output||'（無輸出）');
+}
+
+function checkDetails(checks,open){
+  if(!checks.length)return h('p',{style:muted},'尚無測試結果。');
+  return details('自動化測試',h('div',null,...checks.map(check=>h('div',{key:check.id,style:{padding:'8px 0'}},
+    h('strong',null,`${check.id}：${check.exit_code===0?'通過':'未通過'}（exit ${check.exit_code??'未知'}）`),checkOutput(check)))),open);
+}
+
+function roundDetails(record,open,feedback=record.feedback,docked=false){
+  const {changes=[],checks=[],diff}=record;
+  return h('div',null,
+    feedback&&h('p',{style:{...wrap,whiteSpace:'pre-wrap'}},'本輪回饋',h('br'),feedback),
+    h('strong',null,`修改檔案（${changes.length}）`),
+    changes.length>0?fileList(changes):h('p',{style:muted},'沒有檔案變更。'),
+    diff&&details(docked?'候選 Diff（Unified）':'候選 Diff',h('pre',{style:{whiteSpace:docked?'pre-wrap':'pre',overflowWrap:docked?'anywhere':undefined,
+      overflow:docked?'visible':'auto',maxHeight:docked?undefined:'360px',fontSize:'12px',
+      background:'var(--ui-bg-quaternary)',padding:'10px'}},diff),open),
+    checkDetails(checks,open));
+}
+
+function goalSpecification(task,fields){
+  const spec=task.locked_spec??task.spec;
+  if(!spec)return null;
+  const locked=!!task.locked_spec;
+  const acceptance=spec.acceptance??[];
+  return h('section',{'aria-label':locked?'已鎖定規格':'規格摘要',style:{...wrap,marginTop:'12px'}},
+    h('strong',null,locked?'已鎖定規格':'規格摘要'),
+    h('dl',null,...Object.entries(fields).map(([key,label])=>h('div',{key},
+      h('dt',{style:{fontWeight:600}},label),
+      h('dd',{style:{margin:'0 0 6px',whiteSpace:'pre-wrap'}},spec.fields?.[key]||'待釐清')))),
+    h('strong',null,locked?'定稿驗收清單':'驗收清單'),
+    acceptance.length===0&&h('p',{style:muted},'請在原對話補充驗收項目。'),
+    h('ol',{style:{paddingInlineStart:'20px'}},...acceptance.map((item,index)=>{
+      const result=locked?task.acceptance_results?.find(row=>row.command_id===item.command_id):null;
+      const argv=result?.argv??task.allowed_commands.find(command=>command.id===item.command_id)?.argv;
+      const evidence=result?.evidence;
+      const test=h('div',null,h('strong',null,'驗證測試'),h('p',null,h('code',null,argv?JSON.stringify(argv):item.command_id||'待釐清')),
+        evidence&&h('div',null,h('p',null,`退出碼 ${evidence.exit_code??'未知'}`),checkOutput(evidence)));
+      const itemDetails=h('div',{style:{whiteSpace:'pre-wrap'}},
+        h('strong',null,'操作步驟'),h('p',null,item.steps),h('strong',null,'預期結果'),h('p',null,item.expected),test);
+      const status={passed:'通過',failed:'未通過',pending:'待驗證'}[result?.result]??'待驗證';
+      return h('li',{key:`${item.command_id}-${index}`,style:{marginBottom:'8px'}},
+        locked?details(`${status} · ${item.steps}`,itemDetails):itemDetails);
+    })));
+}
+
+export function TaskCard({task,act,busy,copyPatch,docked=false,before}){
   const [feedback,setFeedback]=useState('');
-  const [preview,setPreview]=useState(null),[project,setProject]=useState(null),[confirmUndo,setConfirmUndo]=useState(false),[verifyPreview,setVerifyPreview]=useState(null);
-  const loadPreview=async()=>{setPreview(null);const result=await act(task,'preview_apply');if(result)setPreview(result);};
+  const [loadedPreview,setPreview]=useState(null),[project,setProject]=useState(null),[confirmUndo,setConfirmUndo]=useState(null),[loadedVerify,setVerifyPreview]=useState(null);
+  const [modeVersion,setModeVersion]=useState(null),[discussionVersion,setDiscussionVersion]=useState(null),[revisionVersion,setRevisionVersion]=useState(null);
+  const [commandId,setCommandId]=useState(null);
+  const applyTarget=useRef(null),verifyTarget=useRef(null);
+  const preview=loadedPreview?.objective_id===task.objective_id&&loadedPreview.approval_version===task.approval_version?loadedPreview:null;
+  const verifyPreview=loadedVerify?.version===task.approval_version?loadedVerify.result:null;
+  useEffect(()=>{
+    if(docked&&preview)applyTarget.current?.scrollIntoView({block:'start'});
+  },[docked,preview]);
+  useEffect(()=>{
+    if(docked&&verifyPreview)verifyTarget.current?.scrollIntoView({block:'start'});
+  },[docked,verifyPreview]);
+  const loadPreview=async(current=task)=>{setPreview(null);const result=await act(current,'preview_apply');if(result)setPreview(result);};
+  const approveApply=async()=>{
+    if(busy||!canAccept(task))return;
+    const accepted=await act(task,'accept');
+    if(accepted?.status==='ACCEPTED')await loadPreview(accepted);
+  };
   const loadProject=async()=>{const result=await act(task,'project_context');if(result)setProject(result);};
   const shareProject=async()=>{const result=await act(task,'share_project',{allow:!project.sharing.enabled});if(result)setProject(result);};
-  const previewVerify=async()=>{setVerifyPreview(null);const result=await act(task,'preview_verify');if(result)setVerifyPreview(result);};
+  const previewVerify=async()=>{
+    setVerifyPreview(null);
+    const result=await act(task,'preview_verify');
+    if(result)setVerifyPreview({version:task.approval_version,result});
+  };
   const canRevise=['REVIEW','FAILED'].includes(task.status) && task.requests_used<task.limits.max_requests && !task.requests.some(r=>['inflight','unknown'].includes(r.status));
   const pending=task.permissions.filter(p=>p.version===task.approval_version && p.decision==='pending');
   const development=task.capabilities?.development,verification=task.capabilities?.verification;
-  return h('article',{style:box,'aria-label':objectivePreview(task.objective)},
+  const mode=task.mode??'quick_fix',fields=goalFields[mode];
+  const draft=task.status==='DRAFT',review=task.status==='REVIEW',proposed=task.status==='PROPOSED';
+  const readyToLock=draft&&!!fields&&task.spec_ready===true&&development?.ready===true;
+  const selectingMode=modeVersion===task.approval_version;
+  const editingRevision=revisionVersion===task.approval_version;
+  const history=task.round_history??[];
+  const selectedCommand=pending.find(command=>command.id===commandId)??pending[0];
+  const canPreviewApply=task.completion&&(!task.integration||task.integration.status==='ROLLED_BACK');
+  const canRollback=['APPLIED','APPLYING','ROLLING_BACK','RECOVERY_REQUIRED'].includes(task.integration?.status);
+  const approveRevision=control('批准這次修正',async()=>{
+    const result=await act(task,'revise',{feedback});
+    if(result){setFeedback('');setRevisionVersion(null);}
+  },{primary:docked,disabled:busy||!feedback.trim()||development?.ready!==true});
+  const editFeedback=h('div',null,h('label',null,'需要調整的地方',
+    h(Textarea,{value:feedback,onChange:e=>setFeedback(e.target.value),maxLength:8000,rows:3,
+      autoFocus:editingRevision,style:{width:'100%',margin:'8px 0',fontSize:docked?'16px':undefined}})),
+    !(docked&&review)&&approveRevision);
+  const proposedActions=(draft||proposed)&&[
+    draft&&fields&&control('確認定稿並開工',()=>act(task,'lock_goal'),{key:'lock',primary:true,disabled:busy||!readyToLock}),
+    draft&&control('繼續討論修改',async()=>{
+      const updated=await act(task,'discuss');
+      if(updated)setDiscussionVersion(updated.approval_version);
+    },{key:'discuss',disabled:busy}),
+    proposed&&control('批准開發',()=>act(task,'approve'),{key:'approve',primary:true,disabled:busy||development?.ready!==true}),
+    proposed&&control('拒絕提案',()=>act(task,'reject'),{key:'reject',disabled:busy}),
+    control(selectingMode&&docked?'返回任務操作':'切換協作層級',()=>setModeVersion(selectingMode?null:task.approval_version),
+      {key:'mode',disabled:busy,'aria-expanded':selectingMode})];
+  const modeActions=selectingMode&&Object.entries(modes).filter(([value])=>value!==mode).map(([value,label])=>
+    control(label,async()=>{if(await act(task,'switch_mode',{mode:value}))setModeVersion(null);},{disabled:busy,key:value}));
+  const cancelAction=active.has(task.status)&&control(task.status==='CANCEL_REQUESTED'?'正在確認停止…':'取消這個任務',
+    ()=>act(task,'cancel'),{disabled:busy||task.status==='CANCEL_REQUESTED'});
+  const commandActions=command=>[
+    control('允許這次命令',()=>act(task,'check',{request_id:command.id,allow:true}),{key:'allow',primary:true,disabled:busy||verification?.ready!==true}),
+    control('拒絕命令',()=>act(task,'check',{request_id:command.id,allow:false}),{key:'deny',disabled:busy})];
+  const reviewActions=review&&[
+    control('批准套用',approveApply,{key:'accept',primary:true,disabled:busy||!canAccept(task)}),
+    control('繼續調整',()=>{if(!editingRevision)setFeedback('');setRevisionVersion(editingRevision?null:task.approval_version);},
+      {key:'revise',disabled:busy||!canRevise||development?.ready!==true,'aria-expanded':editingRevision})];
+  const previewVerifyAction=control('預覽重新驗證',previewVerify,{disabled:busy});
+  const verifyAction=verifyPreview&&control('批准離線檢查（不呼叫模型）',async()=>{
+    const result=await act(task,'verify',{preview_token:verifyPreview.token});
+    if(result)setVerifyPreview(null);
+  },{primary:true,disabled:busy||verification?.ready!==true});
+  const previewApplyAction=canPreviewApply&&control('預覽套回範圍',()=>loadPreview(),{disabled:busy||task.verification_upgrade_required===true});
+  const applyAction=canPreviewApply&&preview&&control('確認套回這些檔案',async()=>{
+    const result=await act(task,'apply',{preview_token:preview.token});
+    if(result)setPreview(null);
+  },{primary:true,disabled:busy||!canApply(task,preview)});
+  const rollbackEnabled=canRollback&&confirmUndo===task.integration.id;
+  const rollbackAction=canRollback&&control('確認撤回／回復',async()=>{
+    const result=await act(task,'rollback',{apply_id:task.integration.id});
+    if(result){setConfirmUndo(null);setPreview(null);}
+  },{disabled:busy||!rollbackEnabled});
+  const body=h('div',{style:box},
     h('div',{style:{display:'flex',justifyContent:'space-between',gap:'12px',alignItems:'baseline'}},
       h('strong',null,labels[task.status]??task.status),h('span',{style:muted},`批准版本 ${task.approval_version}`)),
     h('p',{style:{...wrap,fontSize:'15px',margin:'10px 0'}},objectivePreview(task.objective)),
     task.objective.length>180&&details('完整交辦與限制',h('p',{style:{...wrap,whiteSpace:'pre-wrap'}},task.objective)),
+    h('p',{style:muted},modes[mode]??mode),
+    fields&&goalSpecification(task,fields),
+    draft&&!fields&&h('p',{style:muted},'請在原對話補齊檔案範圍與驗收方式，再提出動態微調任務。'),
+    draft&&fields&&task.spec_ready!==true&&h('p',{style:muted},'請先在原對話補齊規格與驗收清單。'),
+    draft&&discussionVersion===task.approval_version&&h('p',{role:'status'},'請在原對話輸入要補充或修改的規格。'),
     h('p',{style:{...muted,margin:'4px 0'}},`OpenCode · ${task.model}${task.reasoning_effort?` · 推理 ${task.reasoning_effort}`:''} · 請求額度 ${task.requests_used} / ${task.limits.max_requests}（含已保留）`),
     details('工作範圍與上限',h('div',{style:wrap},
       h('p',null,'來源：',task.repo),h('p',null,'可修改：',task.allowed_paths.join('、')),
@@ -210,57 +392,59 @@ export function TaskCard({task,act,busy,copyPatch}){
       h('p',null,`執行總上限 ${task.limits.max_seconds} 秒；修正沿用已用額度。`),
       h('p',null,'驗收命令：'),h('ul',null,...task.allowed_commands.map(c=>h('li',{key:c.id},h('code',null,JSON.stringify(c.argv))))),
       h('p',{style:muted},'只修改候選副本，原專案保持原樣。')),task.status==='PROPOSED'),
-    (task.status==='PROPOSED'||canRevise) && development?.ready!==true && h('p',{role:'status'},`開發暫不能啟動：${capabilityMessage(development)}`),
-    task.status==='PROPOSED' && h('div',{style:{display:'flex',gap:'8px',marginTop:'12px',flexWrap:'wrap'}},
-      control('批准開發',()=>act(task,'approve'),{primary:true,disabled:busy||development?.ready!==true}),control('拒絕提案',()=>act(task,'reject'),{disabled:busy})),
+    (draft||proposed||canRevise) && development?.ready!==true && h('p',{role:'status'},`開發暫不能啟動：${capabilityMessage(development)}`),
+    !docked&&proposedActions&&h('div',{style:actionsRow},...proposedActions),
+    (draft||proposed)&&selectingMode&&h('div',{role:'group','aria-label':'選擇協作層級'},
+      !docked&&h('div',{style:actionsRow},modeActions),
+      h('p',{style:muted},'切換為日常交辦會關閉這份開發提案。')),
     ...pending.map(p=>h('section',{key:p.id,style:{background:'var(--ui-bg-quaternary)',padding:'12px',marginTop:'12px'}},
       h('strong',null,'驗收命令需要批准'),h('pre',{style:{...wrap,whiteSpace:'pre-wrap'}},JSON.stringify(p.argv)),
       h('p',null,'在候選副本的唯讀隔離環境執行，關閉網路。'),
       verification?.ready!==true&&h('p',{role:'status'},capabilityMessage(verification)),
-      h('div',{style:{display:'flex',gap:'8px',flexWrap:'wrap'}},
-        control('允許這次命令',()=>act(task,'check',{request_id:p.id,allow:true}),{primary:true,disabled:busy||verification?.ready!==true}),
-        control('拒絕命令',()=>act(task,'check',{request_id:p.id,allow:false}),{disabled:busy})))),
-    active.has(task.status) && h('div',{style:{marginTop:'12px'}},control(task.status==='CANCEL_REQUESTED'?'正在確認停止…':'取消這個任務',()=>act(task,'cancel'),{disabled:busy||task.status==='CANCEL_REQUESTED'})),
+      !docked&&h('div',{style:actionsRow},commandActions(p)))),
+    !docked&&cancelAction&&h('div',{style:actionsRow},cancelAction),
     task.status==='TERMINATION_UNKNOWN' && h('p',{role:'status'},'程序或模型結果尚未確認。已停止自動派發，請保留此任務與收據；不會自動重試或改投另一個模型。'),
     task.error && h('p',{role:'alert',style:wrap},failureMessage(task)),
     task.verification && h('p',{role:'status',style:wrap},verificationMessage(task)),
     task.summary && details('執行器摘要',h('p',{style:{...wrap,whiteSpace:'pre-wrap'}},task.summary)),
-    task.checks.length>0 && details('驗收結果',h('div',null,...task.checks.map(c=>h('div',{key:c.id,style:{padding:'8px 0'}},
-      h('strong',null,`${c.id}：${c.exit_code===0?'通過':'未通過'}（exit ${c.exit_code??'未知'}）`),
-      h('pre',{style:{whiteSpace:'pre-wrap',...wrap,maxHeight:'180px',overflow:'auto'}},[c.stdout,c.stderr,c.code].filter(Boolean).join('\n'))))),task.status==='REVIEW'),
-    task.diff && details(`候選 Diff · ${task.changes.length} 個檔案`,h('pre',{style:{whiteSpace:'pre',overflow:'auto',maxHeight:'360px',fontSize:'12px',background:'var(--ui-bg-quaternary)',padding:'10px'}},task.diff),task.status==='REVIEW'),
-    task.diff && control('複製候選 Patch',()=>copyPatch(task),{disabled:busy}),
-    task.status==='REVIEW' && h('div',{style:{marginTop:'12px'}},control('接受候選並結案',()=>act(task,'accept'),{primary:true,disabled:busy||!canAccept(task)}),
-      !canAccept(task)&&h('p',{style:muted},'目前候選尚未通過全部驗收，不能結案。')),
-    canVerify(task) && details('接手修正與離線驗證',h('div',null,
+    (review||task.completion||task.diff||task.checks.length>0||history.length>0)&&
+      h('section',{'aria-label':'Diff 驗收',style:{marginTop:'12px'}},
+        h('h3',{style:{margin:'0 0 6px',fontSize:'15px'}},`Round ${task.round??1}`),
+        roundDetails(task,review||task.status==='ACCEPTED',task.feedback?.at(-1)?.text??'',docked),
+        task.diff&&control('複製候選 Patch',()=>copyPatch(task),{disabled:busy}),
+        review&&h('div',null,!docked&&h('div',{style:actionsRow},reviewActions),
+          !canAccept(task)&&h('p',{style:muted},'目前候選尚未通過全部驗收。'),
+          canRevise&&editingRevision&&editFeedback),
+        history.length>0&&details('追修歷史',h('div',null,...history.map(record=>h('div',{key:record.round},
+          details(`Round ${record.round}`,h('div',null,roundDetails(record,false,record.feedback,docked),
+            record.native_session&&h('p',{style:muted},`OpenCode session ${record.native_session}`)))))))),
+    canVerify(task) && details('接手修正與離線驗證',h('div',{ref:verifyTarget},
       task.verification_upgrade_required&&h('p',{role:'status'},'這筆候選使用舊版驗收紀錄。請核對候選檔案權限並重新驗證，再接受套回。'),
       h('p',null,'可在候選目錄手動補完原範圍，再執行已列出的驗收命令。這不會重派模型、重置額度或改寫原停止紀錄。'),
       verification?.ready!==true&&h('p',{role:'status'},`離線驗收暫不能啟動：${capabilityMessage(verification)}`),
       task.candidate_directory&&h('p',{style:wrap},'候選目錄：',h('code',null,task.candidate_directory)),
-      control('預覽重新驗證',previewVerify,{disabled:busy}),
+      !docked&&previewVerifyAction,
       verifyPreview&&h('div',null,h('p',null,`已修改 ${verifyPreview.files.length} 個檔案；總上限 ${verifyPreview.max_seconds} 秒，模型請求 0 次。`),
         h('ul',null,...verifyPreview.commands.map(c=>h('li',{key:c.id},h('code',{style:wrap},JSON.stringify(c.argv))))),
-        control('批准離線檢查（不呼叫模型）',async()=>{const result=await act(task,'verify',{preview_token:verifyPreview.token});if(result)setVerifyPreview(null);},{primary:true,disabled:busy||verification?.ready!==true})))),
-    canRevise && details('退回修正',h('div',null,h('label',{htmlFor:`feedback-${task.objective_id}`},'需要調整的地方'),
-      h(Textarea,{id:`feedback-${task.objective_id}`,value:feedback,onChange:e=>setFeedback(e.target.value),maxLength:8000,rows:3,style:{width:'100%',margin:'8px 0'}}),
-      control('批准這次修正',()=>act(task,'revise',{feedback}),{disabled:busy||!feedback.trim()||development?.ready!==true}))),
+        !docked&&verifyAction)),docked&&!!verifyPreview),
+    canRevise&&!review&&details('退回修正',editFeedback),
     task.completion && h('section',{'aria-label':'套回原專案',style:{marginTop:'16px',padding:'12px',background:'var(--ui-bg-quaternary)'}},
       h('strong',null,'套回原專案'),h('p',{role:'status','aria-live':'polite'},integrationMessage(task)),
-      (!task.integration||task.integration.status==='ROLLED_BACK') && control('預覽套回範圍',loadPreview,{disabled:busy||task.verification_upgrade_required===true}),
-      preview && (!task.integration||task.integration.status==='ROLLED_BACK') && h('div',null,
+      !docked&&previewApplyAction,
+      preview&&canPreviewApply&&h('div',{ref:applyTarget},
         h('p',{style:wrap},`目的地：${preview.repo}`),h('ul',null,...preview.files.map(name=>h('li',{key:name},h('code',null,name)))),
         preview.conflicts.length>0 && h('p',{role:'alert'},`來源已改變：${preview.conflicts.join('、')}。這次不會覆蓋；候選 Patch 仍可複製。`),
         preview.ready && h('p',null,'將先備份原檔，再套回這份已驗收的候選。'),
-        control('確認套回這些檔案',async()=>{const result=await act(task,'apply',{preview_token:preview.token});if(result)setPreview(null);},{primary:true,disabled:busy||!canApply(task,preview)})),
+        !docked&&applyAction),
       task.integration?.conflicts?.length>0 && h('p',{role:'alert',style:wrap},`需核對：${task.integration.conflicts.join('、')}`),
       task.integration && details('套用收據與原檔備份',h('div',{style:wrap},
         h('p',null,`操作 ${task.integration.id}`),h('p',null,`備份：${task.integration.backup}`),
         h('p',null,`批准來源：${task.integration.actor==='human'?'GUI 操作':'已獲授權的委託操作者'}`))),
-      ['APPLIED','APPLYING','ROLLING_BACK','RECOVERY_REQUIRED'].includes(task.integration?.status) && details('撤回／回復本次套用',h('div',null,
+      canRollback && details('撤回／回復本次套用',h('div',null,
         h('p',null,'僅恢復仍符合本次候選的檔案；發現後來的編輯會保留並停止。這不會刪除任務或備份。'),
-        h('label',{style:{display:'flex',alignItems:'center',gap:'8px',padding:'8px 0'}},
-          h('input',{type:'checkbox',checked:confirmUndo,onChange:e=>setConfirmUndo(e.target.checked),disabled:busy}),'我要恢復套用前的原檔'),
-        control('確認撤回／回復',async()=>{const result=await act(task,'rollback',{apply_id:task.integration.id});if(result){setConfirmUndo(false);setPreview(null);}},{disabled:busy||!confirmUndo})))),
+        h('label',{style:{display:'flex',alignItems:'center',gap:'8px',padding:'8px 0',minHeight:'44px'}},
+          h('input',{type:'checkbox',checked:rollbackEnabled,onChange:e=>setConfirmUndo(e.target.checked?task.integration.id:null),disabled:busy}),'我要恢復套用前的原檔'),
+        !docked&&rollbackAction))),
     details(`決策與待辦 · ${(task.notes??[]).filter(n=>n.status==='open').length} 項未完成`,h(TaskNotes,{task,act,busy})),
     details('專案接續與進度',h('section',{'aria-label':'專案接續'},
       control(project?'重新整理專案摘要':'讀取專案摘要',loadProject,{disabled:busy}),
@@ -276,26 +460,102 @@ export function TaskCard({task,act,busy,copyPatch}){
           h('p',{style:{...muted,...wrap}},`來源對話 ${row.source.session_id} · 任務 ${row.objective_id}`))),
         project.truncated&&h('p',{style:muted},'顯示最近 20 項任務。')))),
     details('追溯來源',h('div',null,h('p',{style:{...muted,...wrap}},`對話 ${task.session_id} · 任務 ${task.objective_id}`),
+      task.native_session&&h('p',{style:{...muted,...wrap}},`OpenCode session ${task.native_session}`),
       h('ol',null,...(task.events??[]).slice(-12).map(event=>h('li',{key:event.seq},`${new Date(event.at*1000).toLocaleTimeString()} · ${event.kind}`))))));
+  const label=objectivePreview(task.objective);
+  if(!docked)return h('article',{'aria-label':label},body);
+
+  const showVerification=canVerify(task);
+  const footer=proposedActions||selectedCommand||cancelAction||reviewActions||showVerification||canPreviewApply||canRollback;
+  return h('article',{style:taskLayout,'aria-label':label},
+    h('div',{'aria-label':'任務內容',role:'region',tabIndex:0,style:{...scrollArea,flex:'1 1 auto'}},before,body),
+    footer&&h('footer',{'aria-label':'任務操作',style:footerStyle},
+      selectedCommand&&h('div',null,
+        pending.length>1&&h('select',{'aria-label':'選擇待批准命令',value:selectedCommand.id,disabled:busy,style:selectStyle,
+          onChange:e=>setCommandId(e.target.value)},
+        ...pending.map(command=>h('option',{key:command.id,value:command.id},command.argv.join(' ')))),
+        h('p',{style:{...wrap,margin:'4px 0'}},'驗收命令需要批准'),
+        h('pre',{style:{...scrollArea,...wrap,whiteSpace:'pre-wrap',maxHeight:'70px',margin:'4px 0'}},
+          JSON.stringify(selectedCommand.argv))),
+      selectingMode&&proposedActions&&h('p',{style:{...muted,margin:'4px 0'}},'切換為日常交辦會關閉這份開發提案。'),
+      h('div',{style:{...actionsRow,marginTop:0}},
+        selectingMode&&proposedActions?modeActions:proposedActions,
+        selectingMode&&proposedActions&&proposedActions.at(-1),
+        selectedCommand&&commandActions(selectedCommand),cancelAction,
+        editingRevision&&review?approveRevision:reviewActions,
+        editingRevision&&review&&control('返回驗收',()=>setRevisionVersion(null),{disabled:busy}),
+        showVerification&&(verifyAction||previewVerifyAction),previewApplyAction,applyAction,rollbackAction)));
+}
+
+function useDialogFrame(open){
+  const [frame,setFrame]=useState(null);
+  useEffect(()=>{
+    if(!open||typeof window==='undefined'||!window.visualViewport)return;
+    // Hermes fits #root to the keyboard, but the SDK dialog portals outside #root.
+    const viewport=window.visualViewport;
+    const update=()=>{
+      if(Math.abs(viewport.scale-1)>0.01||viewport.height<=0)return;
+      const zoom=Number.parseFloat(window.getComputedStyle(document.documentElement).zoom)||1;
+      setFrame({height:`${Math.max(0,viewport.height/zoom-16)}px`,top:`${(viewport.offsetTop+viewport.height/2)/zoom}px`});
+    };
+    update();
+    viewport.addEventListener('resize',update);
+    viewport.addEventListener('scroll',update);
+    return()=>{
+      viewport.removeEventListener('resize',update);
+      viewport.removeEventListener('scroll',update);
+      setFrame(null);
+    };
+  },[open]);
+  return frame;
+}
+
+function useCompactLayout(){
+  const viewport=useValue(host.state.viewport);
+  const touch=typeof window!=='undefined'&&window.matchMedia?.('(any-pointer: coarse)')?.matches;
+  return viewport.narrow||(viewport.width>0&&viewport.width<=900)||touch;
+}
+
+function compactDialog({title,closeLabel='關閉任務',open,onOpenChange,frame,trigger,content}){
+  return h(Dialog,{open,onOpenChange},trigger,
+    open&&h(DialogContent,{showCloseButton:false,bodyClassName:'flex flex-1 flex-col overflow-hidden p-0',
+      'aria-describedby':undefined,
+      style:{...workflowStyle,width:'min(calc(100% - 16px), 760px)',height:'calc(100dvh - 16px)',
+        maxWidth:'none',maxHeight:'none',...frame}},
+      h('header',{style:{...box,display:'flex',justifyContent:'space-between',alignItems:'center',gap:'8px',flexShrink:0,
+        paddingBlockStart:'max(8px, env(safe-area-inset-top, 0px))'}},
+        h(DialogTitle,null,title),control(closeLabel,()=>onOpenChange(false))),
+      h('div',{style:{...taskLayout,flex:'1 1 auto'}},content)));
 }
 
 function Workflow({ctx,taskId,sessionId}){
   useValue(host.state.focusedStoredSessionId);useValue(host.state.profile);useValue(host.state.focusedSessionProfile);useGatewayActivationEpoch();
+  const compact=useCompactLayout();
   const scope=currentScope();
   const key=JSON.stringify([scope.key,taskId,sessionId]);
   const [data,setData]=useState(null),[fetchError,setFetchError]=useState(null),[actionError,setActionError]=useState(null),
     [operation,setOperation]=useState(null),[notice,setNotice]=useState(null);
+  const [selection,setSelection]=useState(null),[expandedScope,setExpandedScope]=useState(null);
+  const actionGeneration=useRef(0);
   const busy=operation?.key===key;
   const permitted=sameScope(scope)&&(!sessionId||scope.session===sessionId);
+  const dialogOpen=!!(compact&&taskId&&permitted&&expandedScope===key);
+  const frame=useDialogFrame(dialogOpen);
+  useEffect(()=>{setExpandedScope(null);},[key]);
   useEffect(()=>{
     let alive=true,polling=false;
     const refresh=async()=>{
       if(!permitted||polling)return;
       polling=true;
+      const generation=actionGeneration.current;
       try{
         const response=await ctx.rest(taskId?`/tasks/${encodeURIComponent(taskId)}?session_id=${encodeURIComponent(scope.session)}`:`/tasks?session_id=${encodeURIComponent(scope.session)}`);
-        if(alive&&sameScope(scope)){setData({key,tasks:taskId?[response]:response.tasks});setFetchError(null);}
-      }catch(e){if(alive&&sameScope(scope))setFetchError({key,message:String(e.message??e)});}
+        if(alive&&generation===actionGeneration.current&&sameScope(scope)){
+          setData({key,tasks:taskId?[response]:response.tasks});setFetchError(null);
+        }
+      }catch(e){
+        if(alive&&generation===actionGeneration.current&&sameScope(scope))setFetchError({key,message:String(e.message??e)});
+      }
       finally{polling=false;}
     };
     void refresh();const timer=setInterval(refresh,1500);
@@ -304,13 +564,16 @@ function Workflow({ctx,taskId,sessionId}){
   const act=async(task,action,extra)=>{
     if(busy)return;
     const pending={key};setOperation(pending);setActionError(null);setNotice(null);
+    actionGeneration.current++;
     try{
       const updated=await performAction(ctx,scope,task,action,extra);
-      if(updated?.status)setData(previous=>previous?.key===key?{key,tasks:previous.tasks.map(t=>t.objective_id===updated.objective_id?updated:t)}:previous);
+      if(updated?.status)setData(previous=>previous?.key===key?{key,tasks:previous.tasks.map(t=>
+        t.objective_id===updated.objective_id?{capabilities:t.capabilities,notes:t.notes,events:t.events,
+          candidate_directory:t.candidate_directory,...updated}:t)}:previous);
       if(updated && ['apply','rollback','share_project'].includes(action))setNotice({key,message:action==='share_project'?'專案接續設定已保存。':integrationMessage(updated)});
       return updated;
     }catch(e){if(sameScope(scope))setActionError({key,message:actionFailure(e)});}
-    finally{setOperation(current=>current===pending?null:current);}
+    finally{actionGeneration.current++;setOperation(current=>current===pending?null:current);}
   };
   const tasks=data?.key===key?data.tasks:null;
   const readError=fetchError?.key===key?fetchError.message:'';
@@ -321,17 +584,204 @@ function Workflow({ctx,taskId,sessionId}){
     try{const copied=await ctx.os.writeClipboard(task.diff);if(sameScope(scope))setNotice({key,message:copied?'候選 Patch 已複製。來源套用狀態請看任務收據。':'剪貼簿未完成，請重試。'});}
     catch(e){if(sameScope(scope))setActionError({key,message:'無法複製 Patch，請確認剪貼簿權限後再試。來源檔案沒有因此改動。'});}
   };
-  return h('div',{style:{height:'100%',overflow:'auto',color:'var(--ui-text-primary)',fontFamily:'inherit'}},
-    h('header',{style:box},h('h2',{style:{margin:0,fontSize:'16px',fontWeight:600}},'Wisp 開發任務'),
-      h('p',{style:{...muted,margin:'6px 0 0'}},'留在這個對話，核對範圍、看進度與驗收。'),
-      !taskId&&details('模型來源與用量',h(SourceOverview,{ctx}))),
-    !permitted?h('p',{style:box},'請開啟任務所屬的對話與 profile。'):
-    h('div',null,readError&&h('p',{role:'alert',style:{...box,...wrap}},`進度暫時無法更新：${readError}。請查看 Backend 連線狀態；畫面保留上次讀取的結果。`),
+  const messages=permitted?h('div',null,readError&&h('p',{role:'alert',style:{...box,...wrap}},`進度暫時無法更新：${readError}。請查看 Backend 連線狀態；畫面保留上次讀取的結果。`),
       failedAction&&h('section',{style:{...box,...wrap}},h('p',{role:'alert'},`操作未完成：${failedAction}`),control('關閉操作提示',()=>setActionError(null))),
       notice?.key===key&&h('p',{role:'status',style:box},notice.message),
       tasks===null&&!readError&&h('p',{role:'status',style:box},'正在讀取這個對話的任務…'),
-      tasks?.length===0&&h('div',{style:box},h('p',null,'這個對話還沒有開發任務。'),h('p',{style:muted},'直接在聊天中描述要修正的問題。Wisp 會先列出可修改檔案與驗收方式，等你批准後再交給 OpenCode。')),
-      ...(tasks??[]).map(task=>h(TaskCard,{key:JSON.stringify([scope.key,task.objective_id]),task,act,busy,copyPatch}))));
+      tasks?.length===0&&h('div',{style:box},h('p',null,'這個對話還沒有開發任務。'),h('p',{style:muted},'直接在聊天中描述要修正的問題。Wisp 會先列出可修改檔案與驗收方式，等你批准後再交給 OpenCode。'))):
+    h('p',{style:box},'請開啟任務所屬的對話與 profile。');
+  const current=permitted&&(tasks?.find(task=>selection?.key===key&&selection.id===task.objective_id)??tasks?.[0]);
+  const renderCard=(task,docked,before)=>h(TaskCard,{key:JSON.stringify([scope.key,task.objective_id]),
+    task,act,busy,copyPatch,docked,before});
+  const header=h('header',{style:box},h('h2',{style:{margin:0,fontSize:'16px',fontWeight:600}},'Wisp 開發任務'),
+    h('p',{style:{...muted,margin:'6px 0 0'}},'留在這個對話，核對範圍、看進度與驗收。'),
+    !taskId&&details('模型來源與用量',h(SourceOverview,{ctx})));
+  const picker=!taskId&&tasks?.length>1&&
+    h('div',{style:{...box,flexShrink:0}},h('label',{style:{display:'block'}},'選擇任務',
+      h('select',{'aria-label':'選擇任務',value:current?.objective_id,disabled:busy,style:selectStyle,
+        onChange:e=>setSelection({key,id:e.target.value})},
+      ...tasks.map(task=>h('option',{key:task.objective_id,value:task.objective_id},
+        `${labels[task.status]??task.status} · ${objectivePreview(task.objective)}`)))));
+  if(compact&&taskId){
+    const trigger=current?h('section',{style:box},
+        h('strong',null,objectivePreview(current.objective)),
+        h('p',{style:muted},labels[current.status]??current.status),
+        h(DialogTrigger,{asChild:true},control('展開 Wisp 任務',undefined))):messages;
+    return compactDialog({title:'Wisp 任務',open:dialogOpen,frame,trigger,
+      onOpenChange:open=>setExpandedScope(open&&permitted&&sameScope(scope)?key:null),
+      content:dialogOpen&&current?renderCard(current,true,messages):messages});
+  }
+  if(compact&&current)return h('div',{style:{...taskLayout,...workflowStyle}},picker,
+    h('div',{style:{...taskLayout,flex:'1 1 0'}},renderCard(current,true,h('div',null,header,messages))));
+  return h('div',{style:{height:'100%',overflow:'auto',...workflowStyle}},header,messages,
+    ...(permitted?(tasks??[]):[]).map(task=>renderCard(task,false)));
+}
+
+const mailLabels={DRAFT:'草稿・尚未寄出',SENDING:'正在寄出',SENT:'已寄出',
+  SEND_UNKNOWN:'寄送結果待確認',SEND_REJECTED:'寄送未完成'};
+const mailBodyLimit=32000;
+const canEditMail=draft=>['DRAFT','SEND_REJECTED'].includes(draft.status);
+
+function gmailConfiguration(status,error,recheck){
+  const paths=[['用戶端設定檔',status?.client_path],['登入權杖檔',status?.token_path],['登入指令',status?.login_command]];
+  return h('section',{'aria-label':'Gmail 授權狀態',style:{...box,...wrap}},
+    h('strong',null,'Gmail 授權狀態'),
+    h('p',{role:error||status?.ready===false?'alert':'status'},error||status?.message||'正在檢查 Gmail 授權…'),
+    status&&status.state!=='ready'&&h('dl',null,...paths.filter(([,value])=>value).map(([label,value])=>
+      h('div',{key:label},h('dt',null,label),h('dd',{style:{margin:'0 0 6px'}},h('code',null,value))))),
+    control('重新檢查 Gmail 授權',recheck,{disabled:!error&&!status}));
+}
+
+export function MailCard({draft,mailStatus,act,busy,docked=false,before}){
+  const [edit,setEdit]=useState(null);
+  const editable=canEditMail(draft);
+  const editing=editable&&edit?.version===draft.version;
+  const actions=editable&&(editing?[
+    control('保存草稿',async()=>{
+      if(await act(draft,'edit',edit.body))setEdit(null);
+    },{key:'save',primary:true,disabled:busy||!edit.body.trim()||edit.body.length>mailBodyLimit}),
+    control('取消修改',()=>setEdit(null),{key:'discard',disabled:busy})
+  ]:[
+    draft.status==='DRAFT'&&control('授權寄出',()=>act(draft,'send'),{key:'send',primary:true,disabled:busy||mailStatus?.ready!==true}),
+    control('修改草稿',()=>setEdit({version:draft.version,body:draft.body}),{key:'edit',disabled:busy})
+  ]);
+  const body=h('div',{style:{...box,...wrap}},
+    h('p',{role:'status'},mailLabels[draft.status]??draft.status),
+    h('dl',null,
+      h('dt',{style:{fontWeight:600}},'收件人'),h('dd',{style:{margin:'0 0 8px'}},draft.recipient),
+      h('dt',{style:{fontWeight:600}},'原郵件串主旨'),h('dd',{style:{margin:'0 0 8px'}},draft.subject)),
+    editing?h('label',null,h('strong',null,'回覆正文'),
+      h(Textarea,{value:edit.body,maxLength:mailBodyLimit,rows:8,disabled:busy,autoFocus:true,
+        onChange:e=>setEdit({...edit,body:e.target.value}),style:{width:'100%',margin:'8px 0',fontSize:docked?'16px':undefined}})):
+      h('div',null,h('strong',null,'回覆正文'),h('pre',{style:{...wrap,whiteSpace:'pre-wrap',fontFamily:'inherit',fontSize:'inherit',
+        margin:'8px 0',padding:'10px',background:'var(--ui-bg-quaternary)',color:'var(--ui-text-primary)'}},draft.body)),
+    draft.status==='SEND_UNKNOWN'&&h('p',{role:'alert'},'請核對 Gmail 寄件備份與原郵件串。'),
+    draft.error&&h('p',{role:'alert'},draft.error),
+    draft.status==='SEND_REJECTED'&&h('p',null,'修改並保存草稿後，可重新授權新版本。'),
+    (draft.sent_message_id||draft.outgoing_message_id)&&details('Gmail 寄送收據',h('dl',null,
+      draft.sent_message_id&&h('div',null,h('dt',null,'Gmail 訊息 ID'),h('dd',{style:{margin:0}},h('code',null,draft.sent_message_id))),
+      draft.outgoing_message_id&&h('div',null,h('dt',null,'寄件 Message-ID'),h('dd',{style:{margin:0}},h('code',null,draft.outgoing_message_id)))),
+      draft.status!=='SENT'));
+  const label='Gmail 回覆草稿';
+  if(!docked)return h('article',{'aria-label':label},before,body,actions&&h('div',{style:{...actionsRow,padding:'0 14px 14px'}},actions));
+  return h('article',{'aria-label':label,style:taskLayout},
+    h('div',{role:'region','aria-label':'草稿內容',tabIndex:0,style:{...scrollArea,flex:'1 1 auto'}},before,body),
+    actions&&h('footer',{'aria-label':'Gmail 草稿操作',style:footerStyle},h('div',{style:{...actionsRow,marginTop:0}},actions)));
+}
+
+function GmailWorkflow({ctx,draftId,sessionId,configurationOnly=false}){
+  useValue(host.state.focusedStoredSessionId);useValue(host.state.profile);useValue(host.state.focusedSessionProfile);useGatewayActivationEpoch();
+  const compact=useCompactLayout();
+  const scope=currentScope();
+  const key=JSON.stringify([scope.key,draftId,sessionId,configurationOnly]);
+  const scoped=sameScope(scope);
+  const onTarget=!sessionId||(scoped&&scope.session===sessionId);
+  const permitted=!configurationOnly&&scoped&&onTarget;
+  const [authorization,setAuthorization]=useState(null),[refreshAuthorization,setRefreshAuthorization]=useState(0);
+  const [snapshot,setSnapshot]=useState(null),[readError,setReadError]=useState(null),[actionError,setActionError]=useState(null);
+  const [pending,setPending]=useState(null),[selection,setSelection]=useState(null),[expandedScope,setExpandedScope]=useState(null);
+  const operation=useRef(null),actionGeneration=useRef(0);
+  const dialogOpen=!!(compact&&draftId&&permitted&&expandedScope===key);
+  const frame=useDialogFrame(dialogOpen);
+  useEffect(()=>{setExpandedScope(null);},[key]);
+  useEffect(()=>{
+    if(!onTarget)return;
+    let alive=true;
+    const read=async()=>{
+      try{
+        const status=await ctx.rest('/gmail/status');
+        if(alive&&currentScope().key===scope.key)setAuthorization({key,status});
+      }catch(e){
+        if(alive&&currentScope().key===scope.key)setAuthorization({key,error:String(e.message??e).slice(0,1000)});
+      }
+    };
+    void read();
+    return()=>{alive=false;};
+  },[key,refreshAuthorization]);
+  useEffect(()=>{
+    if(!permitted)return;
+    let alive=true,polling=false;
+    const refresh=async()=>{
+      if(polling||!sameScope(scope))return;
+      polling=true;
+      const generation=actionGeneration.current;
+      try{
+        const path=draftId?`/gmail/drafts/${draftId}`:'/gmail/drafts';
+        const response=await ctx.rest(`${path}?session_id=${encodeURIComponent(scope.session)}`);
+        const rows=draftId?[response]:response.drafts;
+        if(alive&&sameScope(scope)&&generation===actionGeneration.current){
+          setSnapshot({key,drafts:rows.filter(draft=>draft?.session_id===scope.session&&(!draftId||draft.id===draftId))});
+          setReadError(null);
+        }
+      }catch(e){
+        if(alive&&sameScope(scope)&&generation===actionGeneration.current)setReadError({key,message:String(e.message??e).slice(0,1000)});
+      }finally{polling=false;}
+    };
+    void refresh();
+    const timer=setInterval(refresh,1500);
+    return()=>{alive=false;clearInterval(timer);};
+  },[key]);
+  const drafts=snapshot?.key===key?snapshot.drafts:null;
+  const status=authorization?.key===key?authorization.status:null;
+  const statusError=authorization?.key===key?authorization.error:null;
+  const busy=pending?.key===key;
+  const recheckAuthorization=()=>{
+    setAuthorization(null);
+    setRefreshAuthorization(value=>value+1);
+  };
+  const act=async(draft,action,text)=>{
+    const allowed=action==='edit'?canEditMail(draft):action==='send'&&draft.status==='DRAFT'&&status?.ready===true;
+    if(!allowed||!permitted||!sameScope(scope)||operation.current?.key===key||draft.session_id!==scope.session||
+      !/^[a-f0-9]{32}$/.test(draft.id)||!drafts?.some(row=>row.id===draft.id&&row.version===draft.version&&row.status===draft.status))return null;
+    const request={key};
+    operation.current=request;
+    setPending(request);
+    setActionError(null);
+    actionGeneration.current++;
+    try{
+      const body={session_id:scope.session,version:draft.version};
+      if(action==='edit')body.body=text;
+      const updated=await ctx.rest(`/gmail/drafts/${draft.id}/${action}`,{method:'POST',body});
+      if(!sameScope(scope)||updated?.id!==draft.id||updated.session_id!==scope.session)return null;
+      setSnapshot(previous=>previous?.key===key?{key,drafts:previous.drafts.map(row=>row.id===updated.id?updated:row)}:previous);
+      return updated;
+    }catch(e){
+      if(sameScope(scope))setActionError({key,message:actionFailure(e)});
+      return null;
+    }finally{
+      if(action==='send'&&sameScope(scope))recheckAuthorization();
+      actionGeneration.current++;
+      if(operation.current===request)operation.current=null;
+      setPending(current=>current===request?null:current);
+    }
+  };
+  const current=permitted&&(drafts?.find(draft=>selection?.key===key&&selection.id===draft.id)??drafts?.[0]);
+  const wrongScope=h('p',{style:box},'請開啟草稿所屬的對話與 profile。');
+  const configuration=onTarget&&gmailConfiguration(status,statusError,recheckAuthorization);
+  if(configurationOnly)return configuration||wrongScope;
+  const messages=h('div',null,configuration,!permitted&&wrongScope,
+    readError?.key===key&&h('p',{role:'alert',style:{...box,...wrap}},`無法讀取 Gmail 草稿。 ${readError.message}`),
+    actionError?.key===key&&h('p',{role:'alert',style:{...box,...wrap}},`Gmail 操作未完成。 ${actionError.message}`),
+    permitted&&!drafts&&readError?.key!==key&&h('p',{role:'status',style:box},'正在讀取 Gmail 草稿…'),
+    drafts?.length===0&&h('p',{style:box},'這個對話沒有 Gmail 回覆草稿。'));
+  const renderCard=(draft,docked,before)=>h(MailCard,{key:JSON.stringify([key,draft.id]),draft,docked,busy,act,before,mailStatus:status});
+  if(compact&&draftId){
+    const trigger=current?h('section',{style:{...box,...wrap}},
+      h('strong',null,current.subject),h('p',{style:muted},mailLabels[current.status]??current.status),
+      h(DialogTrigger,{asChild:true},control('展開 Gmail 草稿',undefined))):messages;
+    return compactDialog({title:'Wisp Gmail',closeLabel:'關閉草稿',open:dialogOpen,frame,trigger,
+      onOpenChange:open=>setExpandedScope(open&&permitted&&sameScope(scope)?key:null),
+      content:dialogOpen&&current?renderCard(current,true,messages):messages});
+  }
+  if(compact&&current){
+    const picker=drafts.length>1&&h('label',{style:{...box,display:'block',flexShrink:0}},'選擇草稿',
+      h('select',{'aria-label':'選擇 Gmail 草稿',value:current.id,disabled:busy,style:selectStyle,onChange:e=>setSelection({key,id:e.target.value})},
+      ...drafts.map(draft=>h('option',{key:draft.id,value:draft.id},draft.subject))));
+    return h('div',{style:{...taskLayout,...workflowStyle}},picker,
+      h('div',{style:{...taskLayout,flex:'1 1 0'}},renderCard(current,true,messages)));
+  }
+  return h('div',{style:{height:'100%',overflow:'auto',...workflowStyle}},messages,
+    ...(permitted?(drafts??[]):[]).map(draft=>renderCard(draft,false)));
 }
 
 export default {
@@ -340,5 +790,11 @@ export default {
     ctx.register({id:'workflow',area:'panes',title:'Wisp 任務',data:{placement:'right',width:'380px'},render:()=>h(Workflow,{ctx})});
     ctx.register({id:'task-card',area:TRANSCRIPT_DIRECTIVE_AREA,data:{name:'wisp-task',render:({attrs,sessionId})=>
       /^[a-f0-9]{32}$/.test(attrs.id??'')?h(Workflow,{ctx,taskId:attrs.id,sessionId}):null}});
+    ctx.register({id:'composer-draft',area:'composer.middleware',order:0,data:{handler:draft=>composerDraft(ctx,draft)}});
+    ctx.register({id:'gmail',area:'panes',title:'Wisp Gmail',data:{placement:'right',width:'380px'},render:()=>h(GmailWorkflow,{ctx})});
+    ctx.register({id:'mail-card',area:TRANSCRIPT_DIRECTIVE_AREA,data:{name:'wisp-mail',render:({attrs,sessionId})=>{
+      if(attrs.id===undefined)return h(GmailWorkflow,{ctx,sessionId,configurationOnly:true});
+      return /^[a-f0-9]{32}$/.test(attrs.id)?h(GmailWorkflow,{ctx,draftId:attrs.id,sessionId}):null;
+    }}});
   }
 };

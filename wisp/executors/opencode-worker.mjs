@@ -102,7 +102,12 @@ async function run(input) {
       nativeSession=session.id;
     }
     emit('progress',{native_session:nativeSession,stage:'session-ready'});
-    const brief={objective:input.objective,read_paths:input.read_paths,allowed_paths:input.allowed_paths,allowed_commands:input.allowed_commands,feedback:input.feedback??[],budget:input.budget};
+    // Formal Goals execute the specification frozen by the approval transaction.
+    // The earlier proposal can describe editing a draft and waiting for that same click.
+    const goal = input.locked_spec
+      ? {locked_spec: input.locked_spec}
+      : {objective: input.objective};
+    const brief={...goal,read_paths:input.read_paths,allowed_paths:input.allowed_paths,allowed_commands:input.allowed_commands,feedback:input.feedback??[],budget:input.budget};
     await host.sessions.prompt({sessionID:nativeSession,id:SessionMessage.ID.create(),text:
       'Complete this approved development goal. Use wisp_workspace on the candidate only; inspect before editing and run the listed checks. Plan within the remaining request/time budget; combine independent reads and use replace_many for related edits in one file. Reserve turns for checks and the final completion. Budget is never renewed by a tool call. No new goals, providers, retries on unknown results, or scope expansion. A denied tool is not permission to use another path. Return a concise completion and unresolved items.\n'+JSON.stringify(brief)});
     await host.sessions.wait({sessionID:nativeSession});

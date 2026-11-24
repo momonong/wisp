@@ -34,6 +34,12 @@ def get_service():
     return service
 
 
+def get_gmail_service():
+    from hermes_constants import get_hermes_home
+    from .gmail import GmailService
+    return GmailService(get_hermes_home())
+
+
 def snapshots(service, session, ident=None):
     values = [service.store.load(ident, session)] if ident else service.store.list(session)
     for value in values:

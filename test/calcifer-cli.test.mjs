@@ -7,6 +7,12 @@ function harness(api={}) {
   return { api:{projectStatus:async()=>status,lookupProject:async()=>null,registerProject:async()=>null,...api}, home:'/home/example', stdin:{isTTY:false}, stdout:{isTTY:false,write:s=>out+=s}, stderr:{write:s=>err+=s}, process:proc, result:()=>({out,err}),proc };
 }
 const status = {status:'unauthorized', projectId:'thor', workspaceDir:'/state/workspace',maxTurns:0,turnsUsed:0};
+test('explicit agy init points the user to the manual document before opening a project',async()=>{
+ const h=harness({createProject:()=>assert.fail('unexpected project creation')});
+ assert.equal(await main(['init','--project','manual','--repo','/repo','--profile','/profile.json','--backend','agy','--json'],h),1);
+ const result=JSON.parse(h.result().out);
+ assert.equal(result.error.code,'AGY_MANUAL_HANDOFF');assert.match(result.error.message,/親自交給官方 agy/);
+});
 test('parser accepts state before or after command and rejects injection switches',()=>{
   assert.equal(parseArgs(['thor','--state','/s','work','修好結果匯出']).task,'修好結果匯出');
   assert.equal(parseArgs(['thor','status','--state','/s']).stateDir,'/s');
@@ -44,7 +50,7 @@ test('insufficient initial routing budget explains the minimum without implying 
 });
 test('initialization never authorizes and uses explicit repo/context',async()=>{
   const calls=[]; const h=harness({thorSourceFiles:async repo=>{calls.push(repo);return ['erasebot/a.py'];},loadProjectContext:async()=>({text:'rules',sources:[],hash:'h'}),createProject:async p=>{calls.push(p);return status;},authorizeProject:()=>assert.fail('must not authorize')});
-  assert.equal(await main(['thor','init','--repo','/repo','--state','/s'],h),0);
+  assert.equal(await main(['thor','init','--repo','/repo','--backend','codex','--state','/s'],h),0);
   assert.deepEqual(calls[1].seedContents,{});assert.equal(calls[1].context.text,'rules');
 });
 test('test command carries force and signals; failed checks return failure',async()=>{
@@ -68,7 +74,7 @@ test('missing state explains explicit initialization',async()=>{
   assert.equal(await main(['thor'],h),1);assert.match(h.result().err,/init --repo/);
 });
 test('help runs without loading host API',async()=>{
-  const h=harness();assert.equal(await main(['--help'],h),0);assert.match(h.result().out,/Calcifer/);assert.match(h.result().out,/codex\|agy/);
+  const h=harness();assert.equal(await main(['--help'],h),0);assert.match(h.result().out,/Calcifer/);assert.match(h.result().out,/--backend codex/);assert.doesNotMatch(h.result().out,/codex\|agy/);
 });
 
 test('generic project and execution backend are independent CLI choices',()=>{

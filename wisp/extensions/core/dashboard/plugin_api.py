@@ -2,10 +2,11 @@
 import hashlib
 import importlib.util
 from pathlib import Path
+import sqlite3
 import sys
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 # Dashboard and agent loaders use different module names. State is in SQLite,
@@ -17,7 +18,13 @@ if name not in sys.modules:
     package = importlib.util.module_from_spec(spec); sys.modules[name] = package; spec.loader.exec_module(package)
 runtime = importlib.import_module(name + '.runtime')
 get_service = runtime.get_service
-router = APIRouter()
+
+
+def private_response(response: Response):
+    response.headers['Cache-Control'] = 'private, no-store'
+
+
+router = APIRouter(dependencies=[Depends(private_response)])
 
 
 @router.get('/overview')
@@ -33,7 +40,8 @@ class Action(BaseModel):
     session_id: str = Field(min_length=1, max_length=256)
     task_id: str = Field(pattern='^[a-f0-9]{32}$')
     version: int = Field(ge=1, strict=True)
-    action: Literal['approve','reject','revise','cancel','accept','check','preview_apply','apply','rollback','project_context','share_project','preview_verify','verify','record_note','update_note']
+    action: Literal['approve','reject','revise','cancel','accept','check','preview_apply','apply','rollback','project_context','share_project','preview_verify','verify','record_note','update_note','lock_goal','discuss','switch_mode']
+    mode: Literal['daily','quick_fix','focused_goal','full_goal'] | None = None
     feedback: str = Field(default='', max_length=8000)
     request_id: str = Field(default='', max_length=64)
     allow: StrictBool = False
@@ -44,6 +52,65 @@ class Action(BaseModel):
     note_text: str = Field(default='', max_length=1000)
     note_revision: int = Field(default=1, ge=1, strict=True)
     note_status: Literal['open','done','withdrawn'] = 'open'
+
+
+class ReviewInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    session_id: str = Field(min_length=1, max_length=256)
+    text: str = Field(min_length=1, max_length=8000)
+
+
+class MailVersion(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    session_id: str = Field(min_length=1, max_length=256)
+    version: int = Field(ge=1, strict=True)
+
+
+class MailEdit(MailVersion):
+    body: str = Field(min_length=1, max_length=32000)
+
+
+def mail_call(operation, *args):
+    try:
+        return operation(*args)
+    except ValueError as error:
+        code = 404 if str(error) == 'GMAIL_DRAFT_NOT_FOUND' else 409
+        raise HTTPException(status_code=code, detail=str(error)) from None
+    except (sqlite3.Error, OSError):
+        raise HTTPException(status_code=503, detail='無法讀寫 Wisp Gmail 草稿，請檢查 profile 路徑與權限。') from None
+
+
+@router.get('/gmail/status')
+def gmail_status():
+    return mail_call(runtime.get_gmail_service().status)
+
+
+@router.get('/gmail/drafts')
+def gmail_drafts(session_id: str = Query(min_length=1, max_length=256)):
+    return {'drafts':mail_call(runtime.get_gmail_service().list_drafts, session_id)}
+
+
+@router.get('/gmail/drafts/{draft_id}')
+def gmail_draft(draft_id: str, session_id: str = Query(min_length=1, max_length=256)):
+    return mail_call(runtime.get_gmail_service().get_draft, session_id, draft_id)
+
+
+@router.post('/gmail/drafts/{draft_id}/edit')
+def gmail_edit(draft_id: str, body: MailEdit):
+    return mail_call(runtime.get_gmail_service().edit_draft, body.session_id, draft_id, body.version, body.body)
+
+
+@router.post('/gmail/drafts/{draft_id}/send')
+def gmail_approve_send(draft_id: str, body: MailVersion):
+    return mail_call(runtime.get_gmail_service().approve_send, body.session_id, draft_id, body.version)
+
+
+@router.post('/review-input')
+def review_input(body: ReviewInput):
+    try:
+        return get_service().review_input(body.session_id, body.text)
+    except (ValueError, OSError) as error:
+        raise HTTPException(status_code=409,detail=str(error)) from None
 
 
 @router.get('/tasks')
@@ -64,6 +131,8 @@ def action(body: Action):
     service=get_service()
     try:
         args=(body.session_id,body.task_id,body.version)
+        if body.action=='switch_mode':
+            return service.switch_mode(*args, body.mode)
         if body.action=='record_note':
             return service.record_note(*args,body.note_id,body.note_kind,body.note_text)
         if body.action=='update_note':

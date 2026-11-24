@@ -9,13 +9,13 @@ Hermes 保留原對話、日常助理與工具；Wisp 擁有開發任務、批�
 
 | 操作 | 實際效果 |
 | --- | --- |
-| 在原對話交辦 | Hermes 用 `wisp_propose` 建立精確檔案、命令與模型範圍，顯示任務卡；尚未執行 |
+| 在原對話描述單點問題 | Wisp 提出 Quick Fix 任務卡，列出可讀與可修改檔案、測試指令、模型與請求上限。按「批准開發」才會建立候選並啟動 OpenCode |
+| 先討論需求 | 範圍待釐清時可在對話中起草小型或大型 Goal。輸入 `/goal draft` 加上想法會展開同一對話的 Wisp 任務面板。草稿卡可繼續討論或切換層級，資料齊備後才能按「確認定稿並開工」 |
 | 批准開發 | 先檢查平台、隔離工具與固定執行環境；通過後才在候選副本執行完整目標 |
 | 批准驗收命令 | 每次核對精確 argv；唯讀候選、無網路、無主機 home 的 Linux 檢查環境 |
 | 檢視 Diff 與結果 | 真實檔案差異、測試輸出／退出碼及額度；完整交辦與唯讀範圍可展開 |
-| 退回修正 | 同一原生 OpenCode session、批准版本增加，舊測試及離線驗證資格失效；額度不重置 |
-| 接受候選並結案 | 當前版本／候選的全部檢查通過才可接受；尚未套回來源 |
-| 預覽套回、確認套回 | 重驗來源與候選、持久備份原檔與權限，再套回核定檔案。來源有改動就停止，不提供 force |
+| 在同一對話追修 | 若僅有一張待驗收的 Quick Fix 卡，可直接說明要改哪裡。也可在指定卡按「繼續調整」。下一輪沿用原候選、OpenCode session 和剩餘額度，卡片保留上一輪 Diff 和測試紀錄 |
+| 批准套用 | 當前候選的檢查全部通過後，按「批准套用」開啟來源檔案預覽，再按「確認套回這些檔案」寫回原專案 |
 | 撤回／回復本次套用 | 只恢復仍符合本次套用內容的檔案；後來人工修改保留，衝突標示需處理 |
 | 額度已用完／已確認停止 | 可先在候選目錄補完，再「預覽重新驗證 → 批准離線檢查」；僅跑原命令，0 次模型請求、總計最多 120 秒 |
 | 重開接續 | 同一對話讀回狀態、收據、Diff、套用結果與來源，不重派；長交辦先壓縮再加入進度，驗收數只計當前版本與指紋 |
@@ -30,9 +30,11 @@ Hermes 保留原對話、日常助理與工具；Wisp 擁有開發任務、批�
 
 啟用插件後，開啟 Wisp 的應用程式或 `wisp webapp` 並選擇專案。實際開發會使用已設定的模型額度。
 
-要提出下一個任務，可在選定專案的原對話說：
+5090 上可在 Git Bash 執行 `wisp status` 查看 WSL2 Ubuntu 的 `127.0.0.1:18769` 是否 `active`。輸入 `wisp` 開啟連到該服務的桌面。
 
-> 請使用 Wisp 開發流程，先提出這個問題的精確可讀與可修改檔案、驗收命令，用 wisp_propose 產生任務卡，等我批准才執行。不要改用其他工具繞過批准，也不要直接修改原專案。
+在儲存按鈕範例專案中，可以直接說「儲存按鈕連按兩下會送出兩次」。第一輪 Diff 出現後，在同一對話說「如果儲存失敗，按鈕要能再按重試」。套回後重開原對話，即可在同一張卡查看兩輪紀錄。[儲存按鈕範例](../wisp/examples/save-button/README.md)
+
+小型 Goal 的草稿列出問題邊界、改動範圍與實作方式。大型 Goal 列出目標對象、成品樣貌、架構、介面、分階段驗收及停止條件。每條驗收都列明操作步驟、預期結果與測試指令。開工後可在卡片逐條展開定稿清單，查看對應候選版本的指令、退出碼及輸出。
 
 
 ## 保存決策與待辦
@@ -45,13 +47,13 @@ Hermes 保留原對話、日常助理與工具；Wisp 擁有開發任務、批�
 
 ## 限制與保護
 
-- **已驗證平台**。Ubuntu x64 與 5090 筆電上的 Ubuntu WSL2 使用 Linux worker、Bun 1.4.4 和 OpenCode SDK 2.1.4。Hermes 0.23.2 已跑過真實模型開發範例，5090 升至 0.23.3 後亦通過離線驗收。安裝器、GUI 與工作者共用前置檢查。缺少隔離工具或有效 runtime 時，會在啟動前保留提案。Windows 原生 worker 仍待移植。
+- **已驗證平台**。Ubuntu x64 與 5090 筆電上的 Ubuntu WSL2 使用 Linux worker、Bun 1.4.4 和 OpenCode SDK 2.1.4。Hermes 0.23.2 已跑過真實模型開發範例。5090 的 0.23.3 已用真實模型完成 Quick Fix 兩輪追修與 Goal 逐條驗收。安裝器、GUI 與工作者共用前置檢查。缺少隔離工具或有效 runtime 時，會在啟動前保留提案。Windows 原生 worker 仍待移植。[Phase 1 實機驗收](handoffs/wisp-phase1-5090-2026-11-21.md)
 - **檢查界線**：檔案與版本前置檢查不主動測 kernel／AppArmor／user namespace。實際驗收仍使用原 Linux 隔離；不自動調整系統設定。離線驗收不依賴模型 runtime。
-- **模型**：支援 `hermes-openai-codex`（Hermes 的 ChatGPT／Codex 訂閱）與 `hermes-openai-api`（OpenAI Responses API）。提案依 Hermes profile 所選的供應商建立，已批准的任務保留其供應商和模型。OpenCode worker 只收到主機轉送的回應。agy、Broker、自架模型尚未接入，不靜默 fallback。
+- **模型**：支援 `hermes-openai-codex`（Hermes 的 ChatGPT／Codex 訂閱）與 `hermes-openai-api`（OpenAI Responses API）。提案依 Hermes profile 所選的供應商建立，已批准的任務保留其供應商和模型。OpenCode worker 只收到主機轉送的回應。Broker、自架模型尚未接入。若要交給 agy，可請 Wisp 整理 Markdown 目標文件，下載後親自交給官方 agy。
 - **候選範圍**：最多 64 個明列 UTF-8 檔、每檔 256 KiB、總計 2 MiB，拒絕隱藏／秘密檔名、symlink、binary、越界。這適合小型明確任務，尚不能接任意大型 repo。
 - **編輯**：`replace` 要唯一精確匹配；`replace_many` 同一檔最多 16 段，全部預驗後單次寫入，任一失敗則零修改。`edit` 可新增／整檔寫入。`search` 為 literal，提供 path 時只查核定檔。
 - **檢查**：支援 `python3`／`python`／`node`／`npm` 精確 argv，不安裝依賴、不接網路或正式資料。輸出每串流約 16 KiB 保留頭尾；截斷明示，超過每串流 1 MiB 或時間上限停止。
-- **額度**：預設 8 次請求、600 秒；等待批准也計時，修正沿用已用額度。worker 可看到剩餘請求及時間，硬上限仍由 controller 掌握。
+- **額度**。預設 8 次請求、600 秒。按卡片開工後才開始計時，包含等候驗收命令批准的時間。各輪修正共用總額度，worker 可看到剩餘請求及時間。
 - **離線驗證**：只限已確定停止、請求均已結算的候選；不允許 UNKNOWN、活躍 worker、額外檔案、讀取範圍被改或刪檔。驗證綁定批准版本、候選內容與檔案權限。既有檔案沿用來源的普通權限，新檔案使用 `0644`。候選中的額外目錄會擋下驗證。早期已接受但尚未套回的候選須先核對權限並重新驗證。
 - **套回**：逐檔原子替換與持久備份；多檔不是檔案系統交易。外部編輯器不遵守 Wisp 鎖時仍可能競爭，不能宣稱防禦任意惡意同使用者程序。
 - **記憶**：帶來源的任務／批准／進度摘要；分享只在同 profile、同 repo。沒有跨專案知識圖譜、偏好自動學習、排程提醒或統一用量頁。
@@ -74,13 +76,15 @@ python3 -B wisp/install-core.py --hermes-home /完整路徑/Wisp專用HermesHome
 
 初次安裝在 **Capabilities → Plugins → Rescan** 找到 **Wisp 開發流程／wisp-core**，開啟 Agent 與 Desktop 部分。後端 Python 變更後，Rescan 或重新整理網頁不足以替換已掛載的 API；先確認無活動工作，再用 **Backend → Restart gateway**，或正常退出並重開專用 Wisp。保留原 profile、專案及登入。
 
+5090 的 `wisp` 原生視窗從 `%LOCALAPPDATA%\Wisp\desktop-wsl-client\hermes\desktop-plugins\wisp-core\plugin.js` 載入前端。更新 WSL 插件時，也要備份並核對這份檔案與同版 `wisp/extensions/core/desktop/plugin.js`。在新瀏覽器初次使用 Webapp 時，若回覆只顯示 `::wisp-task{…}`，可從 **Capabilities → Plugins** 查看 Wisp 的 Desktop 開關，再開原對話。
+
 ## 驗證界線
 
 Ubuntu Webapp 有操作者協助的任務交付與重開接續驗證。5090 的 Windows 原生桌面也已連到 WSL2，開啟原任務查看 Diff 與套回結果。Git Bash 的 `wisp smoke --offline` 使用合成模型回應，在真實 Linux 隔離環境執行測試，另開程序核對同一任務。全新 Windows 機器從公開安裝包重建此組合仍待驗收。[5090 實機紀錄與範例來源](handoffs/wisp-wsl-development-2026-11-21.md)
 
 操作錯誤會保留至下一次明確操作或「關閉操作提示」，背景更新不會清掉。來源改變時先比對 Diff，候選改變時重驗；未確認結果先查原收據，不盲目重送。切換對話不沿用舊錯誤或成功提示。專案摘要核對已消失的 worker，UNKNOWN 保留而不重派。
 
-「模型來源與用量」是手動更新的本地唯讀畫面；讀取時間可見，不會自動呼叫供應商。統計包含取消前已占用的名額，不當作實際扣款。模型工具亦可用 `wisp_status` 的 `overview=true` 取得同一份資料。已批准任務的 provider 綁定傳輸接點；未知來源在 owner 啟動前拒絕，不默認改投 Codex。agy／Broker 仍未整合。
+「模型來源與用量」是手動更新的本地唯讀畫面；讀取時間可見，不會自動呼叫供應商。統計包含取消前已占用的名額，不當作實際扣款。模型工具亦可用 `wisp_status` 的 `overview=true` 取得同一份資料。已批准任務的 provider 綁定傳輸接點；未知來源在 owner 啟動前拒絕，不默認改投 Codex。Broker 尚未接入。agy 的人工交接只產生文件。
 
 ```bash
 # 使用已具備 FastAPI/httpx 的 Hermes Python；須容許本機子程序及 user namespaces。

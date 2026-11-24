@@ -13,6 +13,7 @@ function validate(p){
 export async function prepareProjectTask({stateDir,title,task,maxTurns,note,documents}){
  const current=await projectStatus({stateDir});
  if(current.pending)fail('PROJECT_PENDING');
+ if(current.manualHandoff)fail('AGY_MANUAL_HANDOFF');
  if(current.maxTurns!==null||current.turnsUsed||current.goal)fail('PREPARED_SESSION_ALREADY_USED');
  const p={schemaVersion:1,title,task,maxTurns,note,documents,binding:binding(current)};validate(p);
  if(!current.routing)fail(documents===null?'PREPARED_CODE_REQUIRES_ROUTING':'PREPARED_DOCUMENTS_REQUIRES_ROUTING');

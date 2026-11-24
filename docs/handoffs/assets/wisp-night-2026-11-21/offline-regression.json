@@ -1,0 +1,58 @@
+{
+  "tested_commit": "3c9d77567d3066223efaaf953d841af485250e98",
+  "environment": "5090 Ubuntu WSL2, ephemeral HOME, Git index blobs",
+  "suites": {
+    "core": {
+      "tests": 138,
+      "seconds": 41.381,
+      "result": "OK"
+    },
+    "installer": {
+      "tests": 61,
+      "seconds": 76.943,
+      "result": "OK"
+    },
+    "desktop_and_official_sdk": {
+      "tests": 40,
+      "passed": 40,
+      "failed": 0,
+      "skipped": 0
+    }
+  },
+  "staged_smoke": [
+    "Candidate check exit=0 WISP_SMOKE_CHECK_OK",
+    "Apply APPLIED e76a233e433f49ffb7deb261bd5d7709",
+    "Reopen task=576a7fa9b80a4645b0a17e19ea49ac84 state=APPLIED check_exit=0",
+    "WISP_SMOKE_OK synthetic_responses=4 model_requests=0"
+  ],
+  "hermes_reasoning_resolver": [
+    "official Hermes reasoning ('hermes-openai-api', 'gpt-6.2-sol', 'high')",
+    "official Hermes reasoning ('hermes-openai-api', 'gpt-6.2-sol', 'high')",
+    "official Hermes reasoning ('hermes-openai-api', 'gpt-5.6', 'none')",
+    "official Hermes reasoning ('hermes-openai-api', 'gpt-4.1', None)"
+  ],
+  "repeated_launcher_zip_sha256": "635fac403da25325b6b440cd6a42342ac7870e9f1b277a0f661fd28620d354a5",
+  "isolated_m3_installed_smoke": {
+    "candidate_check_exit": 0,
+    "reopened_state": "APPLIED",
+    "reopened_check_exit": 0,
+    "synthetic_responses": 4,
+    "model_requests": 0
+  },
+  "live_git_bash": {
+    "result": "WISP_SMOKE_OK synthetic_responses=4 model_requests=0",
+    "fixture": "/tmp/wisp-smoke-u2ecl75m",
+    "candidate_check_exit": 0,
+    "reopened_state": "APPLIED",
+    "reopened_check_exit": 0,
+    "status": "WSL2 Ubuntu · 127.0.0.1:18769 · active",
+    "health_http": 200,
+    "health_ok": true,
+    "listener": "127.0.0.1:18769",
+    "m3_live_gmail_module_present": false
+  },
+  "native_windows_launcher": {
+    "windows_powershell_5_1": "WISP_WSL_DESKTOP_LAUNCH_OK",
+    "powershell_7_6_9": "WISP_WSL_DESKTOP_LAUNCH_OK"
+  }
+}

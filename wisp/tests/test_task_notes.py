@@ -15,6 +15,10 @@ class TaskNotesTests(unittest.TestCase):
         self.Service=load_core();self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
         self.root=Path(self.tmp.name);self.repo=self.root/'repo';self.repo.mkdir();(self.repo/'app.py').write_text('x=1\n')
         self.service=self.Service(self.root/'state',launch=lambda task:None)
+        from wisp_test_core.gmail import GmailService
+        mail = patch('wisp_test_core.runtime.get_gmail_service',return_value=GmailService(self.root/'profile'))
+        mail.start()
+        self.addCleanup(mail.stop)
         self.task=self.proposal('chat-a');self.ident=self.task['objective_id']
 
     def proposal(self,session,repo=None):
@@ -148,4 +152,4 @@ class TaskNotesTests(unittest.TestCase):
             def register_tool(self,**kw):tools.append(kw['name'])
             def register_hook(self,*a):pass
             def register_system_prompt_section(self,*a):pass
-        wisp_test_core.register(Context());self.assertEqual(tools,['wisp_propose','wisp_status'])
+        wisp_test_core.register(Context());self.assertEqual(tools,['wisp_propose','wisp_status','wisp_gmail','wisp_agy_handoff'])

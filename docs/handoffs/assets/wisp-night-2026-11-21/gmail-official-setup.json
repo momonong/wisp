@@ -1,0 +1,44 @@
+{
+  "source": "Official Hermes Webapp renderer and full gateway runtime in a disposable WSL profile",
+  "hermes_commit": "caafe5389ae585ef77387a962aee05b1bcf17029",
+  "plugin_sha256": "ea7b915a1c5e6e8d8cd8362223f86d011197c4b6cf6f4a5fd3b12978d95ba7ff",
+  "anonymous_status": 401,
+  "browser_status": 200,
+  "gmail_state": "missing_client",
+  "client_path": "<profile>/google_client_secret.json",
+  "token_path": "<profile>/plugin-data/wisp-core/gmail/token.json",
+  "login_command_uses_same_profile": true,
+  "gmail_methods": [
+    {
+      "method": "GET",
+      "path": "/api/plugins/wisp-core/gmail/status"
+    }
+  ],
+  "send_requests": 0,
+  "entry_point": "Wisp Gmail pane in a fresh, empty profile",
+  "host_rpc_errors": [],
+  "setup_toast_seen": false,
+  "separate_stored_synthetic_chat": {
+    "browser_status": 200,
+    "gmail_state": "missing_client",
+    "send_requests": 0,
+    "host_rpc_errors": [
+      {
+        "method": "session.resume",
+        "code": 4001
+      },
+      {
+        "method": "session.resume",
+        "code": 4001
+      },
+      {
+        "method": "session.resume",
+        "code": 4001
+      },
+      {
+        "method": "session.resume",
+        "code": 4001
+      }
+    ]
+  }
+}

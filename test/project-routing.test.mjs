@@ -7,14 +7,14 @@ import {createProject,authorizeProject,workProject,projectStatus,exportProject,r
 import {validateRouting} from '../src/project-routing.mjs';
 import * as sessions from '../src/project-session.mjs';
 
-const argon={backend:'agy',model:'gemini-4-argon-high',version:'1.5.3',effort:'high'};
+const sol={backend:'codex',model:'gpt-6.1-sol',version:'0.167.0-alpha.3.2',effort:'high'};
 const astra={backend:'codex',model:'gpt-6-astra',version:'0.166.0-alpha.6',effort:'high'};
 const terra={backend:'codex',model:'gpt-6.1-terra',version:'0.166.0-alpha.6',effort:'medium'};
-const routing={schemaVersion:1,planner:'argon',dataClass:'cloud-allowed',maxTasks:4,profiles:[
- {id:'argon',execution:argon,capabilities:['plan','reasoning','implementation'],enabled:true,available:true,maxCalls:1,resource:'included',expiresAt:null},
+const routing={schemaVersion:1,planner:'sol',dataClass:'cloud-allowed',maxTasks:4,profiles:[
+ {id:'sol',execution:sol,capabilities:['plan','reasoning','implementation'],enabled:true,available:true,maxCalls:1,resource:'included',expiresAt:null},
  {id:'astra',execution:astra,capabilities:['reasoning','implementation','routine'],enabled:true,available:true,maxCalls:4,resource:'existing-credits',expiresAt:null},
  {id:'terra',execution:terra,capabilities:['routine'],enabled:true,available:true,maxCalls:2,resource:'existing-credits',expiresAt:null},
-],preferences:{reasoning:['astra','argon'],implementation:['astra','argon'],routine:['terra','astra']}};
+],preferences:{reasoning:['astra','sol'],implementation:['astra','sol'],routine:['terra','astra']}};
 const profile={schemaVersion:1,name:'Unrelated Python project',sourceFiles:['app/value.py','tests/test_value.py'],writeRules:[{root:'app',extensions:['.py']},{root:'tests',extensions:['.py']}],check:{kind:'python-unittest',testDir:'tests',timeoutMs:10000}};
 const ids=['00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000003'];
 const task=(id='implement',kind='reasoning',preferredProfileId='astra',dependsOn=[])=>({id,kind,task:'Set app value to two and preserve regression.',preferredProfileId,reason:'Contracts require careful implementation; existing Codex credits are available.',dependsOn,acceptance:['Value equals two and regression passes.']});
@@ -95,7 +95,7 @@ test('goal routes read-only Argon planning to Astra implementation with one shar
  const f=await setup();let calls=0;
  const r=await workProject({...f,task:'Set app value to two'}, {worker:async req=>{
   calls++;
-  if(calls===1){assert.equal(req.model,'gemini-4-argon-high');assert.equal(req.fileTools,false);assert.deepEqual(req.writeRoots,[]);return terminal(req,response([task()]),ids[0]);}
+  if(calls===1){assert.equal(req.model,'gpt-6.1-sol');assert.equal(req.fileTools,false);assert.deepEqual(req.writeRoots,[]);return terminal(req,response([task()]),ids[0]);}
   assert.equal(req.model,'gpt-6-astra');assert.equal(req.effort,'high');assert.equal(req.conversationId,null);assert.match(req.prompt,/Set app value to two/);
   await writeFile(join(req.directory,'app/value.py'),'VALUE=2\n');return terminal(req,'Implemented',ids[1]);
  }});
@@ -133,7 +133,7 @@ test('UNKNOWN planner survives reopen and cannot be sent to a different model',a
 });
 test('recovered planner result is consumed once, without another planning call or wrong session resume',async()=>{
  const f=await setup();let evidence;
- await workProject({...f,task:'Change'},{worker:async req=>{evidence=req.evidenceDir;await writeFile(join(evidence,'terminal.json'),JSON.stringify(terminal(req,response([task()]),ids[0])));await writeFile(join(evidence,'process.json'),JSON.stringify({closed:true,exitCode:0}));await writeFile(join(evidence,'session.json'),JSON.stringify({conversationId:ids[0],init:{model:req.model}}));throw new Error('HOST_INTERRUPTED');}});
+ await workProject({...f,task:'Change'},{worker:async req=>{evidence=req.evidenceDir;await writeFile(join(evidence,'terminal.json'),JSON.stringify(terminal(req,response([task()]),ids[0])));await writeFile(join(evidence,'process.json'),JSON.stringify({closed:true,exitCode:0}));await writeFile(join(evidence,'session.json'),JSON.stringify({conversationId:ids[0],backend:'codex',requestedModel:req.model}));throw new Error('HOST_INTERRUPTED');}});
  await reconcileProject(f);let calls=0;
  const result=await workProject({...f,task:'Change'},{worker:async req=>{calls++;assert.equal(req.model,'gpt-6-astra');assert.equal(req.conversationId,null);return terminal(req,'Done',ids[1]);}});
  assert.equal(result.status,'completed');assert.equal(calls,1);assert.equal((await projectStatus(f)).turnsUsed,2);
@@ -367,14 +367,14 @@ test('reallocation preserves spent calls, failed task and original conversation 
  assert.deepEqual(receipt.before.budget,before.budget);assert.deepEqual(receipt.after.routing,after.routing);
  assert.equal(receipt.conversationId,ids[1]);assert.equal(receipt.goalId,before.goal.id);
  assert.equal(await readFile(join(f.stateDir,`authorization-${before.budget.id}.json`),'utf8'),originalAuthorization);
- assert.equal(status.turnsUsed,3);assert.deepEqual(status.resourceAllocation.usedByProfile,{argon:1,astra:2});
+ assert.equal(status.turnsUsed,3);assert.deepEqual(status.resourceAllocation.usedByProfile,{sol:1,astra:2});
  let resumed=0;
  const done=await sessions.resumeProjectGoal(f,{worker:async req=>{
   resumed++;assert.equal(req.model,astra.model);assert.equal(req.conversationId,ids[1]);assert.match(req.prompt,/SyntaxError/);
   await writeFile(join(req.directory,'app/value.py'),'VALUE=2\n');return terminal(req,'Corrected',ids[1]);
  }});
  assert.equal(done.status,'completed');assert.equal(resumed,1);
- const final=await readState(f);assert.equal(final.budget.used,4);assert.deepEqual(final.budget.usedByProfile,{argon:1,astra:3});
+ const final=await readState(f);assert.equal(final.budget.used,4);assert.deepEqual(final.budget.usedByProfile,{sol:1,astra:3});
  await assert.rejects(sessions.reallocateProject({...f,fromProfileId:'astra',toProfileId:'terra',calls:1,note:'Cannot reset exhausted authorization'}),/RESOURCE_LIMIT/);
  await assert.rejects(workProject({...f,task:'No fifth call'},{worker:()=>assert.fail('must not exceed global cap')}),/RESOURCE_LIMIT/);
 });
@@ -401,7 +401,7 @@ test('reallocation refuses expired or changed-scope authorization and unauthoriz
   const f=await setup(transferConfig(),4,null),s=await readState(f);
   if(kind==='expired')s.budget.deadlineAt='2000-01-01T00:00:00.000Z';
   if(kind==='scope')s.budget.routingHash='0'.repeat(64);
-  if(kind==='unauthorized')s.budget.allowedProfileIds=['argon','terra'];
+  if(kind==='unauthorized')s.budget.allowedProfileIds=['sol','terra'];
   await writeFile(join(f.stateDir,'project.json'),JSON.stringify(s));
   const before=await readFile(join(f.stateDir,'project.json'),'utf8');
   await assert.rejects(sessions.reallocateProject({...f,fromProfileId:'terra',toProfileId:'astra',calls:1,note:'Explicit transfer'}),/RESOURCE_LIMIT|AUTHORIZATION_SCOPE_CHANGED|REALLOCATION/);
