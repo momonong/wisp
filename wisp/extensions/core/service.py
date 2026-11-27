@@ -9,6 +9,7 @@ import uuid
 from .store import Store
 from . import collaboration as collab
 from . import workspace as ws
+from . import scope_approval
 from .provider import OPENAI_REASONING_EFFORTS, OpenAIAPITransport, supports_provider
 from .platform_support import assess, require_ready
 
@@ -72,6 +73,14 @@ class Service:
         require(modes == expected_modes, 'CANDIDATE_MODE_CHANGED')
         return after, changed, ws.fingerprint({'files': after, 'modes': modes})
 
+    @staticmethod
+    def round_diff_fields(task, after):
+        before = task.get('round_start_files')
+        if before is None:
+            return {}
+        return {'round_diff': ws.diff(before, after),
+                'round_changes': [name for name, value in after.items() if before[name] != value]}
+
     def _proposal(self, session_id, cwd, brief, source):
         require(isinstance(session_id, str) and 0 < len(session_id) <= 256, 'SESSION_REQUIRED')
         # Trusted operator callers can attribute an explicit user delegation.
@@ -117,7 +126,8 @@ class Service:
             'route': {'executor': 'opencode', 'reason': '跨檔案開發：完整目標交接一次，Hermes 保留對話入口。'}}
         if effort is not None:
             task['reasoning_effort'] = effort
-        task.update(mode=mode, round=1, round_history=[])
+        task.update(mode=mode, round=1, round_history=[], scope_history=[], scope_request=None,
+                    checkpoint=None, artifacts=[], manual_reviews=[])
         if is_goal:
             task.update(status='DRAFT', spec=collab.clean_spec(mode, brief.get('spec', {}), task['allowed_commands']))
         return task
@@ -211,7 +221,13 @@ class Service:
 
     @staticmethod
     def public(task):
-        result = {key: copy.deepcopy(value) for key, value in task.items() if key not in ('baseline', 'baseline_modes','review_input')}
+        result = {key: copy.deepcopy(value) for key, value in task.items() if key not in ('baseline', 'baseline_modes', 'review_input', 'scope_seed', 'round_start_files')}
+        for key, default in (('scope_history', []), ('scope_request', None), ('checkpoint', None),
+                             ('artifacts', []), ('manual_reviews', [])):
+            result.setdefault(key, default)
+        if task.get('round', 1) == 1:
+            result.update(round_diff=task['diff'], round_changes=list(task['changes']))
+        result['execution_state'] = scope_approval.execution_state(task)
         result['spec_ready'] = collab.ready(task)
         result['acceptance_results'] = collab.results(task)
         if needs_reverification(task):
@@ -294,6 +310,9 @@ class Service:
         applied = (task.get('integration') or {}).get('status')
         next_step = {'DRAFT': '繼續釐清規格並核對逐條驗收。只有本人按確認定稿並開工才執行。',
                 'PROPOSED': '核對範圍後批准開發。', 'RUNNING': '查看目前進度，等待開發完成。',
+                'WAITING_SCOPE_APPROVAL': '核對新增路徑、測試與額度，決定是否批准擴張。',
+                'SCOPE_APPROVED': '擴張已批准，可從原候選接續。',
+                'SCOPE_RECOVERY_REQUIRED': '候選檔案和批准時不同。可繼續討論，核對候選後再接續。',
                 'VERIFYING': '正在離線驗證候選，不會呼叫模型。',
                 'WAITING_APPROVAL': '核對並批准或拒絕驗收命令。', 'REVIEW': '核對 Diff 與測試，再接受候選或退回修正。',
                 'ACCEPTED': '候選已接受；預覽來源差異，再決定是否套回專案。',
@@ -321,7 +340,7 @@ class Service:
             'text_truncated':len(note['text'])>280} for note in pending[:4]]
         return {'objective_id': task['objective_id'], 'objective': task['objective'][:500],
                 'mode': task.get('mode',collab.QUICK), 'round':task.get('round',1), 'spec_ready':collab.ready(task),
-                'status': state, 'approval_version': task['approval_version'],
+                'status': state, 'execution_state': scope_approval.execution_state(task), 'approval_version': task['approval_version'],
                 'requests_used': task['requests_used'], 'max_requests': task['limits']['max_requests'],
                 'updated_at': task['updated_at'], 'source': copy.deepcopy(task['source']),
                 'changed_files': task.get('changes', []),
@@ -402,6 +421,7 @@ class Service:
                 require(t['status'] == 'PROPOSED' and t.get('mode', collab.QUICK) == collab.QUICK, 'STATE_CONFLICT')
             self._actor(t, actor)
             self.preflight('development')
+            t['original_scope'] = scope_approval.current(t)
             t.update(approval_actor=self._actor(t, actor), status='RUNNING', started_at=time.time(), deadline=time.time() + t['limits']['max_seconds'], process_status='STARTING')
         self.store.update(ident, approved, session=session, version=version, event='goal-locked' if lock else 'approved')
         self._start(ident, version, initial=True)
@@ -448,9 +468,11 @@ class Service:
     def budget(self, ident, version):
         task = self.store.load(ident)
         require(task['approval_version'] == version, 'VERSION_CONFLICT')
+        seconds = (task['limits']['max_seconds'] - task['seconds_used'] if task.get('deadline') is None
+                   else task['deadline'] - time.time())
         return {'requests_used': task['requests_used'], 'max_requests': task['limits']['max_requests'],
             'requests_remaining': max(0, task['limits']['max_requests'] - task['requests_used']),
-            'seconds_remaining': max(0, int(task.get('deadline', time.time()) - time.time()))}
+            'seconds_remaining': max(0, int(seconds))}
 
     def tool(self, ident, version, args):
         task = self._active(ident, version)
@@ -535,6 +557,7 @@ class Service:
         def settled(t):
             require(t['status'] in ACTIVE | {'CANCEL_REQUESTED'}, 'STATE_CONFLICT')
             after, changes, fingerprint = self.candidate_state(t)
+            t.update(self.round_diff_fields(t, after))
             unknown = any(r['status'] in ('inflight', 'unknown') for r in t['requests'])
             if t['status'] == 'CANCEL_REQUESTED':
                 t['status'] = 'TERMINATION_UNKNOWN' if unknown else 'PROCESS_TERMINATED'
@@ -548,33 +571,98 @@ class Service:
                 t['error'] = str(code)[:200]
         return self.store.update(ident, settled, version=version, event='executor-settled')
 
-    def revise(self, session, ident, version, feedback, *, actor='human', conversation_input=False):
+    @staticmethod
+    def _revision_budget(t, additional=0):
+        require(not any(r['status'] in ('reserved', 'inflight', 'unknown') for r in t['requests']), 'REQUEST_UNSETTLED')
+        require(t['requests_used'] < t['limits']['max_requests'] + additional and
+                t['seconds_used'] < t['limits']['max_seconds'], 'BUDGET_EXHAUSTED')
+
+    def _begin_revision(self, t, feedback, channel, actor, start_files):
+        collab.archive_round(t)
+        t['approval_actor'] = self._actor(t, actor)
+        t['approval_version'] += 1
+        now = time.time()
+        t['feedback'].append({'version': t['approval_version'], 'text': feedback,
+                              'source': t['source'], 'channel': channel, 'at': now})
+        if t.get('verification'):
+            t.setdefault('verification_history', []).append(t.pop('verification'))
+        t.update(status='RUNNING', checks=[], permissions=[], completion=None, diff='', changes=[],
+                 round_start_files=start_files, round_diff='', round_changes=[], started_at=now,
+                 deadline=now + t['limits']['max_seconds'] - t['seconds_used'], process_status='STARTING', worker=None, error=None)
+
+    def revise(self, session, ident, version, feedback, *, actor='human', conversation_input=False, scope=None):
+        from . import revision_scope
         require(isinstance(feedback, str) and 0 < len(feedback.strip()) <= 8000, 'FEEDBACK_REQUIRED')
+        feedback = feedback.strip()
+        channel = 'conversation' if conversation_input else 'card'
         def revision(t):
             require(t['status'] in ('REVIEW', 'FAILED'), 'STATE_CONFLICT')
             if conversation_input:
                 observed = t.get('review_input') or {}
                 require(t['status'] == 'REVIEW' and t.get('mode', collab.QUICK) == collab.QUICK
                         and observed.get('turn_id') and observed.get('version') == version
-                        and observed.get('hash') == hashlib.sha256(feedback.strip().encode()).hexdigest(),
+                        and observed.get('hash') == hashlib.sha256(feedback.encode()).hexdigest(),
                         'REVIEW_INPUT_MISMATCH')
-            t.pop('review_input', None)
-            require(not any(r['status'] in ('inflight', 'unknown') for r in t['requests']), 'REQUEST_UNSETTLED')
-            require(t['requests_used'] < t['limits']['max_requests'] and t['seconds_used'] < t['limits']['max_seconds'], 'BUDGET_EXHAUSTED')
             self._actor(t, actor)
-            self.candidate_state(t)
+            after, _, fingerprint = self.candidate_state(t)
+            delta = revision_scope.assess(t, feedback, scope)
+            self._revision_budget(t, delta['additional_requests'])
+            t.pop('review_input', None)
+            if any(delta[k] for k in ('read_paths', 'allowed_paths', 'allowed_commands', 'additional_requests')):
+                if t.get('candidate_fingerprint'):
+                    require(fingerprint == t['candidate_fingerprint'], 'CANDIDATE_CHANGED')
+                scope_approval.propose(t, delta, feedback, channel, after, fingerprint)
+                return
             self.preflight('development')
-            collab.archive_round(t)
-            t['approval_actor'] = self._actor(t, actor)
-            t['approval_version'] += 1
-            t['feedback'].append({'version': t['approval_version'], 'text': feedback.strip(), 'source': t['source'],
-                                  'channel': 'conversation' if conversation_input else 'card', 'at': time.time()})
-            if t.get('verification'):
-                t.setdefault('verification_history', []).append(t.pop('verification'))
-            t.update(status='RUNNING', checks=[], permissions=[], completion=None, diff='', changes=[],
-                started_at=time.time(), deadline=time.time() + t['limits']['max_seconds'] - t['seconds_used'], process_status='STARTING', worker=None, error=None)
-        task = self.store.update(ident, revision, session=session, version=version, event='revision-approved')
-        self._start(ident, task['approval_version'], initial=False)
+            self._begin_revision(t, feedback, channel, actor, after)
+        task = self.store.update(ident, revision, session=session, version=version,
+            event=lambda t: 'scope-requested' if t['status'] == 'WAITING_SCOPE_APPROVAL' else 'revision-approved')
+        if task['status'] == 'RUNNING':
+            self._start(ident, task['approval_version'], initial=False)
+        return self.snapshot(session, ident)
+
+    def decide_scope(self, session, ident, version, request_id, allow, *, actor='human'):
+        require(type(allow) is bool and isinstance(request_id, str) and request_id, 'INVALID_DECISION')
+        require(actor == 'human', 'SCOPE_REQUIRES_HUMAN')
+        def decide(t):
+            require(t['status'] in ('WAITING_SCOPE_APPROVAL', 'SCOPE_APPROVED', 'SCOPE_RECOVERY_REQUIRED'), 'STATE_CONFLICT')
+            request = t['scope_request']
+            require(request['id'] == request_id and request['version'] == version, 'SCOPE_REQUEST_MISMATCH')
+            self._actor(t, actor)
+            if t['status'] in ('SCOPE_APPROVED', 'SCOPE_RECOVERY_REQUIRED'):
+                require(allow and request['status'] == 'approved', 'SCOPE_ALREADY_APPROVED')
+                return False
+            if allow:
+                self._revision_budget(t, request['added']['additional_requests'])
+                self.preflight('development')
+                _, _, fingerprint = self.candidate_state(t)
+                require(fingerprint == request['candidate_fingerprint'], 'CANDIDATE_CHANGED')
+                seed = scope_approval.source_seed(t, request['added'])
+                require(ws.fingerprint(seed) == request['source_fingerprint'], 'SOURCE_CHANGED')
+                scope_approval.grant(t, seed)
+            else:
+                t.update(status=request['return_status'], scope_request=None)
+            request.update(status='approved' if allow else 'rejected', actor=actor, decided_at=time.time())
+            t.setdefault('scope_history', []).append(copy.deepcopy(request))
+        self.store.update(ident, decide, session=session, version=version,
+                          event='scope-approved' if allow else 'scope-rejected')
+        if allow:
+            def resume(t):
+                request = t['scope_request']
+                require(t['status'] in ('SCOPE_APPROVED', 'SCOPE_RECOVERY_REQUIRED') and request['id'] == request_id, 'STATE_CONFLICT')
+                self.preflight('development')
+                try:
+                    after = scope_approval.hydrate(t, self.candidate(ident))
+                except ValueError as error:
+                    t.update(status='SCOPE_RECOVERY_REQUIRED', scope_resume_error=str(error))
+                    return
+                t.pop('scope_resume_error', None)
+                self._begin_revision(t, request['feedback'], request['channel'], request['actor'], after)
+                t['scope_request'] = None
+            task = self.store.update(ident, resume, session=session, version=version,
+                event=lambda t: 'scope-recovery-required' if t['status'] == 'SCOPE_RECOVERY_REQUIRED' else 'approved-scope-resumed')
+            if task['status'] == 'RUNNING':
+                self._start(ident, task['approval_version'], initial=False)
         return self.snapshot(session, ident)
 
     def accept(self, session, ident, version, *, actor='human'):

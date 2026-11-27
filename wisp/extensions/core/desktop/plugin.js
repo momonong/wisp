@@ -3,6 +3,7 @@ import { host, useValue, Button, Textarea, Dialog, DialogContent, DialogTitle, D
   gatewayActivationEpoch, useGatewayActivationEpoch, TRANSCRIPT_DIRECTIVE_AREA } from '@hermes/plugin-sdk';
 
 const labels={DRAFT:'草稿・尚未開工',PROPOSED:'等你批准',RUNNING:'OpenCode 開發中',VERIFYING:'離線驗證中',WAITING_APPROVAL:'等待命令批准',REVIEW:'等待你驗收',ACCEPTED:'候選已接受',
+  WAITING_SCOPE_APPROVAL:'等待範圍擴張批准',SCOPE_APPROVED:'擴張已批准・等待接續',SCOPE_RECOVERY_REQUIRED:'候選需要核對',
   REJECTED:'提案已拒絕',FAILED:'執行未通過',CANCEL_REQUESTED:'已要求取消',PROCESS_TERMINATED:'程序已停止',TERMINATION_UNKNOWN:'結果尚未確認'};
 const modes={daily:'日常交辦',quick_fix:'動態微調',focused_goal:'小型 Goal',full_goal:'大型 Goal'};
 const goalFields={
@@ -131,6 +132,7 @@ function actionFailure(error){
     ['CANDIDATE_CHANGED','候選內容已改變。請重新核對 Diff 與驗收結果，不能沿用舊預覽套回。'],
     ['VERSION_CONFLICT','批准版本已改變。請核對刷新後的任務卡，再決定下一步。'],
     ['GOAL_SPEC_INCOMPLETE','請在原對話補齊規格、工作範圍與驗收清單。'],
+    ['REVISION_SCOPE_CLARIFICATION_REQUIRED','請補充要調整的功能、檔案或測試。需要額度時可寫「增加 4 次模型請求」。'],
     ['PREVIEW_','預覽已過期或內容已改變。請重新預覽並核對，舊批准不會自動重用。'],
     ['REQUEST_LIMIT','本任務模型額度已用完。請核對保留的候選；不會重置額度或自動重派。'],
     ['BUDGET_EXHAUSTED','本任務已達請求或時間上限。請先核對現有候選與收據，不重置額度。'],
@@ -238,7 +240,39 @@ export function TaskNotes({task,act,busy}){
 }
 
 function fileList(files){
-  return h('ul',null,...files.map(name=>h('li',{key:name},h('code',{style:wrap},name))));
+  return h('ul',null,...files.map(name=>h('li',{key:name},h('code',{style:{...wrap,whiteSpace:'pre-wrap'}},name))));
+}
+
+function scopeColumn(title,{read_paths=[],allowed_paths=[],allowed_commands=[]},limit){
+  const paths=(label,files)=>h('div',null,h('strong',null,label),
+    files.length?fileList(files):h('p',{style:muted},'無'));
+  return h('section',{'aria-label':title,style:{minWidth:0,...wrap}},
+    h('h4',{style:{margin:'0 0 8px'}},title),
+    paths('可讀取的檔案',read_paths),paths('可修改的檔案',allowed_paths),
+    h('strong',null,'驗收指令'),
+    allowed_commands.length?h('ul',null,...allowed_commands.map(({id,argv})=>
+      h('li',{key:id},h('span',{style:muted},id),' ',h('code',{style:{whiteSpace:'pre-wrap'}},JSON.stringify(argv))))):h('p',{style:muted},'無'),
+    h('p',null,limit));
+}
+
+function scopeComparison({original,added,reason,feedback}){
+  return h('div',null,
+    h('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit, minmax(min(100%, 205px), 1fr))',gap:'12px'}},
+      scopeColumn('原核准範圍',original,`模型請求上限 ${original.max_requests} 次`),
+      scopeColumn('本輪新增項目',added,`增加 ${added.additional_requests??0} 次模型請求 · 批准後上限 ${original.max_requests+(added.additional_requests??0)} 次`)),
+    h('strong',null,'新增原因'),h('p',{style:{...wrap,whiteSpace:'pre-wrap',marginTop:0}},reason),
+    feedback&&details('這次追修的回饋',h('p',{style:{...wrap,whiteSpace:'pre-wrap'}},feedback)));
+}
+
+function scopeDecisionLabel(record){
+  return `Round ${record.round} · ${record.status==='approved'?'已批准':'已拒絕'}`;
+}
+
+function scopeDecisionDetails(record){
+  const actor={human:'GUI 操作','delegated-operator':'委託操作者'}[record.actor]??record.actor;
+  return h('div',null,
+    h('p',{style:muted},[actor,record.decided_at&&new Date(record.decided_at*1000).toLocaleString()].filter(Boolean).join(' · ')),
+    scopeComparison(record));
 }
 
 function checkOutput(check){
@@ -254,14 +288,20 @@ function checkDetails(checks,open){
 }
 
 function roundDetails(record,open,feedback=record.feedback,docked=false){
-  const {changes=[],checks=[],diff}=record;
+  const {changes=[],checks=[],diff,round,round_diff,round_changes=[]}=record;
+  const hasRoundDiff=round>1&&typeof round_diff==='string';
+  const patch=diffText=>h('pre',{style:{whiteSpace:docked?'pre-wrap':'pre',overflowWrap:docked?'anywhere':undefined,
+    overflow:docked?'visible':'auto',maxHeight:docked?undefined:'360px',fontSize:'12px',
+    background:'var(--ui-bg-quaternary)',padding:'10px'}},diffText);
   return h('div',null,
+    record.native_session&&h('p',{style:{...muted,...wrap}},`OpenCode session ${record.native_session}`),
     feedback&&h('p',{style:{...wrap,whiteSpace:'pre-wrap'}},'本輪回饋',h('br'),feedback),
-    h('strong',null,`修改檔案（${changes.length}）`),
+    hasRoundDiff&&details(`Round ${round} 新增修改 Diff`,h('div',null,
+      round_changes.length>0&&fileList(round_changes),
+      round_diff?patch(round_diff):h('p',{style:muted},'本輪沒有檔案變更。')),open),
+    h('strong',null,`${hasRoundDiff?'累計':''}修改檔案（${changes.length}）`),
     changes.length>0?fileList(changes):h('p',{style:muted},'沒有檔案變更。'),
-    diff&&details(docked?'候選 Diff（Unified）':'候選 Diff',h('pre',{style:{whiteSpace:docked?'pre-wrap':'pre',overflowWrap:docked?'anywhere':undefined,
-      overflow:docked?'visible':'auto',maxHeight:docked?undefined:'360px',fontSize:'12px',
-      background:'var(--ui-bg-quaternary)',padding:'10px'}},diff),open),
+    diff&&details(hasRoundDiff?'累計候選 Diff':docked?'候選 Diff（Unified）':'候選 Diff',patch(diff),open&&!hasRoundDiff),
     checkDetails(checks,open));
 }
 
@@ -318,7 +358,8 @@ export function TaskCard({task,act,busy,copyPatch,docked=false,before}){
     const result=await act(task,'preview_verify');
     if(result)setVerifyPreview({version:task.approval_version,result});
   };
-  const canRevise=['REVIEW','FAILED'].includes(task.status) && task.requests_used<task.limits.max_requests && !task.requests.some(r=>['inflight','unknown'].includes(r.status));
+  const canRevise=['REVIEW','FAILED'].includes(task.status) && !task.requests.some(r=>['reserved','inflight','unknown'].includes(r.status));
+  const requestLimitReached=task.requests_used>=task.limits.max_requests;
   const pending=task.permissions.filter(p=>p.version===task.approval_version && p.decision==='pending');
   const development=task.capabilities?.development,verification=task.capabilities?.verification;
   const mode=task.mode??'quick_fix',fields=goalFields[mode];
@@ -327,16 +368,29 @@ export function TaskCard({task,act,busy,copyPatch,docked=false,before}){
   const selectingMode=modeVersion===task.approval_version;
   const editingRevision=revisionVersion===task.approval_version;
   const history=task.round_history??[];
+  const scopeHistory=task.scope_history??[];
+  const scope=task.scope_request;
+  const scopePending=task.status==='WAITING_SCOPE_APPROVAL';
+  const scopeRecovery=task.status==='SCOPE_RECOVERY_REQUIRED';
+  const scopeApproved=task.status==='SCOPE_APPROVED'||scopeRecovery;
+  const scopeWaiting=scopePending||scopeApproved;
+  const scopeActions=scopeWaiting&&scope?.original&&scope?.added&&/^[a-f0-9]{32}$/.test(scope.id??'')&&[
+    control(scopePending?'批准擴張並繼續':'繼續已批准的追修',()=>act(task,'approve_scope',{request_id:scope.id}),
+      {key:'approve-scope',primary:true,disabled:busy||development?.ready!==true}),
+    scopePending&&control('拒絕擴張（保留第一輪）',()=>act(task,'reject_scope',{request_id:scope.id}),
+      {key:'reject-scope',disabled:busy})];
   const selectedCommand=pending.find(command=>command.id===commandId)??pending[0];
   const canPreviewApply=task.completion&&(!task.integration||task.integration.status==='ROLLED_BACK');
   const canRollback=['APPLIED','APPLYING','ROLLING_BACK','RECOVERY_REQUIRED'].includes(task.integration?.status);
-  const approveRevision=control('批准這次修正',async()=>{
+  const approveRevision=control(development?.ready===true?'批准這次修正':'檢查追修範圍',async()=>{
     const result=await act(task,'revise',{feedback});
     if(result){setFeedback('');setRevisionVersion(null);}
-  },{primary:docked,disabled:busy||!feedback.trim()||development?.ready!==true});
+  },{primary:docked,disabled:busy||!canRevise||!feedback.trim()});
   const editFeedback=h('div',null,h('label',null,'需要調整的地方',
     h(Textarea,{value:feedback,onChange:e=>setFeedback(e.target.value),maxLength:8000,rows:3,
       autoFocus:editingRevision,style:{width:'100%',margin:'8px 0',fontSize:docked?'16px':undefined}})),
+    h('p',{style:muted},'Wisp 會先核對檔案、測試與額度。需要新增項目時會請你確認。'),
+    requestLimitReached&&h('p',{style:muted},'本任務的請求額度已用完。可在回饋中寫「增加 4 次模型請求」並說明原因。'),
     !(docked&&review)&&approveRevision);
   const proposedActions=(draft||proposed)&&[
     draft&&fields&&control('確認定稿並開工',()=>act(task,'lock_goal'),{key:'lock',primary:true,disabled:busy||!readyToLock}),
@@ -358,7 +412,7 @@ export function TaskCard({task,act,busy,copyPatch,docked=false,before}){
   const reviewActions=review&&[
     control('批准套用',approveApply,{key:'accept',primary:true,disabled:busy||!canAccept(task)}),
     control('繼續調整',()=>{if(!editingRevision)setFeedback('');setRevisionVersion(editingRevision?null:task.approval_version);},
-      {key:'revise',disabled:busy||!canRevise||development?.ready!==true,'aria-expanded':editingRevision})];
+      {key:'revise',disabled:busy||!canRevise,'aria-expanded':editingRevision})];
   const previewVerifyAction=control('預覽重新驗證',previewVerify,{disabled:busy});
   const verifyAction=verifyPreview&&control('批准離線檢查（不呼叫模型）',async()=>{
     const result=await act(task,'verify',{preview_token:verifyPreview.token});
@@ -392,7 +446,7 @@ export function TaskCard({task,act,busy,copyPatch,docked=false,before}){
       h('p',null,`執行總上限 ${task.limits.max_seconds} 秒；修正沿用已用額度。`),
       h('p',null,'驗收命令：'),h('ul',null,...task.allowed_commands.map(c=>h('li',{key:c.id},h('code',null,JSON.stringify(c.argv))))),
       h('p',{style:muted},'只修改候選副本，原專案保持原樣。')),task.status==='PROPOSED'),
-    (draft||proposed||canRevise) && development?.ready!==true && h('p',{role:'status'},`開發暫不能啟動：${capabilityMessage(development)}`),
+    (draft||proposed||canRevise||scopeWaiting) && development?.ready!==true && h('p',{role:'status'},`開發暫不能啟動：${capabilityMessage(development)}`),
     !docked&&proposedActions&&h('div',{style:actionsRow},...proposedActions),
     (draft||proposed)&&selectingMode&&h('div',{role:'group','aria-label':'選擇協作層級'},
       !docked&&h('div',{style:actionsRow},modeActions),
@@ -403,6 +457,18 @@ export function TaskCard({task,act,busy,copyPatch,docked=false,before}){
       verification?.ready!==true&&h('p',{role:'status'},capabilityMessage(verification)),
       !docked&&h('div',{style:actionsRow},commandActions(p)))),
     !docked&&cancelAction&&h('div',{style:actionsRow},cancelAction),
+    scopeWaiting&&h('section',{'aria-label':'範圍擴張批准卡',style:{background:'var(--ui-bg-quaternary)',padding:'12px',marginTop:'12px'}},
+      h('h3',{style:{margin:'0 0 6px',fontSize:'15px'}},scopePending?'範圍擴張批准':'已保存擴張批准'),
+      scopeActions?h('div',null,
+        h('p',{style:muted},scopePending?`Round ${scope.round} 等待你的決定，執行計時暫停。`:'可用已批准的範圍接續這次追修。'),
+        scopeRecovery&&h('p',{role:'alert',style:wrap},'候選與批准時的紀錄有衝突。已保留修改與批准，可繼續討論。回復批准時的候選內容後再按接續。',
+          h('br'),h('code',null,task.candidate_directory),h('br'),task.scope_resume_error),
+        scopeComparison(scope),
+        !docked&&h('div',{style:actionsRow},scopeActions)):
+        h('p',{role:'alert'},'這筆擴張請求目前無法核對，請重新整理任務。')),
+    scopeHistory.length>0&&details(`範圍擴張紀錄 · 最近一次 ${scopeDecisionLabel(scopeHistory.at(-1))}`,
+      h('ol',{style:{paddingInlineStart:'20px'}},...scopeHistory.map(record=>
+        h('li',{key:record.id},details(scopeDecisionLabel(record),scopeDecisionDetails(record)))))),
     task.status==='TERMINATION_UNKNOWN' && h('p',{role:'status'},'程序或模型結果尚未確認。已停止自動派發，請保留此任務與收據；不會自動重試或改投另一個模型。'),
     task.error && h('p',{role:'alert',style:wrap},failureMessage(task)),
     task.verification && h('p',{role:'status',style:wrap},verificationMessage(task)),
@@ -410,14 +476,13 @@ export function TaskCard({task,act,busy,copyPatch,docked=false,before}){
     (review||task.completion||task.diff||task.checks.length>0||history.length>0)&&
       h('section',{'aria-label':'Diff 驗收',style:{marginTop:'12px'}},
         h('h3',{style:{margin:'0 0 6px',fontSize:'15px'}},`Round ${task.round??1}`),
-        roundDetails(task,review||task.status==='ACCEPTED',task.feedback?.at(-1)?.text??'',docked),
+        roundDetails(task,review||task.status==='ACCEPTED'||scopeWaiting,task.feedback?.at(-1)?.text??'',docked),
         task.diff&&control('複製候選 Patch',()=>copyPatch(task),{disabled:busy}),
         review&&h('div',null,!docked&&h('div',{style:actionsRow},reviewActions),
           !canAccept(task)&&h('p',{style:muted},'目前候選尚未通過全部驗收。'),
           canRevise&&editingRevision&&editFeedback),
         history.length>0&&details('追修歷史',h('div',null,...history.map(record=>h('div',{key:record.round},
-          details(`Round ${record.round}`,h('div',null,roundDetails(record,false,record.feedback,docked),
-            record.native_session&&h('p',{style:muted},`OpenCode session ${record.native_session}`)))))))),
+          details(`Round ${record.round}`,roundDetails(record,false,record.feedback,docked))))))),
     canVerify(task) && details('接手修正與離線驗證',h('div',{ref:verifyTarget},
       task.verification_upgrade_required&&h('p',{role:'status'},'這筆候選使用舊版驗收紀錄。請核對候選檔案權限並重新驗證，再接受套回。'),
       h('p',null,'可在候選目錄手動補完原範圍，再執行已列出的驗收命令。這不會重派模型、重置額度或改寫原停止紀錄。'),
@@ -466,7 +531,7 @@ export function TaskCard({task,act,busy,copyPatch,docked=false,before}){
   if(!docked)return h('article',{'aria-label':label},body);
 
   const showVerification=canVerify(task);
-  const footer=proposedActions||selectedCommand||cancelAction||reviewActions||showVerification||canPreviewApply||canRollback;
+  const footer=proposedActions||selectedCommand||cancelAction||scopeActions||reviewActions||showVerification||canPreviewApply||canRollback;
   return h('article',{style:taskLayout,'aria-label':label},
     h('div',{'aria-label':'任務內容',role:'region',tabIndex:0,style:{...scrollArea,flex:'1 1 auto'}},before,body),
     footer&&h('footer',{'aria-label':'任務操作',style:footerStyle},
@@ -481,7 +546,7 @@ export function TaskCard({task,act,busy,copyPatch,docked=false,before}){
       h('div',{style:{...actionsRow,marginTop:0}},
         selectingMode&&proposedActions?modeActions:proposedActions,
         selectingMode&&proposedActions&&proposedActions.at(-1),
-        selectedCommand&&commandActions(selectedCommand),cancelAction,
+        selectedCommand&&commandActions(selectedCommand),cancelAction,scopeActions,
         editingRevision&&review?approveRevision:reviewActions,
         editingRevision&&review&&control('返回驗收',()=>setRevisionVersion(null),{disabled:busy}),
         showVerification&&(verifyAction||previewVerifyAction),previewApplyAction,applyAction,rollbackAction)));

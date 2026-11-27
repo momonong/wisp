@@ -84,18 +84,20 @@ def output_mode(original):
     return 0o644 if original is None else original & 0o777
 
 
-def candidate_snapshot(root, paths):
+def candidate_snapshot(root, paths, *, pending_files=()):
     contents = snapshot(root, paths)
     files = {Path(name) for name, value in contents.items() if value is not None}
     expected = files | {parent for path in files for parent in path.parents if parent != Path('.')}
     actual = {path.relative_to(root) for path in root.rglob('*')}
-    if actual != expected or any((root / path).is_symlink() or not (root / path).is_dir()
-                                 for path in expected - files):
+    # A process can stop after creating an authorized parent but before publishing its file.
+    pending_dirs = {parent for name in pending_files for parent in Path(name).parents if parent != Path('.')}
+    if not expected <= actual <= expected | pending_dirs or any(
+            (root / path).is_symlink() or not (root / path).is_dir() for path in actual - files):
         raise ValueError('CANDIDATE_SCOPE_CHANGED')
     return contents, file_modes(root, contents)
 
 
-def write(root, name, text, *, mode=None):
+def write(root, name, text, *, mode=None, temporary_directory=None):
     if not isinstance(text, str) or '\x00' in text or len(text.encode()) > MAX_FILE:
         raise ValueError('INVALID_FILE_CONTENT')
     target = file_path(root, name, absent=True)
@@ -103,7 +105,7 @@ def write(root, name, text, *, mode=None):
     file_path(root, name, absent=True)
     if mode is None and target.exists():
         mode = target.stat().st_mode
-    fd, temporary = tempfile.mkstemp(prefix='.wisp-', dir=target.parent)
+    fd, temporary = tempfile.mkstemp(prefix='.wisp-', dir=temporary_directory or target.parent)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8', newline='') as stream:
             stream.write(text)

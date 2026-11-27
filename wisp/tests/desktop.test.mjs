@@ -123,7 +123,7 @@ test('source overview distinguishes static prerequisites from kernel isolation a
   assert.doesNotMatch(text,/執行環境已配置/);
 });
 
-test('offline verification can proceed without model runtime, while revision remains blocked',async()=>{
+test('offline verification and revision scope planning can proceed without model runtime',async()=>{
   const {mountCard}=await load();
   const task={objective_id:'fixture',objective:'fixture',approval_version:1,status:'FAILED',process_status:'PROCESS_TERMINATED',
     provider:'hermes-openai-codex',model:'fixture',requests_used:1,limits:{max_requests:8,max_seconds:600},repo:'/fixture',
@@ -134,7 +134,7 @@ test('offline verification can proceed without model runtime, while revision rem
   }});
   const button=label=>nodes(flow.render()).find(n=>n.type==='button'&&content(n)===label);
   nodes(flow.render()).find(n=>n.type==='textarea').props.onChange({target:{value:'fix this'}});
-  assert.equal(button('批准這次修正').props.disabled,true);
+  assert.equal(button('檢查追修範圍').props.disabled,false);
   assert.equal(button('預覽重新驗證').props.disabled,false);
   await button('預覽重新驗證').props.onClick();
   assert.equal(button('批准離線檢查（不呼叫模型）').props.disabled,false);
@@ -800,4 +800,111 @@ test('verification badges require current version and fingerprint and reflect un
   task.verification={status:'TERMINATION_UNKNOWN'};
   assert.match(api.verificationMessage(task),/尚未確認/);
   assert.doesNotMatch(api.verificationMessage(task),/正在執行/);
+});
+
+const scopeRequest={id:'a'.repeat(32),status:'pending',round:2,
+  original:{read_paths:['app.py','settings.py'],allowed_paths:['app.py'],
+    allowed_commands:[{id:'test',argv:['python3','app.py']}],max_requests:8},
+  added:{read_paths:['test_store.py'],allowed_paths:['store.py'],
+    allowed_commands:[{id:'test_store',argv:['python3','-m','unittest','test store.py']}],additional_requests:4},
+  reason:'儲存重試需要同時調整資料層與資料層測試',feedback:'修正儲存時的重試'};
+const scopeReview={...baseTask,approval_version:2,round:1,native_session:'oc-round-one',
+  changes:['app.py'],diff:'+ first guard',checks:[{id:'test',version:2,exit_code:0,stdout:'FIRST_ROUND_PASSED'}]};
+
+test('scope approval compares both permissions and preserves first-round evidence while waiting',async()=>{
+  const {mountCard}=await load();
+  const task={...scopeReview,status:'WAITING_SCOPE_APPROVAL',scope_request:scopeRequest};
+  const calls=[];
+  for(const docked of [false,true]){
+    const tree=mountCard({task,docked,act:async(current,action,extra)=>{
+      calls.push([current.objective_id,current.approval_version,action,{...extra}]);
+    }}).render();
+    const section=label=>nodes(tree).find(node=>node.type==='section'&&node.props['aria-label']===label);
+    const original=section('原核准範圍'),added=section('本輪新增項目');
+    assert.ok(original,'original scope is visible');
+    assert.ok(added,'added scope is visible');
+    assert.match(content(original),/settings\.py.*app\.py.*\["python3","app\.py"\].*8 次/s);
+    assert.match(content(added),/test_store\.py.*store\.py.*\["python3","-m","unittest","test store\.py"\].*4 次/s);
+    assert.match(content(tree),/儲存重試需要同時調整資料層與資料層測試/);
+    const evidence=section('Diff 驗收');
+    assert.match(content(evidence),/Round 1.*oc-round-one.*\+ first guard.*FIRST_ROUND_PASSED/s);
+    assert.equal(findButton(tree,'批准套用'),undefined);
+    assert.equal(findButton(tree,'繼續調整'),undefined);
+    const actionArea=docked?controls(tree):tree;
+    const approve=findButton(actionArea,'批准擴張並繼續');
+    const reject=findButton(actionArea,'拒絕擴張（保留第一輪）');
+    assert.equal(approve.props.disabled,false);
+    assert.equal(reject.props.disabled,false);
+    assert.equal(calls.length,docked?2:0);
+    await approve.props.onClick();
+    await reject.props.onClick();
+  }
+  assert.deepEqual(calls,[
+    ['fixture',2,'approve_scope',{request_id:scopeRequest.id}],['fixture',2,'reject_scope',{request_id:scopeRequest.id}],
+    ['fixture',2,'approve_scope',{request_id:scopeRequest.id}],['fixture',2,'reject_scope',{request_id:scopeRequest.id}]]);
+});
+
+test('scope decisions reopen with an audit trail and can resume the saved approval before launch',async()=>{
+  const {mountCard}=await load();
+  const rejected={...scopeRequest,status:'rejected',actor:'human',decided_at:1700000000};
+  const approved={...scopeRequest,id:'b'.repeat(32),status:'approved',actor:'human',decided_at:1700000100};
+  const task={...scopeReview,status:'REVIEW',scope_history:[rejected]};
+  const actions=[];
+  const act=async(current,action,extra)=>actions.push([current.approval_version,action,{...extra}]);
+  let tree=mountCard({task,act}).render();
+  assert.match(content(tree),/範圍擴張紀錄.*已拒絕.*GUI 操作.*儲存重試/s);
+  assert.match(content(tree),/Round 1.*oc-round-one.*\+ first guard.*FIRST_ROUND_PASSED/s);
+  assert.ok(findButton(tree,'繼續調整'));
+  assert.equal(findButton(tree,'拒絕擴張（保留第一輪）'),undefined);
+  tree=mountCard({task:{...task,status:'SCOPE_APPROVED',scope_request:approved,scope_history:[rejected,approved]},act}).render();
+  assert.match(content(tree),/已批准.*GUI 操作.*儲存重試/s);
+  assert.equal(findButton(tree,'拒絕擴張（保留第一輪）'),undefined);
+  await findButton(tree,'繼續已批准的追修').props.onClick();
+  assert.deepEqual(actions,[[2,'approve_scope',{request_id:approved.id}]]);
+});
+
+test('an unavailable executor blocks scope approval but preserves the ability to refuse',async()=>{
+  const {mountCard}=await load();
+  const task={...scopeReview,status:'WAITING_SCOPE_APPROVAL',scope_request:scopeRequest,
+    capabilities:{development:{ready:false,issues:[{message:'尚未配置模型執行環境。'}]}}};
+  const tree=mountCard({task,act:()=>{}}).render();
+  assert.match(content(tree),/尚未配置模型執行環境/);
+  assert.equal(findButton(tree,'批准擴張並繼續').props.disabled,true);
+  assert.equal(findButton(tree,'拒絕擴張（保留第一輪）').props.disabled,false);
+});
+
+test('an exhausted request budget still permits feedback asking for scope expansion',async()=>{
+  const {mountCard}=await load();
+  const task={...scopeReview,status:'REVIEW',requests_used:8};
+  const calls=[];
+  const flow=mountCard({task,act:async(current,action,extra)=>calls.push({action,...extra})});
+  const adjust=findButton(flow.render(),'繼續調整');
+  assert.equal(adjust.props.disabled,false);
+  adjust.props.onClick();
+  const tree=flow.render();
+  assert.match(content(tree),/增加 4 次模型請求/);
+  nodes(tree).find(node=>node.type==='textarea').props.onChange({target:{value:'增加 4 次模型請求以修正儲存重試'}});
+  await findButton(flow.render(),'批准這次修正').props.onClick();
+  assert.deepEqual(calls,[{action:'revise',feedback:'增加 4 次模型請求以修正儲存重試'}]);
+});
+
+test('round evidence distinguishes the latest edits from the cumulative patch',async()=>{
+  const {mountCard}=await load();
+  const task={...scopeReview,status:'REVIEW',round:2,changes:['app.py','store.py'],diff:'+ first guard\n+ second guard',
+    round_changes:['store.py'],round_diff:'+ second guard',
+    checks:[{id:'test_store',version:3,exit_code:0,stdout:'SECOND_ROUND_PASSED'}],
+    round_history:[{round:1,changes:scopeReview.changes,diff:scopeReview.diff,checks:scopeReview.checks,
+      native_session:scopeReview.native_session}]};
+  const tree=mountCard({task,act:()=>{}}).render();
+  const evidence=nodes(tree).find(node=>node.props['aria-label']==='Diff 驗收');
+  const detail=title=>nodes(evidence).find(node=>node.type==='details'&&
+    node.props.children.some(child=>child.type==='summary'&&content(child)===title));
+  const roundDiff=detail('Round 2 新增修改 Diff');
+  const totalDiff=detail('累計候選 Diff');
+  assert.ok(roundDiff,'an incremental patch is available for this round');
+  assert.match(content(roundDiff),/store\.py.*\+ second guard/s);
+  assert.doesNotMatch(content(roundDiff),/app\.py|first guard/);
+  assert.match(content(totalDiff),/\+ first guard\n\+ second guard/);
+  assert.match(content(detail('Round 1')),/FIRST_ROUND_PASSED/);
+  assert.match(content(evidence),/SECOND_ROUND_PASSED/);
 });

@@ -54,13 +54,16 @@ def results(task):
         command = criterion['command_id']
         check = checks.get(command)
         status = 'pending' if check is None else 'passed' if check['exit_code'] == 0 else 'failed'
-        rows.append({**criterion, 'argv': commands[command], 'result': status, 'evidence': copy.deepcopy(check)})
+        rows.append({**criterion, 'type': 'command', 'argv': commands[command], 'result': status, 'evidence': copy.deepcopy(check)})
     return rows
 
 
 def archive_round(task):
+    incremental = ({'round_diff': task['diff'], 'round_changes': list(task['changes'])} if task.get('round', 1) == 1
+                   else {key: copy.deepcopy(task[key]) for key in ('round_diff', 'round_changes') if key in task})
     task.setdefault('round_history', []).append({
         'round': task.get('round', 1), 'diff': task['diff'], 'changes': list(task['changes']),
+        **incremental,
         'checks': copy.deepcopy(task['checks']), 'native_session': task['native_session'],
         'feedback': task['feedback'][-1]['text'] if task['feedback'] else '',
         'approval_version': task['approval_version'], 'fingerprint': task.get('candidate_fingerprint'),

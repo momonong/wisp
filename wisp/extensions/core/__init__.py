@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 import sqlite3
 
-from . import collaboration, handoff, runtime, workspace
+from . import collaboration, handoff, revision_scope, runtime, workspace
 
 from .runtime import get_service, current_session, current_development_route, current_project, snapshots, overview
 
@@ -15,18 +15,28 @@ POLICY += ' notes_truncated 或 text_truncated 表示紀錄有省略，不能推
 
 POLICY += '''
 使用者用一般語言交辦時，主動判斷協作層級。日常問題直接回答；單點行為修正（包括只敘述症狀）使用 quick_fix。範圍有歧義先問一個能決定做法的問題，同時建議 focused_goal 或 full_goal。單一複雜問題選 focused_goal，跨模組、多階段或新產品選 full_goal。使用者可指定層級。開發需求請先用 wisp_status(project_files=true) 確認目前專案，用 read_file/search_files 唯讀核對測試和檔名。不要用 shell、寫檔、背景任務或其他代理代做。用 wisp_propose 建卡，獨立一行原樣輸出工具的 ::wisp-task 指令。Quick Fix 要列可改檔（含需要新增的回歸測試）、可讀檔、專案現有的測試 argv 與足夠連續修訂的總請求上限。已有 DRAFT 或同一目標的 PROPOSED，用 objective_id 和 version 更新原卡。Goal 可先存不完整草稿，用 spec.fields 和 spec.acceptance 逐輪補齊。steps 是操作步驟，expected 是可觀察結果，command_id 對應 allowed_commands。人按確認定稿並開工前只討論。輸入「Wisp Goal 草稿（尚未開工）」代表來自桌面的草稿指令。
-若使用者明確要求修改已產出的 Quick Fix，且本輪接續資料有 review_input，請用 wisp_propose 的 objective 原樣傳入這次使用者的回饋，附原卡 objective_id、version 並設 revise_current=true。沿用原工作範圍、測試和 session。只是提問直接回答，意圖不清則詢問。模型不能自行批准追修。'''
+可用 wisp_status(project_query=使用者描述) 唯讀找相關檔案及測試。搜尋結果只是線索，須核對後才提案。
+若使用者明確要求修改已產出的 Quick Fix，且本輪接續資料有 review_input，請用 wisp_propose 的 objective 原樣傳入這次使用者的回饋，附原卡 objective_id、version 並設 revise_current=true。若須擴張，scope 只填本輪必要且已核對的新增項目與原因，新檔只列明確需要建立的路徑。請顯示工具回傳的原卡，等人按卡片決定。只是提問直接回答，意圖不清則詢問。'''
 
 POLICY += '''
 Antigravity（agy）由使用者獨立操作。當使用者想交給 agy，或你判斷某個可獨立驗收的子任務適合交給它時，用 wisp_agy_handoff 在原對話準備 Markdown 附件。這次交接只需附件。若使用者只是詢問 agy 用法，直接回答。文件整理必要背景、工作範圍、依序執行的子任務、各項交付物與驗收方式。只摘要這項任務需要且可交接的資料，省略秘密與無關對話。回覆時將工具回傳的 MEDIA: 附件原樣單獨放一行，讓使用者下載、看過內容後，親自交給官方 agy。此時交付的是文件，任務執行仍待使用者決定。不要從 Wisp、terminal、MCP 或其他代理啟動 agy、使用其登入或送出任務。'''
 
-PROPOSE = {'name':'wisp_propose','description':'提出或更新 Wisp 任務卡、Goal 草稿，或帶本輪真實使用者回饋收據追修同卡。新工作由人點卡片批准。',
+PATHS = {'type':'array','items':{'type':'string'},'maxItems':64}
+COMMANDS = {'type':'array','maxItems':8,'items':{'type':'object','properties':{
+    'id':{'type':'string'},'argv':{'type':'array','items':{'type':'string'}}},
+    'required':['id','argv'],'additionalProperties':False}}
+
+PROPOSE = {'name':'wisp_propose','description':'提出或更新 Wisp 任務卡、Goal 草稿，或帶本輪真實使用者回饋收據追修同卡。新工作與擴張範圍由人點卡片批准。',
     'parameters':{'type':'object','properties':{
         'objective':{'type':'string','maxLength':8000},
         'mode':{'type':'string','enum':['quick_fix','focused_goal','full_goal']},
         'objective_id':{'type':'string','description':'更新草稿或追修必須使用原卡 ID。'},
         'version':{'type':'integer','minimum':1,'description':'原卡目前的 approval_version。'},
-        'revise_current':{'type':'boolean','description':'僅在接續資料有 review_input 且使用者明確要求修改已批准範圍時使用。'},
+        'revise_current':{'type':'boolean','description':'僅在接續資料有 review_input 且使用者明確要求追修原卡時使用。'},
+        'scope':{'type':'object','description':'追修所需的新增權限提案，由人按原卡批准。', 'properties':{
+            'read_paths':PATHS, 'allowed_paths':PATHS, 'allowed_commands':COMMANDS,
+            'additional_requests':{'type':'integer','minimum':0,'maximum':31},
+            'reason':{'type':'string','maxLength':2000}}, 'additionalProperties':False},
         'limits':{'type':'object','properties':{'max_requests':{'type':'integer','minimum':1,'maximum':32},
             'max_seconds':{'type':'integer','minimum':30,'maximum':1800}},'additionalProperties':False},
         'spec':{'type':'object','properties':{
@@ -35,15 +45,13 @@ PROPOSE = {'name':'wisp_propose','description':'提出或更新 Wisp 任務卡�
             'acceptance':{'type':'array','maxItems':32,'items':{'type':'object','properties':{
                 k:{'type':'string'} for k in ('steps','expected','command_id')},
                 'required':['steps','expected','command_id'],'additionalProperties':False}}},'additionalProperties':False},
-        'read_paths':{'type':'array','items':{'type':'string'},'maxItems':64},
-        'allowed_paths':{'type':'array','items':{'type':'string'},'maxItems':64},
-        'allowed_commands':{'type':'array','maxItems':8,'items':{'type':'object','properties':{
-            'id':{'type':'string'},'argv':{'type':'array','items':{'type':'string'}}},'required':['id','argv'],'additionalProperties':False}},
+        'read_paths':PATHS, 'allowed_paths':PATHS, 'allowed_commands':COMMANDS,
         'model':{'type':'string','description':'可省略以使用 Hermes 設定模型；實際模型會顯示在批准卡。'}},
         'required':['objective'],'additionalProperties':False}}
 STATUS = {'name':'wisp_status','description':'唯讀取得當前對話的 Wisp 任務、測試、Diff 與來源；不啟動模型。',
     'parameters':{'type':'object','properties':{'objective_id':{'type':'string'},
         'project_files':{'type':'boolean','description':'唯讀列出目前專案根目錄的非隱藏檔名及子目錄。'},
+        'project_query':{'type':'string','maxLength':8000,'description':'在目前專案唯讀查找與症狀描述相關的檔名與測試 argv。'},
         'overview':{'type':'boolean','description':'唯讀查看來源接點與本對話全部 Wisp 工作者請求紀錄；不是帳戶餘額，不查登入或呼叫供應商。'},
         'project':{'type':'boolean','description':'取得目前專案的精簡接續摘要；其他對話須已在 GUI 開啟專案分享。'}},'additionalProperties':False}}
 
@@ -91,14 +99,19 @@ def propose(args, **kwargs):
     try:
         session = current_session()
         service = get_service()
+        if _scope_waiting(service, session):
+            raise ValueError('SCOPE_DECISION_REQUIRED')
         ident = args.get('objective_id')
         version = args.get('version')
         if ident is not None and (type(version) is not int or version < 1):
             raise ValueError('CURRENT_CARD_VERSION_REQUIRED')
+        if 'scope' in args and (args.get('revise_current') is not True or not isinstance(args['scope'], dict)):
+            raise ValueError('INVALID_REVISION_SCOPE')
         if args.get('revise_current') is True:
             if not ident:
                 raise ValueError('REVIEW_INPUT_MISMATCH')
-            task = service.revise(session, ident, version, args['objective'], conversation_input=True)
+            extra = {'scope':args['scope']} if 'scope' in args else {}
+            task = service.revise(session, ident, version, args['objective'], conversation_input=True, **extra)
         elif ident:
             task = service.edit_draft(session, current_project(), ident, version, args)
         else:
@@ -107,12 +120,15 @@ def propose(args, **kwargs):
             task = service.propose(session, current_project(), brief)
         return json.dumps({'task':task,'card':f'::wisp-task{{id="{task["objective_id"]}"}}',
                            'next':service.progress(task)['next_step']}, ensure_ascii=False)
-    except (ValueError, OSError) as error:
+    except (ValueError, OSError, sqlite3.Error) as error:
         return json.dumps({'error':str(error)}, ensure_ascii=False)
 
 
 def status(args, **kwargs):
     try:
+        if 'project_query' in args:
+            root = current_project()
+            return json.dumps({'project':str(root), **revision_scope.discover(root, args['project_query'])}, ensure_ascii=False)
         if args.get('project_files') is True:
             root = Path(current_project())
             entries = []
@@ -139,6 +155,10 @@ def status(args, **kwargs):
 DRAFT_PREFIX = 'Wisp Goal 草稿（尚未開工）'
 
 
+def _scope_waiting(service, session):
+    return isinstance(service.store.open_scope_decision(session), str)
+
+
 def protect_draft(tool_name='', **kwargs):
     if handoff.is_direct_call(tool_name, kwargs.get('args')):
         return {'action':'block','message':'請用 wisp_agy_handoff 準備目標文件，讓使用者親自交給官方 agy。'}
@@ -153,13 +173,18 @@ def protect_draft(tool_name='', **kwargs):
             if tool_name in ('wisp_gmail','clarify'):
                 return None
             return {'action':'block','message':'這個 Gmail 對話限用讀信與擬稿工具。只有人能在授權卡寄出。'}
-        if tool_name in ('wisp_gmail','wisp_propose','wisp_status','wisp_agy_handoff','read_file','search_files','clarify'):
+        if tool_name in ('wisp_status','read_file','search_files','clarify'):
             return None
-        if not get_service().store.open_draft(session):
+        service = get_service()
+        if _scope_waiting(service, session):
+            return {'action':'block','message':'請在原任務卡決定擴張範圍，再繼續開發。'}
+        if tool_name in ('wisp_gmail','wisp_propose','wisp_agy_handoff'):
+            return None
+        if not service.store.open_draft(session):
             return None
         return {'action':'block','message':'Wisp 草稿尚未定稿。可繼續討論與唯讀檢視，開工須在此卡點擊確認。'}
     except (ImportError, OSError, ValueError, RuntimeError, sqlite3.Error):
-        return {'action':'block','message':'無法核對 Wisp 草稿狀態，請先恢復任務資料連線。'}
+        return {'action':'block','message':'無法核對 Wisp 任務狀態，請先恢復任務資料連線。'}
 
 
 def mail_context(session, original):

@@ -1,0 +1,907 @@
+{
+  "specification": {
+    "path": "docs/goals/wisp-goal-v5.md",
+    "bytes": 12104,
+    "sha256": "2459f3fe63a524354e6e45f8c91b2d2a81b131e5dd1bf18986965fefd29ba279"
+  },
+  "platform": {
+    "os": "Ubuntu x86_64",
+    "hermes_install_stamp": "0.23.3",
+    "hermes_git_revision": "caafe5389ae585ef77387a962aee05b1bcf17029",
+    "bun": "1.4.4",
+    "opencode_sdk": "2.1.4",
+    "wisp_profile_dotenv_present": false,
+    "process_openai_api_key_present": false
+  },
+  "regression": {
+    "wisp_python_pass": 186,
+    "node_desktop_pass": 44,
+    "node_sdk_pass": 1,
+    "node_cli_handoff_pass": 1,
+    "launcher_pass": 33,
+    "windows_powershell_skipped": 28,
+    "total_pass": 265,
+    "failed": 0
+  },
+  "real_project_e2e": {
+    "pid": 1334038,
+    "source_commit": "2ca3439dd7f19e7666afc3206cc8ee83b24aaa9c",
+    "runtime": {
+      "bun": "1.4.4",
+      "sdk": "2.1.4"
+    },
+    "project_content_sha256": {
+      "src/task-plan.mjs": "0eab082cacd98f7c0a4fc6d62d0a442104cec75997f27f5f25fab0304b986893",
+      "test/task-plan.test.mjs": "d35606126749825e5ddec848c81a9538014afb251e213faf7706790c48ab29b2",
+      "src/model-router.mjs": "803096df1cb081588729fe15c4dd2b8631f4a3df8608e772318b473328029603",
+      "test/model-router.test.mjs": "1438021a6397ef9bc5aa457c70db3f36c371a8dd60a04d8921029625e3a06d75",
+      "src/collaboration-cli.mjs": "ecaeed3d7b524f57d3664e67984ec806459774734b2fbc6004ac5132e0ee1f22",
+      "fixtures/collaboration/mock-registry.json": "dc2cd0ca43dda8e8100e07e40b73c800d05e178d3a1eadb5716a9a96eba3de5a",
+      "fixtures/collaboration/plan.json": "b2431da6212435b3d395658bc156bf7cc5192994458e7bdf7e95e45e615b2604",
+      "src/receipts.mjs": "55a6cda9808cc2f3736bf0431a4c9dc8d5a2de98151bb51e66cdca43bfde6d1e"
+    },
+    "discovery_query": "A task plan with a dependency on itself is reported as a generic cycle. Give that self-dependency its own diagnostic so users can find the source.",
+    "discovery": {
+      "source_paths": [
+        "src/task-plan.mjs",
+        "fixtures/collaboration/plan.json",
+        "src/collaboration-cli.mjs",
+        "src/model-router.mjs"
+      ],
+      "test_paths": [
+        "test/task-plan.test.mjs",
+        "test/model-router.test.mjs"
+      ],
+      "allowed_commands": [
+        {
+          "id": "test_2246bf2e27301e8a",
+          "argv": [
+            "node",
+            "--test",
+            "test/task-plan.test.mjs"
+          ]
+        },
+        {
+          "id": "test_cd9427889b37d90e",
+          "argv": [
+            "node",
+            "--test",
+            "test/model-router.test.mjs"
+          ]
+        }
+      ],
+      "truncated": false
+    },
+    "revision_feedback": "Update the model router so equal-priority eligible profiles prefer OpenCode to Pi before using the profile ID as the final tie-breaker. Run the model router tests and allow 5 additional requests.",
+    "revision_discovery": {
+      "source_paths": [
+        "src/model-router.mjs",
+        "fixtures/collaboration/mock-registry.json",
+        "src/collaboration-cli.mjs",
+        "src/task-plan.mjs",
+        "fixtures/collaboration/plan.json",
+        "src/receipts.mjs"
+      ],
+      "test_paths": [
+        "test/model-router.test.mjs",
+        "test/task-plan.test.mjs"
+      ],
+      "allowed_commands": [
+        {
+          "id": "test_cd9427889b37d90e",
+          "argv": [
+            "node",
+            "--test",
+            "test/model-router.test.mjs"
+          ]
+        },
+        {
+          "id": "test_2246bf2e27301e8a",
+          "argv": [
+            "node",
+            "--test",
+            "test/task-plan.test.mjs"
+          ]
+        }
+      ],
+      "truncated": false
+    },
+    "task": {
+      "objective_id": "547fa5d93d454ca2afbdada77878ae83",
+      "session_id": "wisp-v5-real-project",
+      "native_session": "ses_de4434b5fffeKBDhPeXaVmr1gg",
+      "status": "ACCEPTED",
+      "approval_version": 2,
+      "limits": {
+        "max_requests": 10,
+        "max_seconds": 600
+      },
+      "scope_history": [
+        {
+          "id": "f0d7db760e7d405b963c59d05b9bed70",
+          "status": "rejected",
+          "version": 1,
+          "round": 2,
+          "original": {
+            "read_paths": [
+              "test/task-plan.test.mjs"
+            ],
+            "allowed_paths": [
+              "src/task-plan.mjs"
+            ],
+            "allowed_commands": [
+              {
+                "id": "test_2246bf2e27301e8a",
+                "argv": [
+                  "node",
+                  "--test",
+                  "test/task-plan.test.mjs"
+                ]
+              }
+            ],
+            "max_requests": 5
+          },
+          "added": {
+            "read_paths": [
+              "src/collaboration-cli.mjs",
+              "fixtures/collaboration/mock-registry.json",
+              "fixtures/collaboration/plan.json",
+              "test/model-router.test.mjs"
+            ],
+            "allowed_paths": [
+              "src/model-router.mjs"
+            ],
+            "allowed_commands": [
+              {
+                "id": "test_cd9427889b37d90e",
+                "argv": [
+                  "node",
+                  "--test",
+                  "test/model-router.test.mjs"
+                ]
+              }
+            ],
+            "additional_requests": 5
+          },
+          "reason": "供本輪參考或測試的新增讀取檔案為 src/collaboration-cli.mjs 等 4 項。本輪回饋所需的新增修改檔案為 src/model-router.mjs。本輪新增驗證使用 node --test test/model-router.test.mjs。依本輪回饋補充 5 次模型請求。",
+          "feedback": "Update the model router so equal-priority eligible profiles prefer OpenCode to Pi before using the profile ID as the final tie-breaker. Run the model router tests and allow 5 additional requests.",
+          "channel": "card",
+          "requested_at": 1795761682.1369493,
+          "return_status": "REVIEW",
+          "candidate_fingerprint": "3481427049dfd2e03db705824a46d96292ab4298b507b50ec41297697ae6a535",
+          "source_fingerprint": "c4c9609eb9d67909754b0d977875fb38c935adcacc5f5af953d7bccf33976f76",
+          "actor": "human",
+          "decided_at": 1795761682.5983193
+        },
+        {
+          "id": "8d3a68b16f1c4974ab627d925ef20a7c",
+          "status": "approved",
+          "version": 1,
+          "round": 2,
+          "original": {
+            "read_paths": [
+              "test/task-plan.test.mjs"
+            ],
+            "allowed_paths": [
+              "src/task-plan.mjs"
+            ],
+            "allowed_commands": [
+              {
+                "id": "test_2246bf2e27301e8a",
+                "argv": [
+                  "node",
+                  "--test",
+                  "test/task-plan.test.mjs"
+                ]
+              }
+            ],
+            "max_requests": 5
+          },
+          "added": {
+            "read_paths": [
+              "src/collaboration-cli.mjs",
+              "fixtures/collaboration/mock-registry.json",
+              "fixtures/collaboration/plan.json",
+              "test/model-router.test.mjs"
+            ],
+            "allowed_paths": [
+              "src/model-router.mjs"
+            ],
+            "allowed_commands": [
+              {
+                "id": "test_cd9427889b37d90e",
+                "argv": [
+                  "node",
+                  "--test",
+                  "test/model-router.test.mjs"
+                ]
+              }
+            ],
+            "additional_requests": 5
+          },
+          "reason": "供本輪參考或測試的新增讀取檔案為 src/collaboration-cli.mjs 等 4 項。本輪回饋所需的新增修改檔案為 src/model-router.mjs。本輪新增驗證使用 node --test test/model-router.test.mjs。依本輪回饋補充 5 次模型請求。",
+          "feedback": "Update the model router so equal-priority eligible profiles prefer OpenCode to Pi before using the profile ID as the final tie-breaker. Run the model router tests and allow 5 additional requests.",
+          "channel": "card",
+          "requested_at": 1795761682.6234868,
+          "return_status": "REVIEW",
+          "candidate_fingerprint": "3481427049dfd2e03db705824a46d96292ab4298b507b50ec41297697ae6a535",
+          "source_fingerprint": "c4c9609eb9d67909754b0d977875fb38c935adcacc5f5af953d7bccf33976f76",
+          "actor": "human",
+          "decided_at": 1795761682.6367486
+        }
+      ],
+      "original_scope": {
+        "read_paths": [
+          "test/task-plan.test.mjs"
+        ],
+        "allowed_paths": [
+          "src/task-plan.mjs"
+        ],
+        "allowed_commands": [
+          {
+            "id": "test_2246bf2e27301e8a",
+            "argv": [
+              "node",
+              "--test",
+              "test/task-plan.test.mjs"
+            ]
+          }
+        ],
+        "max_requests": 5
+      },
+      "diff": "--- a/src/model-router.mjs\n+++ b/src/model-router.mjs\n@@ -34,7 +34,8 @@\n     if (reasons.length) excludedProfiles.push({ profileId: profile.id, reasons, missingCapabilities });\n     else eligible.push(profile);\n   }\n-  eligible.sort((left, right) => left.priority - right.priority || compareIds(left, right));\n+  eligible.sort((left, right) => left.priority - right.priority || Number(right.framework === 'opencode')\n+    - Number(left.framework === 'opencode') || compareIds(left, right));\n   if (!eligible.length) return { status: 'rejected', taskId: task.id, code: 'NO_ELIGIBLE_PROFILE',\n     requiredCapabilities: [...task.requiredCapabilities], excludedProfiles };\n   return { status: 'assigned', taskId: task.id, profileId: eligible[0].id,\n--- a/src/task-plan.mjs\n+++ b/src/task-plan.mjs\n@@ -38,6 +38,7 @@\n   const byId = new Map(plan.tasks.map(task => [task.id, task]));\n   if (byId.size !== plan.tasks.length) fail('DUPLICATE_TASK_ID');\n   for (const task of plan.tasks) {\n+    if (task.dependsOn.includes(task.id)) fail('SELF_DEPENDENCY');\n     if (task.dependsOn.some(id => !byId.has(id))) fail('UNKNOWN_DEPENDENCY');\n   }\n   const active = new Set(), complete = new Set();\n",
+      "round_diff": "--- a/src/model-router.mjs\n+++ b/src/model-router.mjs\n@@ -34,7 +34,8 @@\n     if (reasons.length) excludedProfiles.push({ profileId: profile.id, reasons, missingCapabilities });\n     else eligible.push(profile);\n   }\n-  eligible.sort((left, right) => left.priority - right.priority || compareIds(left, right));\n+  eligible.sort((left, right) => left.priority - right.priority || Number(right.framework === 'opencode')\n+    - Number(left.framework === 'opencode') || compareIds(left, right));\n   if (!eligible.length) return { status: 'rejected', taskId: task.id, code: 'NO_ELIGIBLE_PROFILE',\n     requiredCapabilities: [...task.requiredCapabilities], excludedProfiles };\n   return { status: 'assigned', taskId: task.id, profileId: eligible[0].id,\n",
+      "checks": [
+        {
+          "id": "test_2246bf2e27301e8a",
+          "version": 2,
+          "fingerprint": "9fd548447a174758a0b0cd3a1113bf43cb864cbe4c8a21ffd67f622314da2435",
+          "exit_code": 0,
+          "stdout": "TAP version 13\n# Subtest: valid DAG is returned independently from input and host allowlists\nok 1 - valid DAG is returned independently from input and host allowlists\n  ---\n  duration_ms: 1.891515\n  type: 'test'\n  ...\n# Subtest: plan rejects cycle\nok 2 - plan rejects cycle\n  ---\n  duration_ms: 0.347246\n  type: 'test'\n  ...\n# Subtest: plan rejects unknown dependency\nok 3 - plan rejects unknown dependency\n  ---\n  duration_ms: 0.145449\n  type: 'test'\n  ...\n# Subtest: plan rejects duplicate task ID\nok 4 - plan rejects duplicate task ID\n  ---\n  duration_ms: 0.103364\n  type: 'test'\n  ...\n# Subtest: plan rejects more than four tasks\nok 5 - plan rejects more than four tasks\n  ---\n  duration_ms: 0.086436\n  type: 'test'\n  ...\n# Subtest: plan rejects empty task list\nok 6 - plan rejects empty task list\n  ---\n  duration_ms: 0.071903\n  type: 'test'\n  ...\n# Subtest: plan rejects blank goal\nok 7 - plan rejects blank goal\n  ---\n  duration_ms: 0.102893\n  type: 'test'\n  ...\n# Subtest: plan rejects blank instruction\nok 8 - plan rejects blank instruction\n  ---\n  duration_ms: 0.074374\n  type: 'test'\n  ...\n# Subtest: plan rejects wrong schema version\nok 9 - plan rejects wrong schema version\n  ---\n  duration_ms: 0.181289\n  type: 'test'\n  ...\n# Subtest: plan rejects wrong dependency type\nok 10 - plan rejects wrong dependency type\n  ---\n  duration_ms: 0.247318\n  type: 'test'\n  ...\n# Subtest: plan rejects wrong capability type\nok 11 - plan rejects wrong capability type\n  ---\n  duration_ms: 0.110669\n  type: 'test'\n  ...\n# Subtest: plan rejects duplicate dependencies\nok 12 - plan rejects duplicate dependencies\n  ---\n  duration_ms: 0.067818\n  type: 'test'\n  ...\n# Subtest: plan rejects unknown plan permission\nok 13 - plan rejects unknown plan permission\n  ---\n  duration_ms: 0.057704\n  type: 'test'\n  ...\n# Subtest: plan rejects unknown task permission\nok 14 - plan rejects unknown task permission\n  ---\n  duration_ms: 0.054447\n  type: 'test'\n  ...\n# Subtest: plan rejects unlisted write path\nok 15 - plan rejects unlisted write path\n  ---\n  duration_ms: 0.070908\n  type: 'test'\n  ...\n# Subtest: plan rejects unlisted check ID\nok 16 - plan rejects unlisted check ID\n  ---\n  duration_ms: 0.067757\n  type: 'test'\n  ...\n# Subtest: path allowlists use exact portable relative files and reject traversal before matching\nok 17 - path allowlists use exact portable relative files and reject traversal before matching\n  ---\n  duration_ms: 0.895171\n  type: 'test'\n  ...\n# Subtest: maxTasks may narrow but cannot raise the product limit or disable host validation\nok 18 - maxTasks may narrow but cannot raise the product limit or disable host validation\n  ---\n  duration_ms: 0.200811\n  type: 'test'\n  ...\n# Subtest: write declarations require edit capability before routing\nok 19 - write declarations require edit capability before routing\n  ---\n  duration_ms: 0.075026\n  type: 'test'\n  ...\n# Subtest: check declarations require verify capability before routing\nok 20 - check declarations require verify capability before routing\n  ---\n  duration_ms: 0.064061\n  type: 'test'\n  ...\n1..20\n# tests 20\n# suites 0\n# pass 20\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 44.309508\n",
+          "stderr": "",
+          "code": ""
+        },
+        {
+          "id": "test_cd9427889b37d90e",
+          "version": 2,
+          "fingerprint": "9fd548447a174758a0b0cd3a1113bf43cb864cbe4c8a21ffd67f622314da2435",
+          "exit_code": 0,
+          "stdout": "TAP version 13\n# Subtest: router requires every capability and explains eligibility and exclusions\nok 1 - router requires every capability and explains eligibility and exclusions\n  ---\n  duration_ms: 1.129991\n  type: 'test'\n  ...\n# Subtest: priority then ID remains stable across registry reorder and never mutates inputs\nok 2 - priority then ID remains stable across registry reorder and never mutates inputs\n  ---\n  duration_ms: 0.368941\n  type: 'test'\n  ...\n# Subtest: unauthorized, disabled, mode mismatch and missing capability never trigger fallback\nok 3 - unauthorized, disabled, mode mismatch and missing capability never trigger fallback\n  ---\n  duration_ms: 0.432536\n  type: 'test'\n  ...\n# Subtest: malformed profiles and permissions fail closed instead of being ignored\nok 4 - malformed profiles and permissions fail closed instead of being ignored\n  ---\n  duration_ms: 0.293983\n  type: 'test'\n  ...\n# Subtest: one unrouteable required task rejects the complete plan with no partial assignments\nok 5 - one unrouteable required task rejects the complete plan with no partial assignments\n  ---\n  duration_ms: 0.290054\n  type: 'test'\n  ...\n# Subtest: CLI is repeatable, machine readable and explicitly mock planning only\nok 6 - CLI is repeatable, machine readable and explicitly mock planning only\n  ---\n  duration_ms: 43.805098\n  type: 'test'\n  ...\n# Subtest: CLI rejects bad JSON, expanded registry authority, live mode and incomplete routing with nonzero exits\nok 7 - CLI rejects bad JSON, expanded registry authority, live mode and incomplete routing with nonzero exits\n  ---\n  duration_ms: 120.748013\n  type: 'test'\n  ...\n1..7\n# tests 7\n# suites 0\n# pass 7\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 201.162287\n",
+          "stderr": "",
+          "code": ""
+        }
+      ],
+      "round_history": [
+        {
+          "round": 1,
+          "diff": "--- a/src/task-plan.mjs\n+++ b/src/task-plan.mjs\n@@ -38,6 +38,7 @@\n   const byId = new Map(plan.tasks.map(task => [task.id, task]));\n   if (byId.size !== plan.tasks.length) fail('DUPLICATE_TASK_ID');\n   for (const task of plan.tasks) {\n+    if (task.dependsOn.includes(task.id)) fail('SELF_DEPENDENCY');\n     if (task.dependsOn.some(id => !byId.has(id))) fail('UNKNOWN_DEPENDENCY');\n   }\n   const active = new Set(), complete = new Set();\n",
+          "changes": [
+            "src/task-plan.mjs"
+          ],
+          "round_diff": "--- a/src/task-plan.mjs\n+++ b/src/task-plan.mjs\n@@ -38,6 +38,7 @@\n   const byId = new Map(plan.tasks.map(task => [task.id, task]));\n   if (byId.size !== plan.tasks.length) fail('DUPLICATE_TASK_ID');\n   for (const task of plan.tasks) {\n+    if (task.dependsOn.includes(task.id)) fail('SELF_DEPENDENCY');\n     if (task.dependsOn.some(id => !byId.has(id))) fail('UNKNOWN_DEPENDENCY');\n   }\n   const active = new Set(), complete = new Set();\n",
+          "round_changes": [
+            "src/task-plan.mjs"
+          ],
+          "checks": [
+            {
+              "id": "test_2246bf2e27301e8a",
+              "version": 1,
+              "fingerprint": "3481427049dfd2e03db705824a46d96292ab4298b507b50ec41297697ae6a535",
+              "exit_code": 0,
+              "stdout": "TAP version 13\n# Subtest: valid DAG is returned independently from input and host allowlists\nok 1 - valid DAG is returned independently from input and host allowlists\n  ---\n  duration_ms: 1.895254\n  type: 'test'\n  ...\n# Subtest: plan rejects cycle\nok 2 - plan rejects cycle\n  ---\n  duration_ms: 0.293085\n  type: 'test'\n  ...\n# Subtest: plan rejects unknown dependency\nok 3 - plan rejects unknown dependency\n  ---\n  duration_ms: 0.138711\n  type: 'test'\n  ...\n# Subtest: plan rejects duplicate task ID\nok 4 - plan rejects duplicate task ID\n  ---\n  duration_ms: 0.102141\n  type: 'test'\n  ...\n# Subtest: plan rejects more than four tasks\nok 5 - plan rejects more than four tasks\n  ---\n  duration_ms: 0.084054\n  type: 'test'\n  ...\n# Subtest: plan rejects empty task list\nok 6 - plan rejects empty task list\n  ---\n  duration_ms: 0.077878\n  type: 'test'\n  ...\n# Subtest: plan rejects blank goal\nok 7 - plan rejects blank goal\n  ---\n  duration_ms: 0.104762\n  type: 'test'\n  ...\n# Subtest: plan rejects blank instruction\nok 8 - plan rejects blank instruction\n  ---\n  duration_ms: 0.074205\n  type: 'test'\n  ...\n# Subtest: plan rejects wrong schema version\nok 9 - plan rejects wrong schema version\n  ---\n  duration_ms: 0.180071\n  type: 'test'\n  ...\n# Subtest: plan rejects wrong dependency type\nok 10 - plan rejects wrong dependency type\n  ---\n  duration_ms: 0.243493\n  type: 'test'\n  ...\n# Subtest: plan rejects wrong capability type\nok 11 - plan rejects wrong capability type\n  ---\n  duration_ms: 0.109391\n  type: 'test'\n  ...\n# Subtest: plan rejects duplicate dependencies\nok 12 - plan rejects duplicate dependencies\n  ---\n  duration_ms: 0.074243\n  type: 'test'\n  ...\n# Subtest: plan rejects unknown plan permission\nok 13 - plan rejects unknown plan permission\n  ---\n  duration_ms: 0.058534\n  type: 'test'\n  ...\n# Subtest: plan rejects unknown task permission\nok 14 - plan rejects unknown task permission\n  ---\n  duration_ms: 0.054406\n  type: 'test'\n  ...\n# Subtest: plan rejects unlisted write path\nok 15 - plan rejects unlisted write path\n  ---\n  duration_ms: 0.069775\n  type: 'test'\n  ...\n# Subtest: plan rejects unlisted check ID\nok 16 - plan rejects unlisted check ID\n  ---\n  duration_ms: 0.06848\n  type: 'test'\n  ...\n# Subtest: path allowlists use exact portable relative files and reject traversal before matching\nok 17 - path allowlists use exact portable relative files and reject traversal before matching\n  ---\n  duration_ms: 0.760557\n  type: 'test'\n  ...\n# Subtest: maxTasks may narrow but cannot raise the product limit or disable host validation\nok 18 - maxTasks may narrow but cannot raise the product limit or disable host validation\n  ---\n  duration_ms: 0.190564\n  type: 'test'\n  ...\n# Subtest: write declarations require edit capability before routing\nok 19 - write declarations require edit capability before routing\n  ---\n  duration_ms: 0.072817\n  type: 'test'\n  ...\n# Subtest: check declarations require verify capability before routing\nok 20 - check declarations require verify capability before routing\n  ---\n  duration_ms: 0.061343\n  type: 'test'\n  ...\n1..20\n# tests 20\n# suites 0\n# pass 20\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 45.448969\n",
+              "stderr": "",
+              "code": ""
+            }
+          ],
+          "native_session": "ses_de4434b5fffeKBDhPeXaVmr1gg",
+          "feedback": "",
+          "approval_version": 1,
+          "fingerprint": "3481427049dfd2e03db705824a46d96292ab4298b507b50ec41297697ae6a535"
+        }
+      ],
+      "requests_used": 10,
+      "execution_state": {
+        "kind": "finished",
+        "waiting_for": null
+      },
+      "integration": {
+        "id": "fb2bbb3621b3427f85c0ef982f4d10fc",
+        "status": "APPLIED",
+        "actor": "human",
+        "files": [
+          "src/model-router.mjs",
+          "src/task-plan.mjs"
+        ],
+        "backup": "/tmp/wisp-phase1-oqv632bl/state/integrations/fb2bbb3621b3427f85c0ef982f4d10fc",
+        "manifest_sha256": "16430b6799ec97140afbe3a711742719525d4955cf2ed973e90046b9de27aeeb",
+        "started_at": 1795761684.1181645,
+        "conflicts": [],
+        "source": {
+          "kind": "hermes-conversation",
+          "session_id": "wisp-v5-real-project",
+          "objective_id": "547fa5d93d454ca2afbdada77878ae83",
+          "approval_version": 2
+        },
+        "finished_at": 1795761684.1301737
+      }
+    },
+    "pending_card": {
+      "objective_id": "547fa5d93d454ca2afbdada77878ae83",
+      "approval_version": 1,
+      "session_id": "wisp-v5-real-project",
+      "objective": "A task plan with a dependency on itself is reported as a generic cycle. Give that self-dependency its own diagnostic so users can find the source.",
+      "repo": "/tmp/wisp-phase1-oqv632bl/planner",
+      "read_paths": [
+        "test/task-plan.test.mjs"
+      ],
+      "allowed_paths": [
+        "src/task-plan.mjs"
+      ],
+      "allowed_commands": [
+        {
+          "id": "test_2246bf2e27301e8a",
+          "argv": [
+            "node",
+            "--test",
+            "test/task-plan.test.mjs"
+          ]
+        }
+      ],
+      "limits": {
+        "max_requests": 5,
+        "max_seconds": 600
+      },
+      "provider": "hermes-openai-api",
+      "model": "test-model",
+      "source": {
+        "kind": "hermes-conversation",
+        "session_id": "wisp-v5-real-project"
+      },
+      "status": "WAITING_SCOPE_APPROVAL",
+      "created_at": 1795761680.7672,
+      "updated_at": 1795761682.1370332,
+      "requests_used": 4,
+      "requests": [
+        {
+          "id": "47eae4c8-8f62-46eb-b146-2f49aac039ef",
+          "version": 1,
+          "status": "completed",
+          "committed_at": 1795761681.7134783
+        },
+        {
+          "id": "139cb6f4-317c-4876-bd28-fbe8f2319ab4",
+          "version": 1,
+          "status": "completed",
+          "committed_at": 1795761681.7523139
+        },
+        {
+          "id": "11b008fc-10bb-43f6-a731-7e44e1c20e31",
+          "version": 1,
+          "status": "completed",
+          "committed_at": 1795761681.7812507
+        },
+        {
+          "id": "266849b4-b962-4660-9356-9a01d0bc8685",
+          "version": 1,
+          "status": "completed",
+          "committed_at": 1795761682.0306304
+        }
+      ],
+      "seconds_used": 0.93666672706604,
+      "checks": [
+        {
+          "id": "test_2246bf2e27301e8a",
+          "version": 1,
+          "fingerprint": "3481427049dfd2e03db705824a46d96292ab4298b507b50ec41297697ae6a535",
+          "exit_code": 0,
+          "stdout": "TAP version 13\n# Subtest: valid DAG is returned independently from input and host allowlists\nok 1 - valid DAG is returned independently from input and host allowlists\n  ---\n  duration_ms: 1.895254\n  type: 'test'\n  ...\n# Subtest: plan rejects cycle\nok 2 - plan rejects cycle\n  ---\n  duration_ms: 0.293085\n  type: 'test'\n  ...\n# Subtest: plan rejects unknown dependency\nok 3 - plan rejects unknown dependency\n  ---\n  duration_ms: 0.138711\n  type: 'test'\n  ...\n# Subtest: plan rejects duplicate task ID\nok 4 - plan rejects duplicate task ID\n  ---\n  duration_ms: 0.102141\n  type: 'test'\n  ...\n# Subtest: plan rejects more than four tasks\nok 5 - plan rejects more than four tasks\n  ---\n  duration_ms: 0.084054\n  type: 'test'\n  ...\n# Subtest: plan rejects empty task list\nok 6 - plan rejects empty task list\n  ---\n  duration_ms: 0.077878\n  type: 'test'\n  ...\n# Subtest: plan rejects blank goal\nok 7 - plan rejects blank goal\n  ---\n  duration_ms: 0.104762\n  type: 'test'\n  ...\n# Subtest: plan rejects blank instruction\nok 8 - plan rejects blank instruction\n  ---\n  duration_ms: 0.074205\n  type: 'test'\n  ...\n# Subtest: plan rejects wrong schema version\nok 9 - plan rejects wrong schema version\n  ---\n  duration_ms: 0.180071\n  type: 'test'\n  ...\n# Subtest: plan rejects wrong dependency type\nok 10 - plan rejects wrong dependency type\n  ---\n  duration_ms: 0.243493\n  type: 'test'\n  ...\n# Subtest: plan rejects wrong capability type\nok 11 - plan rejects wrong capability type\n  ---\n  duration_ms: 0.109391\n  type: 'test'\n  ...\n# Subtest: plan rejects duplicate dependencies\nok 12 - plan rejects duplicate dependencies\n  ---\n  duration_ms: 0.074243\n  type: 'test'\n  ...\n# Subtest: plan rejects unknown plan permission\nok 13 - plan rejects unknown plan permission\n  ---\n  duration_ms: 0.058534\n  type: 'test'\n  ...\n# Subtest: plan rejects unknown task permission\nok 14 - plan rejects unknown task permission\n  ---\n  duration_ms: 0.054406\n  type: 'test'\n  ...\n# Subtest: plan rejects unlisted write path\nok 15 - plan rejects unlisted write path\n  ---\n  duration_ms: 0.069775\n  type: 'test'\n  ...\n# Subtest: plan rejects unlisted check ID\nok 16 - plan rejects unlisted check ID\n  ---\n  duration_ms: 0.06848\n  type: 'test'\n  ...\n# Subtest: path allowlists use exact portable relative files and reject traversal before matching\nok 17 - path allowlists use exact portable relative files and reject traversal before matching\n  ---\n  duration_ms: 0.760557\n  type: 'test'\n  ...\n# Subtest: maxTasks may narrow but cannot raise the product limit or disable host validation\nok 18 - maxTasks may narrow but cannot raise the product limit or disable host validation\n  ---\n  duration_ms: 0.190564\n  type: 'test'\n  ...\n# Subtest: write declarations require edit capability before routing\nok 19 - write declarations require edit capability before routing\n  ---\n  duration_ms: 0.072817\n  type: 'test'\n  ...\n# Subtest: check declarations require verify capability before routing\nok 20 - check declarations require verify capability before routing\n  ---\n  duration_ms: 0.061343\n  type: 'test'\n  ...\n1..20\n# tests 20\n# suites 0\n# pass 20\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 45.448969\n",
+          "stderr": "",
+          "code": ""
+        }
+      ],
+      "permissions": [
+        {
+          "id": "c6ed1a036904455c8628d2185fdf9c25",
+          "command_id": "test_2246bf2e27301e8a",
+          "version": 1,
+          "decision": "allowed",
+          "argv": [
+            "node",
+            "--test",
+            "test/task-plan.test.mjs"
+          ],
+          "decision_actor": "human"
+        }
+      ],
+      "completion": null,
+      "native_session": "ses_de4434b5fffeKBDhPeXaVmr1gg",
+      "feedback": [],
+      "diff": "--- a/src/task-plan.mjs\n+++ b/src/task-plan.mjs\n@@ -38,6 +38,7 @@\n   const byId = new Map(plan.tasks.map(task => [task.id, task]));\n   if (byId.size !== plan.tasks.length) fail('DUPLICATE_TASK_ID');\n   for (const task of plan.tasks) {\n+    if (task.dependsOn.includes(task.id)) fail('SELF_DEPENDENCY');\n     if (task.dependsOn.some(id => !byId.has(id))) fail('UNKNOWN_DEPENDENCY');\n   }\n   const active = new Set(), complete = new Set();\n",
+      "changes": [
+        "src/task-plan.mjs"
+      ],
+      "process_status": "PROCESS_TERMINATED",
+      "route": {
+        "executor": "opencode",
+        "reason": "跨檔案開發：完整目標交接一次，Hermes 保留對話入口。"
+      },
+      "mode": "quick_fix",
+      "round": 1,
+      "round_history": [],
+      "scope_history": [],
+      "scope_request": {
+        "id": "f0d7db760e7d405b963c59d05b9bed70",
+        "status": "pending",
+        "version": 1,
+        "round": 2,
+        "original": {
+          "read_paths": [
+            "test/task-plan.test.mjs"
+          ],
+          "allowed_paths": [
+            "src/task-plan.mjs"
+          ],
+          "allowed_commands": [
+            {
+              "id": "test_2246bf2e27301e8a",
+              "argv": [
+                "node",
+                "--test",
+                "test/task-plan.test.mjs"
+              ]
+            }
+          ],
+          "max_requests": 5
+        },
+        "added": {
+          "read_paths": [
+            "src/collaboration-cli.mjs",
+            "fixtures/collaboration/mock-registry.json",
+            "fixtures/collaboration/plan.json",
+            "test/model-router.test.mjs"
+          ],
+          "allowed_paths": [
+            "src/model-router.mjs"
+          ],
+          "allowed_commands": [
+            {
+              "id": "test_cd9427889b37d90e",
+              "argv": [
+                "node",
+                "--test",
+                "test/model-router.test.mjs"
+              ]
+            }
+          ],
+          "additional_requests": 5
+        },
+        "reason": "供本輪參考或測試的新增讀取檔案為 src/collaboration-cli.mjs 等 4 項。本輪回饋所需的新增修改檔案為 src/model-router.mjs。本輪新增驗證使用 node --test test/model-router.test.mjs。依本輪回饋補充 5 次模型請求。",
+        "feedback": "Update the model router so equal-priority eligible profiles prefer OpenCode to Pi before using the profile ID as the final tie-breaker. Run the model router tests and allow 5 additional requests.",
+        "channel": "card",
+        "requested_at": 1795761682.1369493,
+        "return_status": "REVIEW",
+        "candidate_fingerprint": "3481427049dfd2e03db705824a46d96292ab4298b507b50ec41297697ae6a535",
+        "source_fingerprint": "c4c9609eb9d67909754b0d977875fb38c935adcacc5f5af953d7bccf33976f76"
+      },
+      "checkpoint": null,
+      "artifacts": [],
+      "manual_reviews": [],
+      "original_scope": {
+        "read_paths": [
+          "test/task-plan.test.mjs"
+        ],
+        "allowed_paths": [
+          "src/task-plan.mjs"
+        ],
+        "allowed_commands": [
+          {
+            "id": "test_2246bf2e27301e8a",
+            "argv": [
+              "node",
+              "--test",
+              "test/task-plan.test.mjs"
+            ]
+          }
+        ],
+        "max_requests": 5
+      },
+      "approval_actor": "human",
+      "started_at": 1795761681.141945,
+      "deadline": null,
+      "summary": "Candidate prepared; review the check evidence.",
+      "candidate_fingerprint": "3481427049dfd2e03db705824a46d96292ab4298b507b50ec41297697ae6a535",
+      "round_diff": "--- a/src/task-plan.mjs\n+++ b/src/task-plan.mjs\n@@ -38,6 +38,7 @@\n   const byId = new Map(plan.tasks.map(task => [task.id, task]));\n   if (byId.size !== plan.tasks.length) fail('DUPLICATE_TASK_ID');\n   for (const task of plan.tasks) {\n+    if (task.dependsOn.includes(task.id)) fail('SELF_DEPENDENCY');\n     if (task.dependsOn.some(id => !byId.has(id))) fail('UNKNOWN_DEPENDENCY');\n   }\n   const active = new Set(), complete = new Set();\n",
+      "round_changes": [
+        "src/task-plan.mjs"
+      ],
+      "execution_state": {
+        "kind": "waiting",
+        "waiting_for": "scope_approval"
+      },
+      "spec_ready": false,
+      "acceptance_results": [],
+      "notes": [],
+      "candidate_directory": "/tmp/wisp-phase1-oqv632bl/state/tasks/547fa5d93d454ca2afbdada77878ae83/candidate",
+      "events": [
+        {
+          "seq": 1,
+          "at": 1795761680.7673693,
+          "kind": "proposed",
+          "data": {
+            "version": 1
+          }
+        },
+        {
+          "seq": 2,
+          "at": 1795761681.1420617,
+          "kind": "approved",
+          "data": {
+            "version": 1,
+            "status": "RUNNING"
+          }
+        },
+        {
+          "seq": 3,
+          "at": 1795761681.5844126,
+          "kind": "native-session",
+          "data": {
+            "version": 1,
+            "status": "RUNNING"
+          }
+        },
+        {
+          "seq": 4,
+          "at": 1795761681.7086847,
+          "kind": "model-reserved",
+          "data": {
+            "version": 1,
+            "status": "RUNNING"
+          }
+        },
+        {
+          "seq": 5,
+          "at": 1795761681.7135384,
+          "kind": "model-dispatch-committed",
+          "data": {
+            "version": 1,
+            "status": "RUNNING"
+          }
+        },
+        {
+          "seq": 6,
+          "at": 1795761681.7171397,
+          "kind": "model-settled",
+          "data": {
+            "version": 1,
+            "status": "RUNNING"
+          }
+        },
+        {
+          "seq": 7,
+          "at": 1795761681.7480285,
+          "kind": "model-reserved",
+          "data": {
+            "version": 1,
+            "status": "RUNNING"
+          }
+        },
+        {
+          "seq": 8,
+          "at": 1795761681.752384,
+          "kind": "model-dispatch-committed",
+          "data": {
+            "version": 1,
+            "status": "RUNNING"
+          }
+        },
+        {
+          "seq": 9,
+          "at": 1795761681.7556856,
+          "kind": "model-settled",
+          "data": {
+            "version": 1,
+            "status": "RUNNING"
+          }
+        },
+        {
+          "seq": 10,
+          "at": 1795761681.767508,
+          "kind": "candidate-edited",
+          "data": {
+            "version": 1,
+            "status": "RUNNING"
+          }
+        },
+        {
+          "seq": 11,
+          "at": 1795761681.7777324,
+          "kind": "model-reserved",
+          "data": {
+            "version": 1,
+            "status": "RUNNING"
+          }
+        },
+        {
+          "seq": 12,
+          "at": 1795761681.7813072,
+          "kind": "model-dispatch-committed",
+          "data": {
+            "version": 1,
+            "status": "RUNNING"
+          }
+        },
+        {
+          "seq": 13,
+          "at": 1795761681.7849584,
+          "kind": "model-settled",
+          "data": {
+            "version": 1,
+            "status": "RUNNING"
+          }
+        },
+        {
+          "seq": 14,
+          "at": 1795761681.7930021,
+          "kind": "check-awaiting-approval",
+          "data": {
+            "version": 1,
+            "status": "WAITING_APPROVAL"
+          }
+        },
+        {
+          "seq": 15,
+          "at": 1795761681.8186667,
+          "kind": "check-decision",
+          "data": {
+            "version": 1,
+            "status": "RUNNING"
+          }
+        },
+        {
+          "seq": 16,
+          "at": 1795761681.9017262,
+          "kind": "check-started",
+          "data": {
+            "version": 1,
+            "status": "RUNNING"
+          }
+        },
+        {
+          "seq": 17,
+          "at": 1795761682.0109236,
+          "kind": "check-result",
+          "data": {
+            "version": 1,
+            "status": "RUNNING"
+          }
+        },
+        {
+          "seq": 18,
+          "at": 1795761682.0253658,
+          "kind": "model-reserved",
+          "data": {
+            "version": 1,
+            "status": "RUNNING"
+          }
+        },
+        {
+          "seq": 19,
+          "at": 1795761682.0306969,
+          "kind": "model-dispatch-committed",
+          "data": {
+            "version": 1,
+            "status": "RUNNING"
+          }
+        },
+        {
+          "seq": 20,
+          "at": 1795761682.0341015,
+          "kind": "model-settled",
+          "data": {
+            "version": 1,
+            "status": "RUNNING"
+          }
+        },
+        {
+          "seq": 21,
+          "at": 1795761682.078714,
+          "kind": "executor-settled",
+          "data": {
+            "version": 1,
+            "status": "REVIEW"
+          }
+        },
+        {
+          "seq": 22,
+          "at": 1795761682.1371653,
+          "kind": "scope-requested",
+          "data": {
+            "version": 1,
+            "status": "WAITING_SCOPE_APPROVAL"
+          }
+        }
+      ],
+      "capabilities": {
+        "development": {
+          "ready": true,
+          "platform_supported": true,
+          "platform": "linux",
+          "architecture": "x86_64",
+          "isolation_tools_available": true,
+          "runtime_verified": null,
+          "kernel_isolation_verified": false,
+          "issues": []
+        },
+        "verification": {
+          "ready": false,
+          "platform_supported": true,
+          "platform": "linux",
+          "architecture": "x86_64",
+          "isolation_tools_available": true,
+          "runtime_verified": null,
+          "kernel_isolation_verified": false,
+          "issues": [
+            {
+              "code": "VERIFIER_NOT_CONFIGURED",
+              "message": "尚未配置離線驗證執行器。"
+            }
+          ]
+        }
+      }
+    },
+    "pending_readback_pid": 1334199,
+    "pending_task_readback_equal": true,
+    "launch_versions": [
+      1,
+      2
+    ],
+    "synthetic_dispatch_versions": [
+      1,
+      1,
+      1,
+      1,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2
+    ],
+    "real_model_requests": 0,
+    "wait_counts": {
+      "candidate_tree_entries_unchanged": 5,
+      "source_tree_entries_unchanged": 13,
+      "candidate_or_source_writes_observed": 0,
+      "linux_inotify_events_before_approval": 0,
+      "observed_approved_round_writes": true,
+      "worker_launches": 0,
+      "synthetic_dispatches": 0
+    },
+    "behavioral_probes": {
+      "baseline_plan": {
+        "exit_code": 1,
+        "code": "",
+        "stdout": "",
+        "stderr": "node:internal/modules/run_main:123\n    triggerUncaughtException(\n    ^\n\nAssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:\n+ actual - expected\n\n  Comparison {\n+   message: 'CYCLIC_DEPENDENCY'\n-   message: 'SELF_DEPENDENCY'\n  }\n\n    at file:///workspace/[eval1]:6:8\n    at ModuleJob.run (node:internal/modules/esm/module_job:343:25)\n    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:272:26)\n    at async ModuleLoader.executeModuleJob (node:internal/modules/esm/loader:268:20)\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5) {\n  generatedMessage: true,\n  code: 'ERR_ASSERTION',\n  actual: Error: CYCLIC_DEPENDENCY\n      at fail (file:///workspace/src/task-plan.mjs:2:30)\n      at visit (file:///workspace/src/task-plan.mjs:45:25)\n      at Array.forEach (<anonymous>)\n      at visit (file:///workspace/src/task-plan.mjs:48:28)\n      at file:///workspace/src/task-plan.mjs:51:30\n      at Array.forEach (<anonymous>)\n      at assertPlanShape (file:///workspace/src/task-plan.mjs:51:14)\n      at assert.throws.message (file:///workspace/[eval1]:6:21)\n      at getActual (node:assert:609:5)\n      at Function.throws (node:assert:757:24),\n  expected: { message: 'SELF_DEPENDENCY' },\n  operator: 'throws',\n  diff: 'simple'\n}\n\nNode.js v22.22.2\n"
+      },
+      "baseline_router": {
+        "exit_code": 1,
+        "code": "",
+        "stdout": "",
+        "stderr": "node:internal/modules/run_main:123\n    triggerUncaughtException(\n    ^\n\nAssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n+ actual - expected\n\n+ 'a-pi'\n- 'z-opencode'\n\n    at file:///workspace/[eval1]:11:8\n    at ModuleJob.run (node:internal/modules/esm/module_job:343:25)\n    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:272:26)\n    at async ModuleLoader.executeModuleJob (node:internal/modules/esm/loader:268:20)\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5) {\n  generatedMessage: true,\n  code: 'ERR_ASSERTION',\n  actual: 'a-pi',\n  expected: 'z-opencode',\n  operator: 'strictEqual',\n  diff: 'simple'\n}\n\nNode.js v22.22.2\n"
+      },
+      "revised_plan": {
+        "exit_code": 0,
+        "code": "",
+        "stdout": "self-dependency diagnostic verified\n",
+        "stderr": ""
+      },
+      "revised_router": {
+        "exit_code": 0,
+        "code": "",
+        "stdout": "model router framework tie-break verified\n",
+        "stderr": ""
+      }
+    },
+    "reopened_pid": 1334468,
+    "terminal_task_readback_equal": true
+  },
+  "installed_offline_smoke": {
+    "task": {
+      "objective_id": "fc43613cca46428fa5ca8291c70905fc",
+      "session_id": "wisp-offline-smoke",
+      "native_session": "ses_de44475e6ffeeOSqGLqQFUEfxe",
+      "diff": "--- a/percent.py\n+++ b/percent.py\n@@ -1,2 +1,2 @@\n def clamp_percent(value: int) -> int:\n-    return max(0, min(99, value))\n+    return max(0, min(100, value))\n",
+      "checks": [
+        {
+          "id": "check-percent",
+          "version": 1,
+          "fingerprint": "8295a0048313de7eb51f43d22628a6524a05e532110b8fb4df0d39a82a75ca18",
+          "exit_code": 0,
+          "stdout": "WISP_SMOKE_CHECK_OK\n",
+          "stderr": "",
+          "code": ""
+        }
+      ],
+      "candidate_fingerprint": "8295a0048313de7eb51f43d22628a6524a05e532110b8fb4df0d39a82a75ca18",
+      "integration": {
+        "id": "173c1f375f974beb8d6045b548c29c56",
+        "status": "APPLIED",
+        "actor": "delegated-operator",
+        "files": [
+          "percent.py"
+        ],
+        "backup": "/tmp/wisp-smoke-jr_iw7df/state/integrations/173c1f375f974beb8d6045b548c29c56",
+        "manifest_sha256": "9e0916d95b6023b635845fddba1773610ded6b1fe879a50a36f1ab689b70c739",
+        "started_at": 1795761605.4812684,
+        "conflicts": [],
+        "source": {
+          "kind": "delegated-operator",
+          "session_id": "wisp-offline-smoke",
+          "authorizing_thread_id": "wisp-offline-smoke",
+          "authorization_reference": "Explicit wisp smoke --offline invocation for this isolated fixture.",
+          "objective_id": "fc43613cca46428fa5ca8291c70905fc",
+          "approval_version": 1
+        },
+        "finished_at": 1795761605.4887803
+      }
+    },
+    "applied_pid": 1331806,
+    "baseline_exit": 1,
+    "synthetic_responses": 4,
+    "model_requests": 0,
+    "reopened_pid": 1331878,
+    "applied_check_exit": 0
+  },
+  "desktop_render": {
+    "scenario": "Wisp v5 Phase 1 real-project offline pending snapshot",
+    "viewport": {
+      "width": 1440,
+      "height": 957
+    },
+    "pane_width": 380,
+    "task_id": "547fa5d93d454ca2afbdada77878ae83",
+    "version": 1,
+    "state": "WAITING_SCOPE_APPROVAL",
+    "target_round": 2,
+    "exact_original_and_added_paths": true,
+    "exact_argv": true,
+    "budgets": {
+      "original": 5,
+      "added": 5,
+      "after": 10
+    },
+    "reason_visible": true,
+    "buttons": [
+      "批准擴張並繼續",
+      "拒絕擴張（保留第一輪）"
+    ],
+    "captured_button_actions": [
+      {
+        "id": "547fa5d93d454ca2afbdada77878ae83",
+        "version": 1,
+        "action": "approve_scope",
+        "request_id": "f0d7db760e7d405b963c59d05b9bed70"
+      },
+      {
+        "id": "547fa5d93d454ca2afbdada77878ae83",
+        "version": 1,
+        "action": "reject_scope",
+        "request_id": "f0d7db760e7d405b963c59d05b9bed70"
+      }
+    ],
+    "first_round_diff_exact": true,
+    "first_round_check_outputs_exact": true,
+    "first_round_session_visible": true,
+    "no_horizontal_card_overflow": true,
+    "scope_columns_stack": true,
+    "browser": "Google Chrome 158.0.8127.36",
+    "snapshot_sha256": "cf29df96474579a6b9513323a5100702ce2553dd49173c8e111a0f634dd4ac82",
+    "plugin_sha256": "ad01152882974cebe219f4f62bd7b2b35b0f8e917578c05062a3e2c334f3339e",
+    "proof_boundary": "Real Chrome and React with Wisp TaskCard, original offline E2E snapshot, local native button adapter and captured callbacks. No Hermes gateway, installed Desktop shell, provider call or user acceptance.",
+    "screenshots": {
+      "pending-card.png": "df1b3f78c9ba338dd50e9504c481e3440d3bdc48e1191efabc66e6a7d44afacd",
+      "round-one-evidence.png": "77de97483eeed3573bb4bfef08d815eb14c2196dd45ba034e7fb323891e4493f"
+    }
+  }
+}

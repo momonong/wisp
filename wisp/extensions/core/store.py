@@ -46,6 +46,8 @@ class Store:
             if conn.execute("SELECT 1 FROM tasks WHERE session=? AND json_extract(body,'$.status')='DRAFT' LIMIT 1",
                             (task['session_id'],)).fetchone():
                 raise ValueError('UPDATE_EXISTING_DRAFT')
+            if self._scope_waiter(conn, task['session_id']):
+                raise ValueError('SCOPE_DECISION_PENDING')
             conn.execute('INSERT INTO tasks VALUES (?,?,?)', (task['objective_id'], task['session_id'], json.dumps(task)))
             self.event(conn, task['objective_id'], 'draft-created' if task['status']=='DRAFT' else 'proposed', {'version': 1})
 
@@ -71,11 +73,13 @@ class Store:
             task = self._load(conn, ident, session)
             if version is not None and task['approval_version'] != version:
                 raise ValueError('VERSION_CONFLICT')
-            change(task)
+            if change(task) is False:  # Explicit idempotent replay of a committed decision.
+                return task
             task['updated_at'] = time.time()
             conn.execute('UPDATE tasks SET body=? WHERE id=?', (json.dumps(task), ident))
             if event:
-                self.event(conn, ident, event, {'version': task['approval_version'], 'status': task['status']})
+                self.event(conn, ident, event(task) if callable(event) else event,
+                           {'version': task['approval_version'], 'status': task['status']})
             return task
 
     def list(self, session):
@@ -88,6 +92,16 @@ class Store:
             row = conn.execute("SELECT id FROM tasks WHERE session=? AND json_extract(body,'$.status')='DRAFT' LIMIT 1",
                                (session,)).fetchone()
             return row[0] if row else None
+
+    @staticmethod
+    def _scope_waiter(conn, session):
+        row = conn.execute("SELECT id FROM tasks WHERE session=? AND json_extract(body,'$.status')='WAITING_SCOPE_APPROVAL' "
+                           "LIMIT 1", (session,)).fetchone()
+        return row[0] if row else None
+
+    def open_scope_decision(self, session):
+        with self.connection() as conn:
+            return self._scope_waiter(conn, session)
 
     def events(self, ident, session):
         with self.connection() as conn:

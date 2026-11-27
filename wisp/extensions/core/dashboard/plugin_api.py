@@ -2,12 +2,13 @@
 import hashlib
 import importlib.util
 from pathlib import Path
+import re
 import sqlite3
 import sys
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 # Dashboard and agent loaders use different module names. State is in SQLite,
 # workers are separately owned processes: neither depends on an in-process cache.
@@ -35,14 +36,30 @@ def overview(session_id: str = Query(min_length=1,max_length=256)):
         raise HTTPException(status_code=409,detail=str(error)) from None
 
 
+class ScopeCommand(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    id: str
+    argv: list[str]
+
+
+class RevisionScope(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    read_paths: list[str] = Field(default_factory=list)
+    allowed_paths: list[str] = Field(default_factory=list)
+    allowed_commands: list[ScopeCommand] = Field(default_factory=list)
+    additional_requests: int = Field(default=0, ge=0)
+    reason: str = Field(default='', max_length=2000)
+
+
 class Action(BaseModel):
     model_config = ConfigDict(extra='forbid')
     session_id: str = Field(min_length=1, max_length=256)
     task_id: str = Field(pattern='^[a-f0-9]{32}$')
     version: int = Field(ge=1, strict=True)
-    action: Literal['approve','reject','revise','cancel','accept','check','preview_apply','apply','rollback','project_context','share_project','preview_verify','verify','record_note','update_note','lock_goal','discuss','switch_mode']
+    action: Literal['approve','reject','revise','approve_scope','reject_scope','cancel','accept','check','preview_apply','apply','rollback','project_context','share_project','preview_verify','verify','record_note','update_note','lock_goal','discuss','switch_mode']
     mode: Literal['daily','quick_fix','focused_goal','full_goal'] | None = None
     feedback: str = Field(default='', max_length=8000)
+    scope: RevisionScope | None = None
     request_id: str = Field(default='', max_length=64)
     allow: StrictBool = False
     preview_token: str = Field(default='', max_length=64, pattern='^([a-f0-9]{64})?$')
@@ -52,6 +69,17 @@ class Action(BaseModel):
     note_text: str = Field(default='', max_length=1000)
     note_revision: int = Field(default=1, ge=1, strict=True)
     note_status: Literal['open','done','withdrawn'] = 'open'
+
+    @model_validator(mode='after')
+    def validate_scope_action(self):
+        if self.scope is not None and self.action != 'revise':
+            raise ValueError('Scope proposals are only accepted when requesting a revision.')
+        if self.action in ('approve_scope', 'reject_scope'):
+            if self.model_fields_set - {'session_id', 'task_id', 'version', 'action', 'request_id'}:
+                raise ValueError('A scope decision accepts only its request ID.')
+            if not re.fullmatch('[a-f0-9]{32}', self.request_id):
+                raise ValueError('A scope decision requires a valid request ID.')
+        return self
 
 
 class ReviewInput(BaseModel):
@@ -139,8 +167,12 @@ def action(body: Action):
             return service.update_note(*args,body.note_id,body.note_revision,body.note_status)
         if body.action=='check':
             return service.decide_check(*args,body.request_id,body.allow)
+        if body.action in ('approve_scope', 'reject_scope'):
+            return service.decide_scope(*args,body.request_id,body.action=='approve_scope')
         if body.action=='revise':
-            return service.revise(*args,body.feedback)
+            if body.scope is None:
+                return service.revise(*args,body.feedback)
+            return service.revise(*args,body.feedback,scope=body.scope.model_dump(exclude_unset=True))
         if body.action=='preview_apply':
             return service.preview_apply(*args)
         if body.action=='preview_verify':

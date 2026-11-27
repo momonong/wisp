@@ -54,6 +54,7 @@ def begin(service, session, ident, version, token, actor):
         task.update(status='VERIFYING', checks=[], worker=None, process_status='STARTING',
             completion=None, baseline_modes=service.source_modes(task),
             candidate_fingerprint=fingerprint, diff=ws.diff(task['baseline'], after), changes=files,
+            **service.round_diff_fields(task, after),
             verification={'id': uuid.uuid4().hex, 'actor': actor, 'status': 'RUNNING', 'approval_version': version,
                 'started_at': now, 'deadline': now + MAX_SECONDS, 'fingerprint': fingerprint,
                 'prior_status': task['status'], 'prior_error': task.get('error'), 'model_requests': 0})
