@@ -80,17 +80,60 @@ export async function performAction(ctx,scope,task,action,extra={}){
   const result=await ctx.rest('/action',{method:'POST',body:{session_id:scope.session,task_id:task.objective_id,version:task.approval_version,action,...extra}});
   return sameScope(scope)?result:null;
 }
+
+const shaPattern=/^[a-f0-9]{64}$/;
+const textMedia=new Set(['text/plain','text/markdown','text/html']);
+
+function artifactReady(task,artifact){
+  return artifact?.available===true && artifact.version===task.approval_version && shaPattern.test(artifact.sha256??'');
+}
+function canViewArtifact(task,artifact){
+  return ['REVIEW','ACCEPTED'].includes(task.status) && artifactReady(task,artifact);
+}
+function matchesArtifact(value,artifact){
+  return value?.path===artifact.path && value.sha256===artifact.sha256 && value.version===artifact.version &&
+    value.media_type===artifact.media_type && typeof value.content==='string' &&
+    (textMedia.has(value.media_type)?value.encoding==='utf-8':
+      value.media_type==='image/png'&&value.encoding==='base64'&&/^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(value.content));
+}
+function artifactKey(task,artifact){
+  return JSON.stringify([task.objective_id,task.approval_version,task.candidate_fingerprint,artifact.path,artifact.sha256]);
+}
+export async function performArtifactRead(ctx,scope,task,artifact){
+  if(!sameScope(scope)||task.session_id!==scope.session||!canViewArtifact(task,artifact))
+    throw new Error('ARTIFACT_NOT_FOUND');
+  const query=new URLSearchParams({session_id:scope.session,task_id:task.objective_id,version:task.approval_version,
+    path:artifact.path,sha256:artifact.sha256});
+  let value;
+  try{value=await ctx.rest(`/artifacts?${query}`);}
+  catch(error){if(!sameScope(scope))return null;throw error;}
+  if(!sameScope(scope))return null;
+  if(!matchesArtifact(value,artifact))throw new Error('ARTIFACT_CHANGED');
+  return value;
+}
+
 export function canAccept(task){
-  return task.status==='REVIEW' && task.allowed_commands.length>0 && !task.requests.some(r=>['unknown','inflight'].includes(r.status)) &&
-    task.allowed_commands.every(command=>task.checks.some(c=>c.id===command.id && c.version===task.approval_version && c.exit_code===0 && c.fingerprint===task.candidate_fingerprint));
+  const spec=task.locked_spec;
+  const manual=spec?.acceptance?.filter(item=>item.type==='manual_review')??[];
+  const results=task.acceptance_results??[];
+  const artifacts=task.artifacts??[];
+  return task.status==='REVIEW' && (task.allowed_commands.length>0||manual.length>0) &&
+    !task.requests.some(r=>['unknown','inflight','reserved'].includes(r.status)) &&
+    task.allowed_commands.every(command=>task.checks.some(c=>c.id===command.id && c.version===task.approval_version &&
+      c.exit_code===0 && c.fingerprint===task.candidate_fingerprint)) &&
+    manual.every(item=>results.some(row=>row.type==='manual_review'&&row.id===item.id&&row.result==='passed'&&shaPattern.test(row.review_token??''))) &&
+    [...(spec?.artifacts??[]).map(artifact=>artifact.path),...manual.flatMap(item=>item.artifact_paths??[])]
+      .every(path=>artifactReady(task,artifacts.find(artifact=>artifact.path===path)));
 }
 export function canApply(task,preview){
-  return task.status==='ACCEPTED' && preview?.ready===true && preview.objective_id===task.objective_id &&
+  return task.status==='ACCEPTED' && task.completion?.source_apply_required!==false &&
+    preview?.ready===true && preview.objective_id===task.objective_id &&
     preview.approval_version===task.approval_version && /^[a-f0-9]{64}$/.test(preview.token??'') &&
     !task.requests.some(r=>['unknown','inflight','reserved'].includes(r.status)) &&
     (!task.integration||task.integration.status==='ROLLED_BACK');
 }
 export function integrationMessage(task){
+  if(task.completion?.source_apply_required===false)return '交付已接受。';
   const state=task.integration?.status;
   if(state==='APPLIED')return '已套回本機專案。備份與候選保留；尚未 Git 提交、推送或部署。';
   if(state==='ROLLED_BACK')return '本次套用已撤回，原檔與權限已恢復。候選和備份仍保留。';
@@ -134,6 +177,16 @@ function actionFailure(error){
     ['VERSION_CONFLICT','批准版本已改變。請核對刷新後的任務卡，再決定下一步。'],
     ['GOAL_SPEC_INCOMPLETE','請在原對話補齊規格、工作範圍與驗收清單。'],
     ['CHECKPOINT_CHECKS_REQUIRED','先核對本階段測試結果，再選擇在本階段繼續調整。'],
+    ['MANUAL_REVIEWS_REQUIRED','請先完成這個版本的逐項人工驗收。'],
+    ['MANUAL_REVIEW_STALE','候選成果已更新。請重新開啟本輪交付物並核對驗收項目。'],
+    ['MANUAL_REVIEW_NOT_FOUND','這個版本的驗收項目已變更，請重新核對任務卡。'],
+    ['MANUAL_REVISION_NOT_REQUESTED','請先在這個版本的驗收項目標記需要調整。'],
+    ['ARTIFACT_REQUIRED','先核對本輪交付物，並補齊不可用的檔案。'],
+    ['ARTIFACT_PREVIEW_CHANGED','交付物已更新，請重新開啟目前版本。'],
+    ['ARTIFACT_UNAVAILABLE','這個版本的交付物目前無法開啟。'],
+    ['ARTIFACT_PATH_NOT_IN_SCOPE','這個檔案目前不在核准的交付物清單內。'],
+    ['ARTIFACT_CHANGED','交付物已更新，請重新開啟目前版本。'],
+    ['ARTIFACT_NOT_FOUND','這個版本的交付物目前無法開啟。'],
     ['REVISION_SCOPE_CLARIFICATION_REQUIRED','請補充要調整的功能、檔案或測試。需要額度時可寫「增加 4 次模型請求」。'],
     ['PREVIEW_','預覽已過期或內容已改變。請重新預覽並核對，舊批准不會自動重用。'],
     ['REQUEST_LIMIT','本任務模型額度已用完。請核對保留的候選；不會重置額度或自動重派。'],
@@ -310,11 +363,73 @@ function roundDetails(record,open,feedback=record.feedback,docked=false){
     checkDetails(checks,open));
 }
 
-function goalSpecification(task,fields){
+function markdownInline(text){
+  return text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/g).map((part,index)=>{
+    if(part.startsWith('**')&&part.endsWith('**')&&part.length>4)return h('strong',{key:index},part.slice(2,-2));
+    if(part.startsWith('`')&&part.endsWith('`')&&part.length>2)return h('code',{key:index},part.slice(1,-1));
+    return part;
+  });
+}
+
+function markdownPreview(content){
+  return content.split(/\r?\n\s*\r?\n/).map((block,index)=>{
+    const heading=block.match(/^#{1,6}\s+([^\n]+)(?:\r?\n([\s\S]+))?$/);
+    if(heading)return h('div',{key:index},h('h3',null,...markdownInline(heading[1])),heading[2]&&h('p',null,...markdownInline(heading[2])));
+    const lines=block.split(/\r?\n/);
+    if(lines.every(line=>/^[-*+]\s/.test(line)))
+      return h('ul',{key:index},...lines.map((line,i)=>h('li',{key:i},...markdownInline(line.slice(2)))));
+    if(block.startsWith('```')&&block.endsWith('```'))
+      return h('pre',{key:index,style:{whiteSpace:'pre-wrap'}},lines.slice(1,-1).join('\n'));
+    return h('p',{key:index},...markdownInline(block));
+  });
+}
+
+const htmlElements=new Set(['article','section','div','p','span','br','blockquote','h1','h2','h3','h4','h5','h6',
+  'strong','b','em','i','pre','code','ul','ol','li','dl','dt','dd','table','caption','thead','tbody','tfoot','tr','th','td','hr']);
+const hiddenHtml=new Set(['script','noscript','style','template','iframe','embed','object','svg','math']);
+
+function staticHtmlPreview(content){
+  const template=document.createElement('template');
+  // Template contents are inert. Build an all-new tree without source attributes or URLs.
+  template.innerHTML=content;
+  let remaining=1500;
+  let truncated=false;
+  const children=(parent,depth,prefix='')=>{
+    if(!parent.childNodes.length)return [];
+    if(depth>32||remaining<=0){truncated=true;return [];}
+    if(parent.childNodes.length>remaining)truncated=true;
+    return Array.from(parent.childNodes).slice(0,remaining).flatMap((node,index)=>{
+      if(--remaining<0){truncated=true;return [];}
+      if(node.nodeType===3)return [node.textContent];
+      if(node.nodeType!==1||hiddenHtml.has(node.localName))return [];
+      const key=`${prefix}${index}`;
+      const nested=children(node,depth+1,`${key}/`);
+      return htmlElements.has(node.localName)?[h(node.localName,{key},...nested)]:nested;
+    });
+  };
+  const preview=children(template.content,0);
+  return h('div',null,truncated&&h('p',{role:'status'},'靜態預覽只顯示前段內容。'),
+    details('查看完整 HTML 原文',h('pre',{style:{whiteSpace:'pre-wrap',...wrap}},content)),...preview);
+}
+
+function artifactContent(value,label){
+  if(value.media_type==='image/png')return h('img',{src:`data:image/png;base64,${value.content}`,alt:label,
+    style:{maxWidth:'100%',maxHeight:'420px',objectFit:'contain'}});
+  if(value.media_type==='text/markdown')return h('div',{style:{whiteSpace:'pre-wrap'}},markdownPreview(value.content));
+  if(value.media_type==='text/html'){
+    try{return staticHtmlPreview(value.content);}
+    catch{/* If the host prevents inert template parsing, show the source as text. */}
+  }
+  return h('pre',{style:{whiteSpace:'pre-wrap',...wrap}},value.content);
+}
+
+function goalSpecification(task,fields,renderManual,renderArtifact){
   const spec=task.locked_spec??task.spec;
   if(!spec)return null;
   const locked=!!task.locked_spec;
   const acceptance=spec.acceptance??[];
+  const manualPaths=new Set(acceptance.filter(item=>item.type==='manual_review').flatMap(item=>item.artifact_paths??[]));
+  const additionalArtifacts=(spec.artifacts??[]).filter(artifact=>!manualPaths.has(artifact.path));
   return h('section',{'aria-label':locked?'已鎖定規格':'規格摘要',style:{...wrap,marginTop:'12px'}},
     h('strong',null,locked?'已鎖定規格':'規格摘要'),
     h('dl',null,...Object.entries(fields).map(([key,label])=>h('div',{key},
@@ -335,9 +450,15 @@ function goalSpecification(task,fields){
             return h('li',{key:id},h('code',{style:{whiteSpace:'pre-wrap'}},command?JSON.stringify(command.argv):id));
           })):h('p',{style:muted},'無')),!locked||task.stage_index===index));
       }))),
+    additionalArtifacts.length>0&&h('section',{'aria-label':'交付物'},h('strong',null,'交付物'),
+      ...additionalArtifacts.map(artifact=>renderArtifact(artifact.path,'delivery'))),
     h('strong',null,locked?'定稿驗收清單':'驗收清單'),
     acceptance.length===0&&h('p',{style:muted},'請在原對話補充驗收項目。'),
     h('ol',{style:{paddingInlineStart:'20px'}},...acceptance.map((item,index)=>{
+      if(item.type==='manual_review'){
+        const result=locked?task.acceptance_results?.find(row=>row.type==='manual_review'&&row.id===item.id):null;
+        return h('li',{key:item.id,style:{marginBottom:'12px'}},renderManual(item,result));
+      }
       const result=locked?task.acceptance_results?.find(row=>row.command_id===item.command_id):null;
       const argv=result?.argv??task.allowed_commands.find(command=>command.id===item.command_id)?.argv;
       const evidence=result?.evidence;
@@ -366,12 +487,16 @@ function checkpointEvidence(checkpoint,open,docked){
     checkDetails(checkpoint.checks??[],open));
 }
 
-export function TaskCard({task,act,busy,copyPatch,docked=false,before}){
+export function TaskCard({task,act,busy,copyPatch,loadArtifact,docked=false,before}){
   const [feedback,setFeedback]=useState('');
   const [loadedPreview,setPreview]=useState(null),[project,setProject]=useState(null),[confirmUndo,setConfirmUndo]=useState(null),[loadedVerify,setVerifyPreview]=useState(null);
   const [modeVersion,setModeVersion]=useState(null),[discussionVersion,setDiscussionVersion]=useState(null),[revisionVersion,setRevisionVersion]=useState(null);
   const [commandId,setCommandId]=useState(null);
   const [checkpointEdit,setCheckpointEdit]=useState(null);
+  const [artifactView,setArtifactView]=useState(null),[reviewComments,setReviewComments]=useState({});
+  const artifactGeneration=useRef(0),latestTask=useRef(task);
+  latestTask.current=task;
+  useEffect(()=>()=>{artifactGeneration.current++;},[]);
   const applyTarget=useRef(null),verifyTarget=useRef(null);
   const preview=loadedPreview?.objective_id===task.objective_id&&loadedPreview.approval_version===task.approval_version?loadedPreview:null;
   const verifyPreview=loadedVerify?.version===task.approval_version?loadedVerify.result:null;
@@ -385,7 +510,7 @@ export function TaskCard({task,act,busy,copyPatch,docked=false,before}){
   const approveApply=async()=>{
     if(busy||!canAccept(task))return;
     const accepted=await act(task,'accept');
-    if(accepted?.status==='ACCEPTED')await loadPreview(accepted);
+    if(accepted?.status==='ACCEPTED'&&accepted.completion?.source_apply_required!==false)await loadPreview(accepted);
   };
   const loadProject=async()=>{const result=await act(task,'project_context');if(result)setProject(result);};
   const shareProject=async()=>{const result=await act(task,'share_project',{allow:!project.sharing.enabled});if(result)setProject(result);};
@@ -400,6 +525,8 @@ export function TaskCard({task,act,busy,copyPatch,docked=false,before}){
   const development=task.capabilities?.development,verification=task.capabilities?.verification;
   const mode=task.mode??'quick_fix',fields=goalFields[mode];
   const draft=task.status==='DRAFT',review=task.status==='REVIEW',proposed=task.status==='PROPOSED';
+  const artifactOnly=(task.locked_spec?.artifacts?.length??0)>0&&task.changes?.length===0;
+  const deliveryAccepted=task.status==='ACCEPTED'&&task.completion?.source_apply_required===false;
   const checkpointWaiting=task.status==='WAITING_CHECKPOINT';
   const checkpoint=checkpointWaiting?task.checkpoint:null;
   const stages=(task.locked_spec??task.spec)?.stages??[];
@@ -435,8 +562,74 @@ export function TaskCard({task,act,busy,copyPatch,docked=false,before}){
     scopePending&&control('拒絕擴張（保留第一輪）',()=>act(task,'reject_scope',{request_id:scope.id}),
       {key:'reject-scope',disabled:busy})];
   const selectedCommand=pending.find(command=>command.id===commandId)??pending[0];
-  const canPreviewApply=task.completion&&(!task.integration||task.integration.status==='ROLLED_BACK');
+  const canPreviewApply=task.completion&&!deliveryAccepted&&(!task.integration||task.integration.status==='ROLLED_BACK');
   const canRollback=['APPLIED','APPLYING','ROLLING_BACK','RECOVERY_REQUIRED'].includes(task.integration?.status);
+  const declaredArtifacts=(task.locked_spec??task.spec)?.artifacts??[];
+  const artifacts=task.artifacts??[];
+  const renderArtifact=(path,location)=>{
+    const metadata=artifacts.find(artifact=>artifact.path===path);
+    const label=declaredArtifacts.find(artifact=>artifact.path===path)?.label??path;
+    const enabled=canViewArtifact(task,metadata)&&typeof loadArtifact==='function';
+    const key=enabled?JSON.stringify([location,artifactKey(task,metadata)]):null;
+    const view=key&&artifactView?.key===key?artifactView:null;
+    const open=async()=>{
+      if(!enabled)return;
+      const generation=++artifactGeneration.current;
+      setArtifactView({key,loading:true});
+      const current=()=>{
+        const taskNow=latestTask.current;
+        const currentArtifact=taskNow.artifacts?.find(artifact=>artifact.path===path);
+        return generation===artifactGeneration.current && canViewArtifact(taskNow,currentArtifact) &&
+          artifactKey(taskNow,currentArtifact)===artifactKey(task,metadata);
+      };
+      try{
+        const value=await loadArtifact(task,metadata);
+        if(current()&&value)setArtifactView(matchesArtifact(value,metadata)?{key,value}:{key,error:'交付物已更新，請重新開啟。'});
+      }catch(error){
+        if(current())setArtifactView({key,error:actionFailure(error)});
+      }
+    };
+    return h('div',{key:path,style:{margin:'8px 0',minWidth:0}},h('code',{style:wrap},path),' ',
+      control(`開啟 ${label}`,open,{disabled:!enabled||busy||view?.loading===true}),
+      artifactReady(task,metadata)&&Number.isSafeInteger(metadata.carried_from_version)&&
+        h('p',{style:muted},`沿用版本 ${metadata.carried_from_version} 的交付物`),
+      ['REVIEW','ACCEPTED'].includes(task.status)&&!artifactReady(task,metadata)&&h('p',{style:muted},'這個版本的交付物目前無法開啟。'),
+      view?.loading&&h('p',{role:'status'},'正在讀取交付物…'),
+      view?.error&&h('p',{role:'alert',style:wrap},view.error),
+      view?.value&&h('section',{'aria-label':`交付物預覽 ${label}`,style:{...wrap,padding:'8px',margin:'8px 0',
+        maxHeight:'480px',overflow:'auto',background:'var(--ui-bg-quaternary)'}},
+        control('關閉預覽',()=>{artifactGeneration.current++;setArtifactView(null);}),
+        artifactContent(view.value,label)));
+  };
+  const renderManual=(item,row)=>{
+    const result=row?.result??'pending';
+    const status={passed:'符合預期',changes_requested:'需要調整',pending:'待你驗收'}[result]??'待你驗收';
+    const token=row?.review_token;
+    const comment=reviewComments[item.id]?.token===token?reviewComments[item.id]?.text??'':'';
+    const reviewEnabled=review&&shaPattern.test(token??'');
+    const files=(item.artifact_paths??[]).every(path=>artifactReady(task,artifacts.find(artifact=>artifact.path===path)));
+    const identity={review_id:item.id,review_token:token};
+    const verdict=async value=>{
+      const updated=await act(task,'manual_review',{...identity,verdict:value,comment:comment.trim()});
+      if(updated)setReviewComments(previous=>({...previous,[item.id]:null}));
+    };
+    const evidence=row?.evidence;
+    return h('section',{'aria-label':`人工驗收 ${item.steps}`,style:{borderTop:'1px solid var(--ui-stroke-secondary)',paddingTop:'8px'}},
+      h('strong',null,`人工驗收 · ${item.steps}`),h('p',{style:muted},status),
+      h('p',{style:{whiteSpace:'pre-wrap'}},item.expected),
+      ...(item.artifact_paths??[]).map(path=>renderArtifact(path,item.id)),
+      evidence?.comment&&h('p',{style:{whiteSpace:'pre-wrap'}},evidence.comment),
+      evidence&&h('p',{style:muted},[evidence.actor==='human'?'GUI 操作':evidence.actor,
+        evidence.at&&new Date(evidence.at*1000).toLocaleString()].filter(Boolean).join(' · ')),
+      reviewEnabled&&h('div',null,h('label',null,'驗收意見',
+        h(Textarea,{'aria-label':`${item.steps}的驗收意見`,rows:2,maxLength:2000,disabled:busy,value:comment,
+          onChange:e=>setReviewComments(previous=>({...previous,[item.id]:{token,text:e.target.value}})),
+          style:{width:'100%',margin:'6px 0',fontSize:docked?'16px':undefined}})),
+        h('div',{style:actionsRow},
+          control('符合預期',()=>verdict('passed'),{disabled:busy||!files}),
+          control('需要調整',()=>verdict('changes_requested'),{disabled:busy}),
+          result==='changes_requested'&&control('依此意見追修',()=>act(task,'revise_manual',identity),{disabled:busy}))));
+  };
   const approveRevision=control(development?.ready===true?'批准這次修正':'檢查追修範圍',async()=>{
     const result=await act(task,'revise',{feedback});
     if(result){setFeedback('');setRevisionVersion(null);}
@@ -465,7 +658,7 @@ export function TaskCard({task,act,busy,copyPatch,docked=false,before}){
     control('允許這次命令',()=>act(task,'check',{request_id:command.id,allow:true}),{key:'allow',primary:true,disabled:busy||verification?.ready!==true}),
     control('拒絕命令',()=>act(task,'check',{request_id:command.id,allow:false}),{key:'deny',disabled:busy})];
   const reviewActions=review&&[
-    control('批准套用',approveApply,{key:'accept',primary:true,disabled:busy||!canAccept(task)}),
+    control(artifactOnly?'接受交付':'批准套用',approveApply,{key:'accept',primary:true,disabled:busy||!canAccept(task)}),
     control('繼續調整',()=>{if(!editingRevision)setFeedback('');setRevisionVersion(editingRevision?null:task.approval_version);},
       {key:'revise',disabled:busy||!canRevise,'aria-expanded':editingRevision})];
   const previewVerifyAction=control('預覽重新驗證',previewVerify,{disabled:busy});
@@ -485,7 +678,7 @@ export function TaskCard({task,act,busy,copyPatch,docked=false,before}){
   },{disabled:busy||!rollbackEnabled});
   const body=h('div',{style:box},
     h('div',{style:{display:'flex',justifyContent:'space-between',gap:'12px',alignItems:'baseline'}},
-      h('strong',null,labels[task.status]??task.status),h('span',{style:muted},`批准版本 ${task.approval_version}`)),
+      h('strong',null,deliveryAccepted?'交付已接受':labels[task.status]??task.status),h('span',{style:muted},`批准版本 ${task.approval_version}`)),
     h('p',{style:{...wrap,fontSize:'15px',margin:'10px 0'}},objectivePreview(task.objective)),
     task.objective.length>180&&details('完整交辦與限制',h('p',{style:{...wrap,whiteSpace:'pre-wrap'}},task.objective)),
     h('p',{style:muted},modes[mode]??mode),
@@ -511,7 +704,7 @@ export function TaskCard({task,act,busy,copyPatch,docked=false,before}){
             style:{width:'100%',margin:'8px 0',fontSize:docked?'16px':undefined}})),
         !docked&&h('div',{style:actionsRow},checkpointActions)):
         h('p',{role:'alert'},'這個檢查點目前無法核對，請重新整理任務。')),
-    fields&&goalSpecification(task,fields),
+    fields&&goalSpecification(task,fields,renderManual,renderArtifact),
     details('工作範圍與上限',h('div',{style:wrap},
       h('p',null,'來源：',task.repo),h('p',null,'可修改：',task.allowed_paths.join('、')),
       details(`可讀取範圍 · ${task.read_paths.length} 個檔案`,h('ul',null,...task.read_paths.map(name=>h('li',{key:name},h('code',null,name))))),
@@ -575,7 +768,7 @@ export function TaskCard({task,act,busy,copyPatch,docked=false,before}){
         h('ul',null,...verifyPreview.commands.map(c=>h('li',{key:c.id},h('code',{style:wrap},JSON.stringify(c.argv))))),
         !docked&&verifyAction)),docked&&!!verifyPreview),
     canRevise&&!review&&details('退回修正',editFeedback),
-    task.completion && h('section',{'aria-label':'套回原專案',style:{marginTop:'16px',padding:'12px',background:'var(--ui-bg-quaternary)'}},
+    task.completion&&!deliveryAccepted&&h('section',{'aria-label':'套回原專案',style:{marginTop:'16px',padding:'12px',background:'var(--ui-bg-quaternary)'}},
       h('strong',null,'套回原專案'),h('p',{role:'status','aria-live':'polite'},integrationMessage(task)),
       !docked&&previewApplyAction,
       preview&&canPreviewApply&&h('div',{ref:applyTarget},
@@ -739,7 +932,7 @@ function Workflow({ctx,taskId,sessionId}){
     h('p',{style:box},'請開啟任務所屬的對話與 profile。');
   const current=permitted&&(tasks?.find(task=>selection?.key===key&&selection.id===task.objective_id)??tasks?.[0]);
   const renderCard=(task,docked,before)=>h(TaskCard,{key:JSON.stringify([scope.key,task.objective_id]),
-    task,act,busy,copyPatch,docked,before});
+    task,act,busy,copyPatch,loadArtifact:(current,artifact)=>performArtifactRead(ctx,scope,current,artifact),docked,before});
   const header=h('header',{style:box},h('h2',{style:{margin:0,fontSize:'16px',fontWeight:600}},'Wisp 開發任務'),
     h('p',{style:{...muted,margin:'6px 0 0'}},'留在這個對話，核對範圍、看進度與驗收。'),
     !taskId&&details('模型來源與用量',h(SourceOverview,{ctx})));

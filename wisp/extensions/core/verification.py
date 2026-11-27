@@ -5,7 +5,7 @@ import time
 import uuid
 
 from . import workspace as ws
-from . import checkpoints
+from . import artifacts, checkpoints, manual_reviews
 from .service import needs_reverification, require
 
 MAX_SECONDS = 120
@@ -25,7 +25,7 @@ def eligible(task, version):
         native = task.get('native_session')
         require(isinstance(native, str) and native.strip(), 'CHECKPOINT_SESSION_UNSETTLED')
     else:
-        require(task['allowed_commands'], 'CHECKS_REQUIRED')
+        require(task['allowed_commands'] or manual_reviews.criteria(task), 'CHECKS_REQUIRED')
 
 
 def _stage_binding(task):
@@ -137,7 +137,7 @@ def run_verification(service, ident, version, *, execute=None):
         was_cancelled = current['status'] == 'CANCEL_REQUESTED'
         # Final readback under the task lock protects the evidence boundary.
         try:
-            _, _, final, _ = _candidate(service, current)
+            final_files, _, final, _ = _candidate(service, current)
             unchanged = final == fingerprint
         except (ValueError, OSError):
             unchanged = False
@@ -149,6 +149,8 @@ def run_verification(service, ident, version, *, execute=None):
             process_status='PROCESS_TERMINATED', checks=results if unchanged else [])
         current['verification'].update(status='CANCELLED' if was_cancelled else 'PASSED' if passed else 'FAILED',
             finished_at=time.time(), error=failure)
+        if binding is None and not was_cancelled and unchanged:
+            artifacts.capture(current, final_files)
         if binding is not None and not was_cancelled and checked:
             current.update(status=checkpoints.WAITING, deadline=None,
                 summary='已離線驗證停止時保留的階段候選。核對本階段差異與測試結果後再決定是否接續。')

@@ -979,3 +979,119 @@ test('active execution and a completed stage keep timing and stage evidence dist
   assert.match(content(tree),/階段檢查點紀錄.*資料檢查.*STAGE_ONE_OK/s);
   assert.equal(findButton(tree,'確認並進入下一階段'),undefined);
 });
+
+const reviewToken='a'.repeat(64),artifactSha='b'.repeat(64);
+const reportMeta={path:'reports/review 中文.md',label:'修改報告',media_type:'text/markdown',size:44,sha256:artifactSha,available:true,version:2};
+const reportItem={type:'manual_review',id:'inspect-report',steps:'查看修改說明',expected:'說明原始行為與差異',artifact_paths:[reportMeta.path]};
+const mixedTask={...baseTask,status:'REVIEW',mode:'focused_goal',candidate_fingerprint:'current',diff:'+ guard',
+  locked_spec:{fields:{},artifacts:[{path:reportMeta.path,label:reportMeta.label}],acceptance:[...acceptance,reportItem]},
+  acceptance_results:[{...acceptance[0],type:'command',result:'passed',argv:['python3','app.py'],evidence:{exit_code:0,stdout:'AUTO_OK'}},
+    {...reportItem,result:'pending',review_token:reviewToken,evidence:null}],artifacts:[reportMeta],
+  checks:[{id:'test',version:2,fingerprint:'current',exit_code:0}]};
+
+test('mixed and manual-only acceptance require current passes and available current artifacts',async()=>{
+  const {api}=await load();
+  assert.equal(api.canAccept(mixedTask),false);
+  const [command,review]=mixedTask.acceptance_results;
+  const passed={...mixedTask,acceptance_results:[command,{...review,result:'passed'}]};
+  assert.equal(api.canAccept(passed),true);
+  for(const artifact of [{...reportMeta,available:false},{...reportMeta,version:1},{...reportMeta,sha256:''}]){
+    assert.equal(api.canAccept({...passed,artifacts:[artifact]}),false);
+  }
+  assert.equal(api.canAccept({...passed,checks:[{...passed.checks[0],exit_code:1}]}),false);
+  assert.equal(api.canAccept({...passed,allowed_commands:[],checks:[],
+    locked_spec:{...passed.locked_spec,acceptance:[reportItem]},acceptance_results:[passed.acceptance_results[1]]}),true);
+});
+
+test('manual reviews show both verdict controls, retained comment, and bound contextual revision',async()=>{
+  const {mountCard}=await load();
+  const [command,review]=mixedTask.acceptance_results;
+  const task={...mixedTask};
+  const calls=[];
+  const act=async(current,action,extra)=>{calls.push([current.approval_version,action,{...extra}]);return current;};
+  const flow=mountCard({task,act});
+  let tree=flow.render();
+  assert.match(content(tree),/驗證測試.*\["python3","app\.py"\].*AUTO_OK.*人工驗收.*查看修改說明.*說明原始行為與差異/s);
+  assert.ok(findButton(tree,'符合預期'));
+  const editor=nodes(tree).find(n=>n.type==='textarea'&&n.props['aria-label']==='查看修改說明的驗收意見');
+  editor.props.onChange({target:{value:'  請補上失敗前後的比較  '}});
+  await findButton(flow.render(),'需要調整').props.onClick();
+  task.acceptance_results=[command,{...review,result:'changes_requested',evidence:{comment:'請補上失敗前後的比較',actor:'human',at:1700000000,verdict:'changes_requested'}}];
+  tree=flow.render();
+  assert.match(content(tree),/請補上失敗前後的比較.*GUI 操作/s);
+  await findButton(tree,'依此意見追修').props.onClick();
+  assert.deepEqual(calls,[[2,'manual_review',{review_id:reportItem.id,review_token:reviewToken,verdict:'changes_requested',comment:'請補上失敗前後的比較'}],
+    [2,'revise_manual',{review_id:reportItem.id,review_token:reviewToken}]]);
+  task.status='ACCEPTED';
+  tree=flow.render();
+  assert.equal(findButton(tree,'符合預期'),undefined);
+  assert.equal(findButton(tree,'需要調整'),undefined);
+  assert.ok(findButton(tree,'開啟 修改報告'));
+});
+
+test('artifact preview renders formatted Markdown text and discards superseded responses',async()=>{
+  const {mountCard}=await load();
+  const task={...mixedTask,artifacts:[reportMeta]};
+  let resolvePayload;
+  const loadArtifact=async()=>new Promise(resolve=>{resolvePayload=resolve;});
+  const flow=mountCard({task,loadArtifact,act:()=>{}});
+  const open=()=>findButton(flow.render(),'開啟 修改報告').props.onClick();
+  const payload={...reportMeta,encoding:'utf-8',content:'# 核對結果\n\n**可核對報告**和`test`\n\n<img src="https://bad.invalid/x" onerror="bad()">\n[離站](https://bad.invalid)'};
+  const late=open();
+  task.artifacts=[{...reportMeta,sha256:'d'.repeat(64)}];flow.render();
+  resolvePayload(payload);await late;
+  assert.doesNotMatch(content(flow.render()),/核對結果/);
+  task.artifacts=[reportMeta];flow.render();
+  const read=open();resolvePayload(payload);await read;
+  const capture=nodes(flow.render()).find(node=>node.props?.['aria-label']==='交付物預覽 修改報告');
+  assert.ok(capture);
+  assert.ok(nodes(capture).some(node=>node.type==='h3'&&content(node)==='核對結果'));
+  assert.ok(nodes(capture).some(node=>node.type==='strong'&&content(node)==='可核對報告'));
+  assert.ok(nodes(capture).some(node=>node.type==='code'&&content(node)==='test'));
+  assert.match(content(capture),/<img/);
+  assert.equal(nodes(capture).some(node=>node.type==='img'||node.type==='a'||node.props?.dangerouslySetInnerHTML),false);
+});
+
+test('artifact REST read is profile-scoped and checks returned metadata before rendering',async()=>{
+  const {api,switchSession}=await load();
+  const scope=api.currentScope();
+  let finish;
+  const request=api.performArtifactRead({rest:async(path)=>{
+    const query=new URLSearchParams(path.split('?')[1]);
+    assert.deepEqual(Object.fromEntries(query),{session_id:'chat-a',task_id:mixedTask.objective_id,version:'2',path:reportMeta.path,sha256:artifactSha});
+    return new Promise(resolve=>{finish=resolve;});
+  }},scope,mixedTask,reportMeta);
+  switchSession();finish({...reportMeta,encoding:'utf-8',content:'same bytes'});
+  assert.equal(await request,null);
+});
+
+test('artifact-only delivery is accepted without previewing writes to the source project',async()=>{
+  const {mountCard,api}=await load();
+  const task={...mixedTask,changes:[],allowed_commands:[],checks:[],locked_spec:{...mixedTask.locked_spec,acceptance:[reportItem]},
+    acceptance_results:[{...mixedTask.acceptance_results[1],result:'passed'}]};
+  const calls=[];
+  const flow=mountCard({task,act:async(current,action)=>{
+    calls.push(action);
+    if(action==='accept')Object.assign(task,{status:'ACCEPTED',completion:{source_apply_required:false}});
+    return task;
+  }});
+  const button=findButton(flow.render(),'接受交付');
+  assert.ok(button,'an artifact-only Goal has a delivery action');
+  assert.equal(button.props.disabled,false);
+  assert.equal(findButton(flow.render(),'批准套用'),undefined);
+  await button.props.onClick();
+  assert.deepEqual(calls,['accept']);
+  assert.match(content(flow.render()),/交付已接受/);
+  assert.doesNotMatch(content(flow.render()),/預覽套回範圍|原專案尚未套用/);
+  assert.equal(api.canApply(task,{ready:true,objective_id:task.objective_id,approval_version:2,token:reviewToken}),false);
+});
+
+test('a carried artifact is identified by its prior approved version',async()=>{
+  const {mountCard}=await load();
+  const carried={...reportMeta,carried_from_version:1};
+  const task={...mixedTask,artifacts:[carried]};
+  const flow=mountCard({task,act:()=>{}});
+  assert.match(content(flow.render()),/沿用版本 1 的交付物/);
+  task.artifacts=[{...carried,available:false}];
+  assert.doesNotMatch(content(flow.render()),/沿用版本 1 的交付物/);
+});

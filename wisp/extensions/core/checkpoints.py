@@ -75,6 +75,9 @@ def worker_brief(task):
     stage = current(task)
     common = {'read_paths': read_paths(task), 'allowed_paths': allowed_paths(task),
               'allowed_commands': allowed_commands(task)}
+    locked = task.get('locked_spec') or {}
+    if locked.get('artifacts') and not intermediate(task):
+        common.update(artifacts=copy.deepcopy(locked['artifacts']), acceptance=copy.deepcopy(locked['acceptance']))
     if stage is None:
         return {**common, 'objective': task['objective'], 'locked_spec': task.get('locked_spec'),
                 'feedback': task['feedback']}

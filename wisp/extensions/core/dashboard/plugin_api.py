@@ -56,12 +56,16 @@ class Action(BaseModel):
     session_id: str = Field(min_length=1, max_length=256)
     task_id: str = Field(pattern='^[a-f0-9]{32}$')
     version: int = Field(ge=1, strict=True)
-    action: Literal['approve','reject','revise','approve_scope','reject_scope','checkpoint','cancel','accept','check','preview_apply','apply','rollback','project_context','share_project','preview_verify','verify','record_note','update_note','lock_goal','discuss','switch_mode']
+    action: Literal['approve','reject','revise','approve_scope','reject_scope','checkpoint','manual_review','revise_manual','cancel','accept','check','preview_apply','apply','rollback','project_context','share_project','preview_verify','verify','record_note','update_note','lock_goal','discuss','switch_mode']
     mode: Literal['daily','quick_fix','focused_goal','full_goal'] | None = None
     feedback: str = Field(default='', max_length=8000)
     scope: RevisionScope | None = None
     request_id: str = Field(default='', max_length=64)
     decision: Literal['next','adjust','hold'] | None = None
+    review_id: str = Field(default='', max_length=64)
+    review_token: str = Field(default='', max_length=64)
+    verdict: Literal['passed','changes_requested'] | None = None
+    comment: str = Field(default='', max_length=2000)
     allow: StrictBool = False
     preview_token: str = Field(default='', max_length=64, pattern='^([a-f0-9]{64})?$')
     apply_id: str = Field(default='', max_length=32, pattern='^([a-f0-9]{32})?$')
@@ -91,6 +95,19 @@ class Action(BaseModel):
                 raise ValueError('Checkpoint feedback is accepted only for adjustment.')
         elif self.decision is not None:
             raise ValueError('Checkpoint decisions require the checkpoint action.')
+        review_fields = {'review_id', 'review_token', 'verdict', 'comment'}
+        if self.action in ('manual_review', 'revise_manual'):
+            allowed = {'action', 'session_id', 'task_id', 'version', 'review_id', 'review_token'}
+            if self.action == 'manual_review':
+                allowed |= {'verdict', 'comment'}
+                if self.verdict is None:
+                    raise ValueError('A manual review decision requires a verdict.')
+            if self.model_fields_set - allowed:
+                raise ValueError('Unexpected fields for this manual review action.')
+            if not self.review_id.strip() or not re.fullmatch('[a-f0-9]{64}', self.review_token):
+                raise ValueError('A manual review action requires a review ID and token.')
+        elif self.model_fields_set & review_fields:
+            raise ValueError('Manual review fields require a manual review action.')
         return self
 
 
@@ -166,6 +183,18 @@ def task(task_id: str, session_id: str = Query(min_length=1,max_length=256)):
         raise HTTPException(status_code=409,detail=str(error)) from None
 
 
+@router.get('/artifacts')
+def artifact(session_id: str = Query(min_length=1, max_length=256),
+             task_id: str = Query(pattern='^[a-f0-9]{32}$'),
+             version: int = Query(ge=1),
+             path: str = Query(min_length=1, max_length=4096),
+             sha256: str = Query(pattern='^[a-f0-9]{64}$')):
+    try:
+        return get_service().open_artifact(session_id, task_id, version, path, sha256)
+    except (ValueError, OSError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+
+
 @router.post('/action')
 def action(body: Action):
     service=get_service()
@@ -183,6 +212,10 @@ def action(body: Action):
             return service.decide_scope(*args,body.request_id,body.action=='approve_scope')
         if body.action=='checkpoint':
             return service.decide_checkpoint(*args,body.request_id,body.decision,body.feedback)
+        if body.action=='manual_review':
+            return service.decide_manual(*args,body.review_id,body.review_token,body.verdict,body.comment)
+        if body.action=='revise_manual':
+            return service.revise_manual(*args,body.review_id,body.review_token)
         if body.action=='revise':
             if body.scope is None:
                 return service.revise(*args,body.feedback)

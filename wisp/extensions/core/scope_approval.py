@@ -18,7 +18,8 @@ def execution_state(task):
     waiting = {'DRAFT': 'draft', 'PROPOSED': 'development_approval', 'WAITING_APPROVAL': 'test_approval',
                'WAITING_SCOPE_APPROVAL': 'scope_approval', 'SCOPE_APPROVED': 'resume_approved_scope',
                'WAITING_CHECKPOINT': 'checkpoint', 'REVIEW': 'candidate_review', 'ACCEPTED': 'apply_approval'}
-    if (task.get('integration') or {}).get('status') == 'APPLIED':
+    if ((task.get('integration') or {}).get('status') == 'APPLIED'
+            or status == 'ACCEPTED' and (task.get('completion') or {}).get('source_apply_required') is False):
         return {'kind': 'finished', 'waiting_for': None}
     if status in waiting:
         return {'kind': 'waiting', 'waiting_for': waiting[status]}

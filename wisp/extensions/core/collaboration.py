@@ -1,5 +1,8 @@
 """The specification approved on the card and the evidence bound to each check."""
 import copy
+import re
+
+from . import artifacts, manual_reviews
 
 
 QUICK = 'quick_fix'
@@ -14,6 +17,7 @@ MAX_STAGES = 32
 
 def clean_spec(mode, document, commands, allowed_paths=()):
     keys = {'fields', 'acceptance', 'stages'} if mode == 'full_goal' else {'fields', 'acceptance'}
+    keys.add('artifacts')
     if not isinstance(document, dict) or set(document) - keys:
         raise ValueError('INVALID_GOAL_SPEC')
     fields = document.get('fields', {})
@@ -27,13 +31,35 @@ def clean_spec(mode, document, commands, allowed_paths=()):
         return value.strip()
     result = {'fields': {key: text(value) for key, value in fields.items()}, 'acceptance': []}
     ids = {cmd['id'] for cmd in commands}
+    manifest = artifacts.clean_manifest(document.get('artifacts', []), allowed_paths)
+    if 'artifacts' in document:
+        result['artifacts'] = manifest
+    artifact_paths = {entry['path'] for entry in manifest}
+    manual_ids = set()
     for row in criteria:
-        if not isinstance(row, dict) or set(row) != {'steps', 'expected', 'command_id'}:
+        if not isinstance(row, dict):
             raise ValueError('INVALID_GOAL_CRITERION')
-        if not isinstance(row['command_id'], str) or row['command_id'] not in ids:
-            raise ValueError('GOAL_CHECK_NOT_IN_SCOPE')
-        result['acceptance'].append({'steps': text(row['steps']), 'expected': text(row['expected']),
-                                     'command_id': row['command_id']})
+        kind = row.get('type', 'command')
+        if kind == 'manual_review':
+            if set(row) != {'type', 'id', 'steps', 'expected', 'artifact_paths'}:
+                raise ValueError('INVALID_GOAL_CRITERION')
+            ident, paths = row['id'], row['artifact_paths']
+            if (not isinstance(ident, str) or not re.fullmatch(r'[a-z][a-z0-9_-]{0,63}', ident)
+                    or ident in manual_ids or not isinstance(paths, list) or not paths
+                    or any(not isinstance(path, str) or path not in artifact_paths for path in paths)
+                    or len(set(paths)) != len(paths)):
+                raise ValueError('INVALID_GOAL_MANUAL_REVIEW')
+            manual_ids.add(ident)
+            item = {'type': kind, 'id': ident, 'artifact_paths': list(paths)}
+        else:
+            if kind != 'command' or set(row) - {'type'} != {'steps', 'expected', 'command_id'}:
+                raise ValueError('INVALID_GOAL_CRITERION')
+            if not isinstance(row['command_id'], str) or row['command_id'] not in ids:
+                raise ValueError('GOAL_CHECK_NOT_IN_SCOPE')
+            item = {'command_id': row['command_id']}
+            if 'type' in row:
+                item['type'] = 'command'
+        result['acceptance'].append({**item, 'steps': text(row['steps']), 'expected': text(row['expected'])})
     if 'stages' in document:
         stages = document['stages']
         if not isinstance(stages, list) or not 2 <= len(stages) <= MAX_STAGES:
@@ -62,7 +88,7 @@ def clean_spec(mode, document, commands, allowed_paths=()):
 def ready(task):
     document = task.get('spec', {})
     mode = task.get('mode')
-    return bool(mode in FIELDS and task['allowed_paths'] and task['allowed_commands']
+    return bool(mode in FIELDS and (task['allowed_paths'] or document.get('artifacts'))
                 and set(document.get('fields', {})) == set(FIELDS[mode])
                 and document.get('acceptance'))
 
@@ -77,11 +103,32 @@ def results(task):
     commands = {c['id']: c['argv'] for c in task['allowed_commands']}
     rows = []
     for criterion in locked['acceptance']:
+        if criterion.get('type') == 'manual_review':
+            rows.append(manual_reviews.result(task, criterion))
+            continue
         command = criterion['command_id']
         check = checks.get(command)
         status = 'pending' if check is None else 'passed' if check['exit_code'] == 0 else 'failed'
         rows.append({**criterion, 'type': 'command', 'argv': commands[command], 'result': status, 'evidence': copy.deepcopy(check)})
     return rows
+
+
+def require_acceptance(task):
+    version = task['approval_version']
+    fingerprint = task.get('candidate_fingerprint')
+    manual = manual_reviews.criteria(task)
+    checks = {c['id']: c for c in task['checks'] if c['version'] == version and c['fingerprint'] == fingerprint}
+    if (not task['allowed_commands'] and not manual) or any(
+            cmd['id'] not in checks or checks[cmd['id']]['exit_code'] != 0 for cmd in task['allowed_commands']):
+        raise ValueError('CHECKS_REQUIRED')
+    delivered = {row['path'] for row in task.get('artifacts', [])
+                 if row['available'] and row['version'] == version and row['sha256']}
+    if any(row['path'] not in delivered for row in (task.get('locked_spec') or {}).get('artifacts', [])):
+        raise ValueError('ARTIFACT_REQUIRED')
+    decisions = [manual_reviews.result(task, item) for item in manual]
+    if any(row['result'] != 'passed' for row in decisions):
+        raise ValueError('MANUAL_REVIEWS_REQUIRED')
+    return [row['evidence'] for row in decisions]
 
 
 def archive_round(task):
@@ -90,6 +137,10 @@ def archive_round(task):
     task.setdefault('round_history', []).append({
         'round': task.get('round', 1), 'diff': task['diff'], 'changes': list(task['changes']),
         **incremental,
+        **({'artifacts': copy.deepcopy(task['artifacts']),
+            'manual_reviews': [copy.deepcopy(row) for row in task.get('manual_reviews', [])
+                               if row['approval_version'] == task['approval_version']]}
+           if (task.get('locked_spec') or {}).get('artifacts') else {}),
         'checks': copy.deepcopy(task['checks']), 'native_session': task['native_session'],
         'feedback': task['feedback'][-1]['text'] if task['feedback'] else '',
         'approval_version': task['approval_version'], 'fingerprint': task.get('candidate_fingerprint'),

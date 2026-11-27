@@ -85,7 +85,9 @@ def output_mode(original):
 
 
 def candidate_snapshot(root, paths, *, pending_files=()):
-    contents = snapshot(root, paths)
+    if not paths and (not root.is_dir() or root.resolve() != root.absolute()):
+        raise ValueError('CANDIDATE_SCOPE_CHANGED')
+    contents = snapshot(root, paths) if paths else {}
     files = {Path(name) for name, value in contents.items() if value is not None}
     expected = files | {parent for path in files for parent in path.parents if parent != Path('.')}
     actual = {path.relative_to(root) for path in root.rglob('*')}

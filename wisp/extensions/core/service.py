@@ -7,7 +7,7 @@ import time
 import uuid
 
 from .store import Store
-from . import checkpoints
+from . import artifacts, checkpoints, manual_reviews
 from . import collaboration as collab
 from . import workspace as ws
 from . import scope_approval
@@ -177,7 +177,8 @@ class Service:
             require(task['status'] in ('DRAFT','PROPOSED') and not task.get('locked_spec'), 'STATE_CONFLICT')
             if mode != task.get('mode'):
                 old = task.get('spec') or {}
-                task['spec'] = {'fields':{}, 'acceptance': old.get('acceptance', [])}
+                task['spec'] = {'fields':{}, 'acceptance': old.get('acceptance', []),
+                                **({'artifacts': old['artifacts']} if 'artifacts' in old else {})}
             task.update(mode=mode, manual_mode=True, approval_version=version+1)
             task['status'] = ('REJECTED' if mode == 'daily' else 'PROPOSED'
                               if mode == collab.QUICK and task['allowed_paths'] and task['allowed_commands'] else 'DRAFT')
@@ -226,7 +227,8 @@ class Service:
 
     @staticmethod
     def public(task):
-        result = {key: copy.deepcopy(value) for key, value in task.items() if key not in ('baseline', 'baseline_modes', 'review_input', 'scope_seed', 'round_start_files')}
+        result = {key: copy.deepcopy(value) for key, value in task.items() if not key.startswith('_artifact_')
+                  and key not in ('baseline', 'baseline_modes', 'review_input', 'scope_seed', 'round_start_files')}
         for key, default in (('scope_history', []), ('scope_request', None), ('checkpoint', None),
                              ('artifacts', []), ('manual_reviews', [])):
             result.setdefault(key, default)
@@ -332,6 +334,8 @@ class Service:
                 'REJECTED': '提案已拒絕，不會執行。'}.get(state, '核對持久任務狀態。')
         if task.get('error') == 'REQUEST_LIMIT' and state == 'FAILED':
             next_step = '請求額度已用完；保留 Diff，先核對現有成果，不自動重置或重派。'
+        if state == 'ACCEPTED' and (task.get('completion') or {}).get('source_apply_required') is False:
+            next_step = '交付物已驗收，可在原任務卡重新開啟。'
         if applied == 'APPLIED':
             next_step = '已套回本機來源；尚未 Git 提交、推送或部署。'
         elif applied == 'ROLLED_BACK':
@@ -342,6 +346,10 @@ class Service:
         passed = sum(any(c.get('id') == command['id'] and c.get('exit_code') == 0 and
             c.get('version') == task['approval_version'] and fingerprint and c.get('fingerprint') == fingerprint
             for c in task['checks']) for command in task['allowed_commands'])
+        manual = [manual_reviews.result(task, item) for item in manual_reviews.criteria(task)]
+        signed = sum(row['result'] == 'passed' for row in manual)
+        if state == 'REVIEW' and signed < len(manual):
+            next_step = '開啟交付物，逐項簽核或把意見帶回原卡追修。'
         notes = task.get('notes',[])
         pending = [note for note in reversed(notes) if note['status'] in ('active','open')]
         note_summary = [{**{k:copy.deepcopy(v) for k,v in note.items() if k in ('id','kind','status','source','revision')},
@@ -354,6 +362,7 @@ class Service:
                 'updated_at': task['updated_at'], 'source': copy.deepcopy(task['source']),
                 'changed_files': task.get('changes', []),
                 'tests': {'passed': passed, 'required': len(task['allowed_commands'])},
+                **({'manual_acceptance': {'passed': signed, 'required': len(manual)}} if manual else {}),
                 'integration_status': applied, 'next_step': next_step,
                 'notes':note_summary,
                 'notes_truncated':len(pending)>4 or any(note['text_truncated'] for note in note_summary),
@@ -390,7 +399,9 @@ class Service:
         try:
             task = self._active(ident, version)
             if initial:
-                require(ws.snapshot(task['repo'], list(task['baseline'])) == task['baseline'], 'SOURCE_CHANGED')
+                paths = list(task['baseline'])
+                if paths:
+                    require(ws.snapshot(task['repo'], paths) == task['baseline'], 'SOURCE_CHANGED')
                 modes = self.source_modes(task)
                 require(ws.file_modes(task['repo'], task['baseline']) == modes, 'SOURCE_CHANGED')
                 ws.materialize(self.candidate(ident), task['baseline'], modes)
@@ -507,6 +518,12 @@ class Service:
             for path, content in (ws.snapshot(self.candidate(ident), files) if files else {}).items():
                 rows.extend({'path': path, 'line': i + 1, 'text': line[:500]} for i, line in enumerate((content or '').splitlines()) if query.casefold() in line.casefold())
             return {'matches': rows[:80], 'truncated': len(rows) > 80}
+        if action == 'publish_image':
+            def publish(t):
+                require(t['status'] == 'RUNNING' and time.time() < t['deadline'], 'NOT_RUNNING')
+                artifacts.publish_image(t, name, args.get('content'))
+            self.store.update(ident, publish, version=version, event='image-delivered')
+            return {'path': name, 'published': True}
         if action in ('edit', 'replace', 'replace_many'):
             require(name in checkpoints.allowed_paths(task), 'WRITE_NOT_ALLOWED')
             # The SQLite lock also serializes cancellation against writes.
@@ -597,6 +614,8 @@ class Service:
                 t.update(checkpoints.stage_delta(t, after))
                 if t['status'] == 'REVIEW' and t['stage_index'] + 1 < len(t['locked_spec']['stages']):
                     t.update(status=checkpoints.WAITING, checkpoint=checkpoints.receipt(t, version, fingerprint), deadline=None)
+            if t['status'] in ('REVIEW', 'FAILED') and not checkpoints.intermediate(t):
+                artifacts.capture(t, after)
             if code and not success:
                 t['error'] = str(code)[:200]
         return self.store.update(ident, settled, version=version,
@@ -650,24 +669,44 @@ class Service:
         require(t['requests_used'] < t['limits']['max_requests'] + additional and
                 t['seconds_used'] < t['limits']['max_seconds'], 'BUDGET_EXHAUSTED')
 
-    def _begin_revision(self, t, feedback, channel, actor, start_files):
+    def _begin_revision(self, t, feedback, channel, actor, start_files, manual_source=None):
         collab.archive_round(t)
         t['approval_actor'] = self._actor(t, actor)
         t['approval_version'] += 1
         now = time.time()
         t['feedback'].append({'version': t['approval_version'], 'text': feedback,
-                              'source': t['source'], 'channel': channel, 'at': now})
+                              'source': t['source'], 'channel': channel, 'at': now,
+                              **({'manual_review': manual_source} if manual_source else {})})
         if t.get('verification'):
             t.setdefault('verification_history', []).append(t.pop('verification'))
-        t.update(status='RUNNING', checks=[], permissions=[], completion=None, diff='', changes=[],
+        t.update(status='RUNNING', checks=[], permissions=[], completion=None, diff='', changes=[], artifacts=[],
                  round_start_files=start_files, round_diff='', round_changes=[], process_status='STARTING', worker=None, error=None)
         self._resume_clock(t, now)
 
+    def open_artifact(self, session, ident, version, path, digest):
+        task = self.store.load(ident, session)
+        return artifacts.open_preview(task, version, path, digest)
+
+    def decide_manual(self, session, ident, version, review_id, review_token, verdict, comment='', *, actor='human'):
+        require(actor == 'human', 'MANUAL_REVIEW_REQUIRES_HUMAN')
+        def decide(t):
+            require(t['status'] == 'REVIEW' and not checkpoints.intermediate(t), 'STATE_CONFLICT')
+            _, _, fingerprint = self.candidate_state(t)
+            require(fingerprint == t.get('candidate_fingerprint'), 'CANDIDATE_CHANGED')
+            return manual_reviews.record(t, review_id, review_token, verdict, comment)
+        return self.public(self.store.update(ident, decide, session=session, version=version, event='manual-review'))
+
+    def revise_manual(self, session, ident, version, review_id, review_token, *, actor='human'):
+        require(actor == 'human', 'MANUAL_REVIEW_REQUIRES_HUMAN')
+        return self._revise(session, ident, version, '', actor, False, None, (review_id, review_token))
+
     def revise(self, session, ident, version, feedback, *, actor='human', conversation_input=False, scope=None):
-        from . import revision_scope
         require(isinstance(feedback, str) and 0 < len(feedback.strip()) <= 8000, 'FEEDBACK_REQUIRED')
-        feedback = feedback.strip()
-        channel = 'conversation' if conversation_input else 'card'
+        return self._revise(session, ident, version, feedback.strip(), actor, conversation_input, scope, None)
+
+    def _revise(self, session, ident, version, feedback, actor, conversation_input, scope, manual_request):
+        from . import revision_scope
+        channel = 'manual_review' if manual_request else 'conversation' if conversation_input else 'card'
         def revision(t):
             require(t['status'] in ('REVIEW', 'FAILED'), 'STATE_CONFLICT')
             if conversation_input:
@@ -678,20 +717,27 @@ class Service:
                         'REVIEW_INPUT_MISMATCH')
             self._actor(t, actor)
             after, _, fingerprint = self.candidate_state(t)
+            message, source = feedback, None
+            if manual_request:
+                require(t['status'] == 'REVIEW' and not checkpoints.intermediate(t), 'STATE_CONFLICT')
+                require(fingerprint == t.get('candidate_fingerprint'), 'CANDIDATE_CHANGED')
+                message, source = manual_reviews.revision(t, *manual_request)
             staged = checkpoints.current(t) is not None
-            delta = (checkpoints.revision_delta(t, feedback, scope) if staged
-                     else revision_scope.assess(t, feedback, scope))
+            delta = (checkpoints.revision_delta(t, message, scope) if staged
+                     else revision_scope.assess(t, message, scope))
             self._revision_budget(t, delta['additional_requests'])
             t.pop('review_input', None)
             if any(delta[k] for k in ('read_paths', 'allowed_paths', 'allowed_commands', 'additional_requests')):
                 if t.get('candidate_fingerprint'):
                     require(fingerprint == t['candidate_fingerprint'], 'CANDIDATE_CHANGED')
-                scope_approval.propose(t, delta, feedback, channel, after, fingerprint)
+                scope_approval.propose(t, delta, message, channel, after, fingerprint)
+                if source:
+                    t['scope_request']['manual_review'] = source
                 if staged:
                     t['scope_request']['stage_index'] = t['stage_index']
                 return
             self.preflight('development')
-            self._begin_revision(t, feedback, channel, actor, after)
+            self._begin_revision(t, message, channel, actor, after, source)
         task = self.store.update(ident, revision, session=session, version=version,
             event=lambda t: 'scope-requested' if t['status'] == 'WAITING_SCOPE_APPROVAL' else 'revision-approved')
         if task['status'] == 'RUNNING':
@@ -740,7 +786,8 @@ class Service:
                     checkpoints.grant(t, request['added'])
                     if request['channel'] == 'checkpoint':
                         checkpoints.archive(t, 'adjust', request['feedback'], request['actor'])
-                self._begin_revision(t, request['feedback'], request['channel'], request['actor'], after)
+                self._begin_revision(t, request['feedback'], request['channel'], request['actor'], after,
+                                     request.get('manual_review'))
                 t['scope_request'] = None
             task = self.store.update(ident, resume, session=session, version=version,
                 event=lambda t: 'scope-recovery-required' if t['status'] == 'SCOPE_RECOVERY_REQUIRED' else 'approved-scope-resumed')
@@ -754,16 +801,20 @@ class Service:
             require(not checkpoints.intermediate(t), 'CHECKPOINT_DECISION_REQUIRED')
             _, _, fingerprint = self.candidate_state(t)
             require(fingerprint == t.get('candidate_fingerprint'), 'CANDIDATE_CHANGED')
-            require(t['allowed_commands'] and all(any(c['id'] == cmd['id'] and c['version'] == version and c['exit_code'] == 0 and c['fingerprint'] == fingerprint for c in t['checks']) for cmd in t['allowed_commands']), 'CHECKS_REQUIRED')
+            signatures = collab.require_acceptance(t)
             require(not any(r['status'] in ('inflight', 'unknown') for r in t['requests']), 'REQUEST_UNSETTLED')
             verification = t.get('verification') or {}
             verified = (verification.get('status') == 'PASSED' and
                 verification.get('approval_version') == version and verification.get('fingerprint') == fingerprint)
+            delivery = bool(t.get('artifacts'))
+            open_items = [] if delivery and not t['changes'] else ['原始專案尚未套用；其他待決事項請核對執行器摘要。']
             t['status'] = 'ACCEPTED'
             t['completion'] = {'changed_files': t['changes'], 'tests': copy.deepcopy(t['checks']),
+                **({'manual_reviews': signatures} if signatures else {}),
+                **({'artifacts': copy.deepcopy(t['artifacts']), 'source_apply_required': bool(t['changes'])} if delivery else {}),
                 'verification': copy.deepcopy(verification) if verified else None,
                 'execution_outcome': 'operator-verified-candidate' if verified else 'executor-completed',
-                'open_items': ['原始專案尚未套用；其他待決事項請核對執行器摘要。'],
+                'open_items': open_items,
                 'source': {**t['source'], 'objective_id': ident, 'approval_version': version},
                 'decision': self._actor(t, actor) + '-accepted-candidate', 'accepted_at': time.time(), 'source_repo_modified': False}
         return self.public(self.store.update(ident, accept, session=session, version=version, event='accepted'))

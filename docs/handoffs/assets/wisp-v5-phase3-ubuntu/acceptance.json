@@ -1,0 +1,317 @@
+{
+  "mixed_goal": {
+    "base_commit": "6ecf530cd73ccc05660321672c2747ba74b30693",
+    "pids": [
+      1686294,
+      1686453,
+      1686607
+    ],
+    "initial_artifact": {
+      "path": "reports/planner-review.md",
+      "label": "任務計畫診斷報告",
+      "media_type": "text/markdown",
+      "sha256": "cfd99674f2524d176a02fe7c2373d685ab0b6fea8452a6bd8ccd839bf2a629f9",
+      "size": 309,
+      "version": 1,
+      "encoding": "utf-8",
+      "content": "# 任務計畫診斷報告\n\n## 行為變更\n\n任務依賴自己時，規劃器回傳 **SELF_DEPENDENCY**，讓作者可以直接定位錯誤。\n跨任務的循環仍會回報 **CYCLIC_DEPENDENCY**。\n\n## 回歸測試\n\n執行既有的任務規劃器測試套件，檢查循環、未知依賴與路徑邊界。\n"
+    },
+    "final_artifact": {
+      "path": "reports/planner-review.md",
+      "label": "任務計畫診斷報告",
+      "media_type": "text/markdown",
+      "sha256": "12d838a73c61102932e3c177316821c285127aae8e6bdd8cc891199112848d4c",
+      "size": 477,
+      "version": 2,
+      "encoding": "utf-8",
+      "content": "# 任務計畫診斷報告\n\n## 行為變更\n\n任務依賴自己時，規劃器回傳 **SELF_DEPENDENCY**，讓作者可以直接定位錯誤。\n跨任務的循環仍會回報 **CYCLIC_DEPENDENCY**。\n\n## 回歸測試\n\n執行既有的任務規劃器測試套件，檢查循環、未知依賴與路徑邊界。\n\n## 自我依賴範例\n\n若任務 review 的 dependsOn 包含 review，診斷結果是 **SELF_DEPENDENCY**。\n請移除自己的 ID，並保留真正的前置任務。\n"
+    },
+    "synthetic_dispatches": 9,
+    "real_model_requests": 0,
+    "approval_gates": {
+      "before_signoff": 409,
+      "after_changes_requested": 409,
+      "old_token_reused": 409,
+      "fresh_signoff_pending": 409,
+      "all_passed": 200
+    },
+    "sqlite_initial_and_terminal_readbacks_equal": true,
+    "preview_unchanged_during_file_edit": true,
+    "task": {
+      "objective_id": "83668a865406400e98d452bdd9edf2f8",
+      "session_id": "wisp-v5-mixed-goal",
+      "native_session": "ses_de246d1a5ffeXD62acrBxUwKeK",
+      "status": "ACCEPTED",
+      "round": 2,
+      "changes": [
+        "reports/planner-review.md",
+        "src/task-plan.mjs"
+      ],
+      "round_changes": [
+        "reports/planner-review.md"
+      ],
+      "seconds_used": 1.8960649967193604,
+      "candidate_fingerprint": "feb771d6de0f3615913b5c64b1eb36e994da1af764fbc3b41472328047e9edfb",
+      "artifacts": [
+        {
+          "path": "reports/planner-review.md",
+          "label": "任務計畫診斷報告",
+          "media_type": "text/markdown",
+          "version": 2,
+          "available": true,
+          "sha256": "12d838a73c61102932e3c177316821c285127aae8e6bdd8cc891199112848d4c",
+          "size": 477
+        }
+      ],
+      "checks": [
+        {
+          "id": "plan-tests",
+          "version": 2,
+          "fingerprint": "feb771d6de0f3615913b5c64b1eb36e994da1af764fbc3b41472328047e9edfb",
+          "exit_code": 0,
+          "stdout": "TAP version 13\n# Subtest: valid DAG is returned independently from input and host allowlists\nok 1 - valid DAG is returned independently from input and host allowlists\n  ---\n  duration_ms: 2.123579\n  type: 'test'\n  ...\n# Subtest: plan rejects cycle\nok 2 - plan rejects cycle\n  ---\n  duration_ms: 0.297309\n  type: 'test'\n  ...\n# Subtest: plan rejects unknown dependency\nok 3 - plan rejects unknown dependency\n  ---\n  duration_ms: 0.137918\n  type: 'test'\n  ...\n# Subtest: plan rejects duplicate task ID\nok 4 - plan rejects duplicate task ID\n  ---\n  duration_ms: 0.103717\n  type: 'test'\n  ...\n# Subtest: plan rejects more than four tasks\nok 5 - plan rejects more than four tasks\n  ---\n  duration_ms: 0.084614\n  type: 'test'\n  ...\n# Subtest: plan rejects empty task list\nok 6 - plan rejects empty task list\n  ---\n  duration_ms: 0.070341\n  type: 'test'\n  ...\n# Subtest: plan rejects blank goal\nok 7 - plan rejects blank goal\n  ---\n  duration_ms: 0.109761\n  type: 'test'\n  ...\n# Subtest: plan rejects blank instruction\nok 8 - plan rejects blank instruction\n  ---\n  duration_ms: 0.075429\n  type: 'test'\n  ...\n# Subtest: plan rejects wrong schema version\nok 9 - plan rejects wrong schema version\n  ---\n  duration_ms: 0.17962\n  type: 'test'\n  ...\n# Subtest: plan rejects wrong dependency type\nok 10 - plan rejects wrong dependency type\n  ---\n  duration_ms: 0.243311\n  type: 'test'\n  ...\n# Subtest: plan rejects wrong capability type\nok 11 - plan rejects wrong capability type\n  ---\n  duration_ms: 0.109585\n  type: 'test'\n  ...\n# Subtest: plan rejects duplicate dependencies\nok 12 - plan rejects duplicate dependencies\n  ---\n  duration_ms: 0.068783\n  type: 'test'\n  ...\n# Subtest: plan rejects unknown plan permission\nok 13 - plan rejects unknown plan permission\n  ---\n  duration_ms: 0.090278\n  type: 'test'\n  ...\n# Subtest: plan rejects unknown task permission\nok 14 - plan rejects unknown task permission\n  ---\n  duration_ms: 0.061003\n  type: 'test'\n  ...\n# Subtest: plan rejects unlisted write path\nok 15 - plan rejects unlisted write path\n  ---\n  duration_ms: 0.071484\n  type: 'test'\n  ...\n# Subtest: plan rejects unlisted check ID\nok 16 - plan rejects unlisted check ID\n  ---\n  duration_ms: 0.072393\n  type: 'test'\n  ...\n# Subtest: path allowlists use exact portable relative files and reject traversal before matching\nok 17 - path allowlists use exact portable relative files and reject traversal before matching\n  ---\n  duration_ms: 0.736204\n  type: 'test'\n  ...\n# Subtest: maxTasks may narrow but cannot raise the product limit or disable host validation\nok 18 - maxTasks may narrow but cannot raise the product limit or disable host validation\n  ---\n  duration_ms: 0.198153\n  type: 'test'\n  ...\n# Subtest: write declarations require edit capability before routing\nok 19 - write declarations require edit capability before routing\n  ---\n  duration_ms: 0.076713\n  type: 'test'\n  ...\n# Subtest: check declarations require verify capability before routing\nok 20 - check declarations require verify capability before routing\n  ---\n  duration_ms: 0.060894\n  type: 'test'\n  ...\n1..20\n# tests 20\n# suites 0\n# pass 20\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 44.822103\n",
+          "stderr": "",
+          "code": ""
+        }
+      ]
+    },
+    "integration": {
+      "id": "ffd74d7c7d1a4b128e39dc43bb667551",
+      "status": "APPLIED",
+      "files": [
+        "reports/planner-review.md",
+        "src/task-plan.mjs"
+      ],
+      "manifest_sha256": "b266fef7e88e8101710afc65644d3fb32d85e2cc613684fd2d30cfcd6b8a1c52"
+    },
+    "manual_reviews": [
+      {
+        "id": "c1467cfb2abc42f29b45c69f88f09f1f",
+        "review_id": "report-readable",
+        "actor": "human",
+        "at": 1795795006.0803955,
+        "session_id": "wisp-v5-mixed-goal",
+        "round": 1,
+        "verdict": "passed",
+        "comment": "報告段落和診斷用語清楚。",
+        "approval_version": 1,
+        "candidate_fingerprint": "20c8144f58c76c3b4f79ad2c2a89fd28bc150ff48402547f2c8dde08dcc37313",
+        "artifact_sha256": {
+          "reports/planner-review.md": "cfd99674f2524d176a02fe7c2373d685ab0b6fea8452a6bd8ccd839bf2a629f9"
+        }
+      },
+      {
+        "id": "8982acafd6ed4d24b3dbc7b599d66fa3",
+        "review_id": "report-example",
+        "actor": "human",
+        "at": 1795795006.0955486,
+        "session_id": "wisp-v5-mixed-goal",
+        "round": 1,
+        "verdict": "changes_requested",
+        "comment": "請加入一個自我依賴範例，說明把 review 寫進自己的 dependsOn 時會得到哪個診斷。",
+        "approval_version": 1,
+        "candidate_fingerprint": "20c8144f58c76c3b4f79ad2c2a89fd28bc150ff48402547f2c8dde08dcc37313",
+        "artifact_sha256": {
+          "reports/planner-review.md": "cfd99674f2524d176a02fe7c2373d685ab0b6fea8452a6bd8ccd839bf2a629f9"
+        }
+      },
+      {
+        "id": "4d750b59ac5e4248838b41220f58d941",
+        "review_id": "report-readable",
+        "actor": "human",
+        "at": 1795795007.0955422,
+        "session_id": "wisp-v5-mixed-goal",
+        "round": 2,
+        "verdict": "passed",
+        "comment": "",
+        "approval_version": 2,
+        "candidate_fingerprint": "feb771d6de0f3615913b5c64b1eb36e994da1af764fbc3b41472328047e9edfb",
+        "artifact_sha256": {
+          "reports/planner-review.md": "12d838a73c61102932e3c177316821c285127aae8e6bdd8cc891199112848d4c"
+        }
+      },
+      {
+        "id": "f48b49a3849343379a456fe42dd651c0",
+        "review_id": "report-example",
+        "actor": "human",
+        "at": 1795795007.1095176,
+        "session_id": "wisp-v5-mixed-goal",
+        "round": 2,
+        "verdict": "passed",
+        "comment": "範例正確，診斷結果與程式一致。",
+        "approval_version": 2,
+        "candidate_fingerprint": "feb771d6de0f3615913b5c64b1eb36e994da1af764fbc3b41472328047e9edfb",
+        "artifact_sha256": {
+          "reports/planner-review.md": "12d838a73c61102932e3c177316821c285127aae8e6bdd8cc891199112848d4c"
+        }
+      }
+    ],
+    "acceptance_results": [
+      {
+        "command_id": "plan-tests",
+        "type": "command",
+        "steps": "執行規劃器測試",
+        "expected": "20 個案例通過",
+        "argv": [
+          "node",
+          "--test",
+          "test/task-plan.test.mjs"
+        ],
+        "result": "passed"
+      },
+      {
+        "type": "manual_review",
+        "id": "report-readable",
+        "artifact_paths": [
+          "reports/planner-review.md"
+        ],
+        "steps": "開啟報告並檢查可讀性",
+        "expected": "可讀且清楚區分兩種依賴錯誤",
+        "result": "passed"
+      },
+      {
+        "type": "manual_review",
+        "id": "report-example",
+        "artifact_paths": [
+          "reports/planner-review.md"
+        ],
+        "steps": "核對自我依賴範例",
+        "expected": "範例包含自行依賴的任務 ID 與正確診斷",
+        "result": "passed"
+      }
+    ],
+    "revision_feedback": {
+      "version": 2,
+      "text": "請加入一個自我依賴範例，說明把 review 寫進自己的 dependsOn 時會得到哪個診斷。",
+      "source": {
+        "kind": "hermes-conversation",
+        "session_id": "wisp-v5-mixed-goal"
+      },
+      "channel": "manual_review",
+      "at": 1795795006.109067,
+      "manual_review": {
+        "review_id": "report-example",
+        "decision_id": "8982acafd6ed4d24b3dbc7b599d66fa3",
+        "steps": "核對自我依賴範例",
+        "expected": "範例包含自行依賴的任務 ID 與正確診斷",
+        "artifact_paths": [
+          "reports/planner-review.md"
+        ]
+      }
+    },
+    "round_diffs": [
+      "--- /dev/null\n+++ b/reports/planner-review.md\n@@ -0,0 +1,10 @@\n+# 任務計畫診斷報告\n+\n+## 行為變更\n+\n+任務依賴自己時，規劃器回傳 **SELF_DEPENDENCY**，讓作者可以直接定位錯誤。\n+跨任務的循環仍會回報 **CYCLIC_DEPENDENCY**。\n+\n+## 回歸測試\n+\n+執行既有的任務規劃器測試套件，檢查循環、未知依賴與路徑邊界。\n--- a/src/task-plan.mjs\n+++ b/src/task-plan.mjs\n@@ -38,6 +38,7 @@\n   const byId = new Map(plan.tasks.map(task => [task.id, task]));\n   if (byId.size !== plan.tasks.length) fail('DUPLICATE_TASK_ID');\n   for (const task of plan.tasks) {\n+    if (task.dependsOn.includes(task.id)) fail('SELF_DEPENDENCY');\n     if (task.dependsOn.some(id => !byId.has(id))) fail('UNKNOWN_DEPENDENCY');\n   }\n   const active = new Set(), complete = new Set();\n",
+      "--- a/reports/planner-review.md\n+++ b/reports/planner-review.md\n@@ -8,3 +8,8 @@\n ## 回歸測試\n \n 執行既有的任務規劃器測試套件，檢查循環、未知依賴與路徑邊界。\n+\n+## 自我依賴範例\n+\n+若任務 review 的 dependsOn 包含 review，診斷結果是 **SELF_DEPENDENCY**。\n+請移除自己的 ID，並保留真正的前置任務。\n"
+    ],
+    "round_one_checks": [
+      {
+        "id": "plan-tests",
+        "version": 1,
+        "fingerprint": "20c8144f58c76c3b4f79ad2c2a89fd28bc150ff48402547f2c8dde08dcc37313",
+        "exit_code": 0,
+        "stdout": "TAP version 13\n# Subtest: valid DAG is returned independently from input and host allowlists\nok 1 - valid DAG is returned independently from input and host allowlists\n  ---\n  duration_ms: 1.913584\n  type: 'test'\n  ...\n# Subtest: plan rejects cycle\nok 2 - plan rejects cycle\n  ---\n  duration_ms: 0.2968\n  type: 'test'\n  ...\n# Subtest: plan rejects unknown dependency\nok 3 - plan rejects unknown dependency\n  ---\n  duration_ms: 0.137377\n  type: 'test'\n  ...\n# Subtest: plan rejects duplicate task ID\nok 4 - plan rejects duplicate task ID\n  ---\n  duration_ms: 0.104002\n  type: 'test'\n  ...\n# Subtest: plan rejects more than four tasks\nok 5 - plan rejects more than four tasks\n  ---\n  duration_ms: 0.088331\n  type: 'test'\n  ...\n# Subtest: plan rejects empty task list\nok 6 - plan rejects empty task list\n  ---\n  duration_ms: 0.07348\n  type: 'test'\n  ...\n# Subtest: plan rejects blank goal\nok 7 - plan rejects blank goal\n  ---\n  duration_ms: 0.104067\n  type: 'test'\n  ...\n# Subtest: plan rejects blank instruction\nok 8 - plan rejects blank instruction\n  ---\n  duration_ms: 0.075219\n  type: 'test'\n  ...\n# Subtest: plan rejects wrong schema version\nok 9 - plan rejects wrong schema version\n  ---\n  duration_ms: 0.182857\n  type: 'test'\n  ...\n# Subtest: plan rejects wrong dependency type\nok 10 - plan rejects wrong dependency type\n  ---\n  duration_ms: 0.245597\n  type: 'test'\n  ...\n# Subtest: plan rejects wrong capability type\nok 11 - plan rejects wrong capability type\n  ---\n  duration_ms: 0.112784\n  type: 'test'\n  ...\n# Subtest: plan rejects duplicate dependencies\nok 12 - plan rejects duplicate dependencies\n  ---\n  duration_ms: 0.070189\n  type: 'test'\n  ...\n# Subtest: plan rejects unknown plan permission\nok 13 - plan rejects unknown plan permission\n  ---\n  duration_ms: 0.059213\n  type: 'test'\n  ...\n# Subtest: plan rejects unknown task permission\nok 14 - plan rejects unknown task permission\n  ---\n  duration_ms: 0.055314\n  type: 'test'\n  ...\n# Subtest: plan rejects unlisted write path\nok 15 - plan rejects unlisted write path\n  ---\n  duration_ms: 0.072645\n  type: 'test'\n  ...\n# Subtest: plan rejects unlisted check ID\nok 16 - plan rejects unlisted check ID\n  ---\n  duration_ms: 0.069509\n  type: 'test'\n  ...\n# Subtest: path allowlists use exact portable relative files and reject traversal before matching\nok 17 - path allowlists use exact portable relative files and reject traversal before matching\n  ---\n  duration_ms: 0.754383\n  type: 'test'\n  ...\n# Subtest: maxTasks may narrow but cannot raise the product limit or disable host validation\nok 18 - maxTasks may narrow but cannot raise the product limit or disable host validation\n  ---\n  duration_ms: 0.196704\n  type: 'test'\n  ...\n# Subtest: write declarations require edit capability before routing\nok 19 - write declarations require edit capability before routing\n  ---\n  duration_ms: 0.073365\n  type: 'test'\n  ...\n# Subtest: check declarations require verify capability before routing\nok 20 - check declarations require verify capability before routing\n  ---\n  duration_ms: 0.06055\n  type: 'test'\n  ...\n1..20\n# tests 20\n# suites 0\n# pass 20\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 46.046735\n",
+        "stderr": "",
+        "code": ""
+      }
+    ],
+    "cumulative_diff": "--- /dev/null\n+++ b/reports/planner-review.md\n@@ -0,0 +1,15 @@\n+# 任務計畫診斷報告\n+\n+## 行為變更\n+\n+任務依賴自己時，規劃器回傳 **SELF_DEPENDENCY**，讓作者可以直接定位錯誤。\n+跨任務的循環仍會回報 **CYCLIC_DEPENDENCY**。\n+\n+## 回歸測試\n+\n+執行既有的任務規劃器測試套件，檢查循環、未知依賴與路徑邊界。\n+\n+## 自我依賴範例\n+\n+若任務 review 的 dependsOn 包含 review，診斷結果是 **SELF_DEPENDENCY**。\n+請移除自己的 ID，並保留真正的前置任務。\n--- a/src/task-plan.mjs\n+++ b/src/task-plan.mjs\n@@ -38,6 +38,7 @@\n   const byId = new Map(plan.tasks.map(task => [task.id, task]));\n   if (byId.size !== plan.tasks.length) fail('DUPLICATE_TASK_ID');\n   for (const task of plan.tasks) {\n+    if (task.dependsOn.includes(task.id)) fail('SELF_DEPENDENCY');\n     if (task.dependsOn.some(id => !byId.has(id))) fail('UNKNOWN_DEPENDENCY');\n   }\n   const active = new Set(), complete = new Set();\n"
+  },
+  "png_revision": {
+    "task_id": "b341cb31f2984c24bdba699ab163baa4",
+    "native_session": "ses_de246c547ffe3TLp6gD6cHd1XN",
+    "retained": {
+      "path": "review/diagram.png",
+      "label": "Diagram",
+      "media_type": "image/png",
+      "version": 2,
+      "available": true,
+      "sha256": "4ff6ab670a58c14270e034e2090d9a432caa263a14e0a25785386b0c12f880b5",
+      "size": 70,
+      "carried_from_version": 1
+    },
+    "pending_until_reconfirmed": true,
+    "source_changes": [
+      "reports/planner-review.md"
+    ],
+    "synthetic_dispatches": 5,
+    "real_model_requests": 0
+  },
+  "browser": {
+    "viewport": [
+      1440,
+      960
+    ],
+    "pane_width": 380,
+    "browser": "Google Chrome 158.0.8127.88",
+    "source_sha256": {
+      "plugin": "94d7eb4d45e4d0ab3a1321e6e8c0d236c3dbaa460e380301d793d10c75ac89ba",
+      "api": "37ff3c41685198ee0bae62563734823ff832d509e2563111a9cb1ea1ef54013d",
+      "service": "31904695a8c99a4a80c80d2b12ad77e824ee423540c04b0b66a224afcdafcfd2"
+    },
+    "seed_sha256": "fe4f4cc09dcb126c44bf5f9c3df7edd3a66de520f6e2c3865305fa281910059f",
+    "proof_pids": [
+      1683565,
+      1683625,
+      1683783
+    ],
+    "task_id": "93431f22c0f048a791c6d7f922668dcf",
+    "native_session_preserved": true,
+    "result": "ACCEPTED",
+    "comment_durable": true,
+    "all_review_rows_reconfirmed": true,
+    "first_artifact_sha256": "cfd99674f2524d176a02fe7c2373d685ab0b6fea8452a6bd8ccd839bf2a629f9",
+    "final_artifact_sha256": "12d838a73c61102932e3c177316821c285127aae8e6bdd8cc891199112848d4c",
+    "synthetic_dispatches": 4,
+    "real_model_requests": 0,
+    "html": {
+      "heading": "靜態格式驗證",
+      "bold": "保留粗體",
+      "visibleSourceText": true,
+      "hasTruncationNotice": true,
+      "sourceControlBeforeHeading": true,
+      "activeMarkupNodes": 0,
+      "executed": false,
+      "outbound_requests": []
+    },
+    "png": {
+      "width": 96,
+      "height": 54,
+      "alt": "畫面範例",
+      "inline": true,
+      "carried_version_label": true
+    },
+    "proof_boundary": "Actual Ubuntu Chrome, React, production Wisp Workflow, FastAPI, Service, SQLite, and isolated OpenCode worker with synthetic inference. HTML hostile-input and inline PNG checks exercise the renderer only."
+  },
+  "installed_smoke": {
+    "applied_pid": 1687373,
+    "baseline_exit": 1,
+    "synthetic_responses": 4,
+    "model_requests": 0,
+    "reopened_pid": 1687480,
+    "applied_check_exit": 0,
+    "task": {
+      "objective_id": "a9741d167c344406bea61180a62006fa",
+      "native_session": "ses_de246aa42ffeJhkyl6U2rwZ1bc",
+      "candidate_fingerprint": "8295a0048313de7eb51f43d22628a6524a05e532110b8fb4df0d39a82a75ca18",
+      "checks": [
+        {
+          "id": "check-percent",
+          "version": 1,
+          "fingerprint": "8295a0048313de7eb51f43d22628a6524a05e532110b8fb4df0d39a82a75ca18",
+          "exit_code": 0,
+          "stdout": "WISP_SMOKE_CHECK_OK\n",
+          "stderr": "",
+          "code": ""
+        }
+      ]
+    },
+    "integration": {
+      "id": "bff5c839c84b4132b93c1ca210ba3af2",
+      "status": "APPLIED",
+      "files": [
+        "percent.py"
+      ],
+      "manifest_sha256": "06f49845303bbd621d6cc201b01406ea46366e09fa2965579b9f569bcfbcd4ab"
+    }
+  }
+}

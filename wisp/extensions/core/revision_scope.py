@@ -353,6 +353,8 @@ def assess(task, feedback, scope=None):
     approved_reads = set(task['read_paths'])
     approved_writes = set(task['allowed_paths'])
     approved = approved_reads | approved_writes
+    locked = task.get('locked_spec') or {}
+    images = {row['path'] for row in locked.get('artifacts', []) if row['path'].lower().endswith('.png')}
     clauses = []
     for clause in _clauses(feedback):
         unquoted = _QUOTED.sub(lambda match: ' ' * len(match.group()), clause)
@@ -389,9 +391,16 @@ def assess(task, feedback, scope=None):
     for clause, (sources, tests) in zip(clauses, rankings):
         commands_in_clause = list(_prose_commands(clause))
         read_in_clause, write_in_clause = [], []
+        mentions_image = False
         for start, name in _path_mentions(clause):
             actions = list(_ACTION.finditer(clause[:start]))
             name = _safe_name(name)
+            if name in images:
+                # This is a detached Goal output. It never becomes a source file.
+                if task.get('stage_index') is not None and task['stage_index'] + 1 < len(locked['stages']):
+                    raise ValueError('CHECKPOINT_SCOPE_LOCKED')
+                mentions_image = True
+                continue
             action = actions[-1].lastgroup if actions else 'read'
             if action in ('write', 'create'):
                 write_in_clause.append(name)
@@ -408,7 +417,7 @@ def assess(task, feedback, scope=None):
                                    for match in request_matches)
         elif _REQUEST_INTENT.search(clause):
             unparsed_requests += 1
-        if action and not (read_in_clause or write_in_clause or needs_test or commands_in_clause):
+        if action and not (read_in_clause or write_in_clause or mentions_image or needs_test or commands_in_clause):
             scoped_names = planned_writes if edit else planned_reads | planned_writes
             planned = _matches_proposed(scoped_names, clause)
             eligible = [hit for hit in sources if PurePosixPath(hit.path).suffix not in ('.md', '.txt')]
@@ -457,6 +466,8 @@ def assess(task, feedback, scope=None):
         reads.extend(targets(command['argv']))
         commands.append(command)
     ws.commands(old_commands + commands)
+    if images.intersection(reads + writes):
+        raise ValueError('ARTIFACT_IMAGE_MUST_BE_DETACHED')
     writes = list(dict.fromkeys(name for name in writes if name not in approved_writes))
     reads = list(dict.fromkeys(name for name in reads if name not in approved and name not in writes))
     paths = approved | set(reads) | set(writes)

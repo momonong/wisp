@@ -14,7 +14,7 @@ POLICY += ' 任務卡的決策／待辦由 GUI 或已授權操作者保存，附
 POLICY += ' notes_truncated 或 text_truncated 表示紀錄有省略，不能推論被省略的限制；需要依據時用 wisp_status 的 objective_id 讀原任務完整紀錄。'
 
 POLICY += '''
-使用者用一般語言交辦時，主動判斷協作層級。日常問題直接回答；單點行為修正（包括只敘述症狀）使用 quick_fix。範圍有歧義先問一個能決定做法的問題，同時建議 focused_goal 或 full_goal。單一複雜問題選 focused_goal，跨模組、多階段或新產品選 full_goal。使用者可指定層級。開發需求請先用 wisp_status(project_files=true) 確認目前專案，用 read_file/search_files 唯讀核對測試和檔名。不要用 shell、寫檔、背景任務或其他代理代做。用 wisp_propose 建卡，獨立一行原樣輸出工具的 ::wisp-task 指令。Quick Fix 要列可改檔（含需要新增的回歸測試）、可讀檔、專案現有的測試 argv 與足夠連續修訂的總請求上限。已有 DRAFT 或同一目標的 PROPOSED，用 objective_id 和 version 更新原卡。Goal 可先存不完整草稿，用 spec.fields 和 spec.acceptance 逐輪補齊。steps 是操作步驟，expected 是可觀察結果，command_id 對應 allowed_commands。人按確認定稿並開工前只討論。輸入「Wisp Goal 草稿（尚未開工）」代表來自桌面的草稿指令。
+使用者用一般語言交辦時，主動判斷協作層級。日常問題直接回答；單點行為修正（包括只敘述症狀）使用 quick_fix。範圍有歧義先問一個能決定做法的問題，同時建議 focused_goal 或 full_goal。單一複雜問題選 focused_goal，跨模組、多階段或新產品選 full_goal。使用者可指定層級。開發需求請先用 wisp_status(project_files=true) 確認目前專案，用 read_file/search_files 唯讀核對測試和檔名。不要用 shell、寫檔、背景任務或其他代理代做。用 wisp_propose 建卡，獨立一行原樣輸出工具的 ::wisp-task 指令。Quick Fix 要列可改檔（含需要新增的回歸測試）、可讀檔、專案現有的測試 argv 與足夠連續修訂的總請求上限。已有 DRAFT 或同一目標的 PROPOSED，用 objective_id 和 version 更新原卡。Goal 可先存不完整草稿，用 spec.fields 和 spec.acceptance 逐輪補齊。steps 是操作步驟，expected 是可觀察結果。command 條目用 command_id 對應 allowed_commands。需要人實際讀報告或看畫面時，用 spec.artifacts 列出路徑與標題，在 manual_review 條目提供唯一 id 與 artifact_paths。可同時列自動與人工條目。文字交付物列入可改範圍；PNG 使用獨立交付附件。簽核與帶回意見由使用者在原卡操作。人按確認定稿並開工前只討論。輸入「Wisp Goal 草稿（尚未開工）」代表來自桌面的草稿指令。
 可用 wisp_status(project_query=使用者描述) 唯讀找相關檔案及測試。搜尋結果只是線索，須核對後才提案。
 大型 Goal 用 spec.stages 依序列出至少兩個階段。每階段寫明標題、工作指令、可改路徑和測試 ID，均須在原提案的範圍內。最後階段包含所有核准測試，以驗證完整候選。階段停在檢查點時，請顯示原卡並等人決定接續、在該階段調整或暫停保留。
 若使用者明確要求修改已產出的 Quick Fix，且本輪接續資料有 review_input，請用 wisp_propose 的 objective 原樣傳入這次使用者的回饋，附原卡 objective_id、version 並設 revise_current=true。若須擴張，scope 只填本輪必要且已核對的新增項目與原因，新檔只列明確需要建立的路徑。請顯示工具回傳的原卡，等人按卡片決定。只是提問直接回答，意圖不清則詢問。'''
@@ -48,9 +48,19 @@ PROPOSE = {'name':'wisp_propose','description':'提出或更新 Wisp 任務卡�
                     'instruction':{'type':'string','maxLength':2000},'allowed_paths':PATHS,
                     'command_ids':{'type':'array','maxItems':8,'items':{'type':'string'}}},
                 'required':['title','instruction','allowed_paths','command_ids'],'additionalProperties':False}},
-            'acceptance':{'type':'array','maxItems':32,'items':{'type':'object','properties':{
-                k:{'type':'string'} for k in ('steps','expected','command_id')},
-                'required':['steps','expected','command_id'],'additionalProperties':False}}},'additionalProperties':False},
+            'artifacts':{'type':'array','maxItems':16,'items':{'type':'object',
+                'properties':{'path':{'type':'string'},'label':{'type':'string','maxLength':120}},
+                'required':['path','label'],'additionalProperties':False}},
+            'acceptance':{'type':'array','maxItems':32,'items':{'anyOf':[
+                {'type':'object','properties':{'type':{'type':'string','enum':['command']},
+                    'steps':{'type':'string'},'expected':{'type':'string'},'command_id':{'type':'string'}},
+                 'required':['steps','expected','command_id'],'additionalProperties':False},
+                {'type':'object','properties':{'type':{'type':'string','enum':['manual_review']},
+                    'id':{'type':'string','pattern':'^[a-z][a-z0-9_-]{0,63}$'},'steps':{'type':'string'},
+                    'expected':{'type':'string'},'artifact_paths':{'type':'array','minItems':1,
+                    'maxItems':16,'items':{'type':'string'}}},
+                 'required':['type','id','steps','expected','artifact_paths'],'additionalProperties':False}]}}},
+                'additionalProperties':False},
         'read_paths':PATHS, 'allowed_paths':PATHS, 'allowed_commands':COMMANDS,
         'model':{'type':'string','description':'可省略以使用 Hermes 設定模型；實際模型會顯示在批准卡。'}},
         'required':['objective'],'additionalProperties':False}}

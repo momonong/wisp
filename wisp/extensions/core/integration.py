@@ -15,6 +15,7 @@ import tempfile
 import time
 import uuid
 
+from . import collaboration
 from . import workspace as ws
 
 
@@ -70,9 +71,7 @@ def validate_candidate(service, task, version):
     require(not any(r['status'] in ('reserved', 'inflight', 'unknown') for r in task['requests']), 'REQUEST_UNSETTLED')
     after, changes, fingerprint = service.candidate_state(task)
     require(fingerprint == task.get('candidate_fingerprint'), 'CANDIDATE_CHANGED')
-    require(task['allowed_commands'] and all(any(c['id'] == cmd['id'] and c['version'] == version
-        and c['exit_code'] == 0 and c['fingerprint'] == fingerprint for c in task['checks'])
-        for cmd in task['allowed_commands']), 'CHECKS_REQUIRED')
+    collaboration.require_acceptance(task)
     require(changes, 'NO_ALLOWED_CHANGES')
     return after, changes
 
