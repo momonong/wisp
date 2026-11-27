@@ -1,0 +1,24 @@
+Core Python
+Ran 208 tests in 26.065s
+
+OK
+
+Desktop / SDK / CLI
+# tests 50
+# suites 0
+# pass 50
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 941.296668
+
+Launcher Python
+Ran 61 tests in 2.015s
+
+OK (skipped=28)
+
+Installed profile smoke
+Apply APPLIED 27a4e04ee6034e6cb1956cd28b733952
+Reopen task=ba46d53cf6994a619e4e4bac154f5a49 state=APPLIED check_exit=0
+WISP_SMOKE_OK synthetic_responses=4 model_requests=0

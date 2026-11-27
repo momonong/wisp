@@ -22,7 +22,32 @@ class Store:
             conn.execute('CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, task TEXT NOT NULL, at REAL NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL)')
             conn.execute('CREATE TABLE IF NOT EXISTS project_sharing (repo TEXT PRIMARY KEY, body TEXT NOT NULL)')
             conn.execute('CREATE TABLE IF NOT EXISTS task_notes (task TEXT NOT NULL, note_id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(task,note_id))')
+            conn.execute('CREATE TABLE IF NOT EXISTS worker_pulse (task TEXT PRIMARY KEY, version INTEGER NOT NULL, pid INTEGER NOT NULL, observed REAL NOT NULL)')
+            if conn.execute('PRAGMA user_version').fetchone()[0] == 0:
+                self._upgrade_waiting_clocks(conn)
+                conn.execute('PRAGMA user_version=1')
         os.chmod(self.db, 0o600)
+
+    @staticmethod
+    def _upgrade_waiting_clocks(conn):
+        # v4 kept the deadline live during an approval. Use the recorded request time,
+        # never the current time: an old permission may have waited overnight.
+        from . import execution_clock
+        rows = conn.execute("SELECT id,body FROM tasks WHERE json_extract(body,'$.status')='WAITING_APPROVAL' "
+                            "AND json_type(body,'$.active_since') IS NULL").fetchall()
+        for ident, body in rows:
+            task = json.loads(body)
+            event = conn.execute("SELECT at FROM events WHERE task=? AND kind='check-awaiting-approval' "
+                                 "AND json_extract(body,'$.version')=? ORDER BY seq DESC LIMIT 1",
+                                 (ident, task['approval_version'])).fetchone()
+            stopped_at = event[0] if event else task.get('started_at')
+            if stopped_at is not None:
+                task['status'] = 'RUNNING'
+                execution_clock.freeze(task, stopped_at)
+                task['status'] = 'WAITING_APPROVAL'
+            else:
+                task.update(active_since=None, deadline=None)
+            conn.execute('UPDATE tasks SET body=? WHERE id=?', (json.dumps(task), ident))
 
     @contextmanager
     def connection(self):
@@ -46,6 +71,8 @@ class Store:
             if conn.execute("SELECT 1 FROM tasks WHERE session=? AND json_extract(body,'$.status')='DRAFT' LIMIT 1",
                             (task['session_id'],)).fetchone():
                 raise ValueError('UPDATE_EXISTING_DRAFT')
+            if self._waiting_checkpoint(conn, task['session_id']):
+                raise ValueError('CHECKPOINT_DECISION_REQUIRED')
             if self._scope_waiter(conn, task['session_id']):
                 raise ValueError('SCOPE_DECISION_PENDING')
             conn.execute('INSERT INTO tasks VALUES (?,?,?)', (task['objective_id'], task['session_id'], json.dumps(task)))
@@ -103,6 +130,16 @@ class Store:
         with self.connection() as conn:
             return self._scope_waiter(conn, session)
 
+    @staticmethod
+    def _waiting_checkpoint(conn, session):
+        row = conn.execute("SELECT id FROM tasks WHERE session=? AND json_extract(body,'$.status')='WAITING_CHECKPOINT' "
+                           "LIMIT 1", (session,)).fetchone()
+        return row[0] if row else None
+
+    def open_checkpoint(self, session):
+        with self.connection() as conn:
+            return self._waiting_checkpoint(conn, session)
+
     def events(self, ident, session):
         with self.connection() as conn:
             self._load(conn, ident, session)
@@ -131,6 +168,19 @@ class Store:
             self.event(conn, ident, event, {'version': version, 'note_id': note_id, 'note_revision': value['revision'],
                 'status': value['status'], 'previous_status': previous_status, 'channel': value['last_updated_source']['channel']})
             return value
+
+    def observe_worker(self, ident, version, pid, observed):
+        # A compact receipt avoids rewriting the candidate baseline on every heartbeat.
+        with self.connection() as conn:
+            conn.execute("INSERT OR REPLACE INTO worker_pulse SELECT id,?,?,? FROM tasks WHERE id=? "
+                         "AND json_extract(body,'$.approval_version')=? AND json_extract(body,'$.worker.pid')=? "
+                         "AND json_extract(body,'$.status')='RUNNING'", (version, pid, observed, ident, version, pid))
+
+    def last_worker_observation(self, ident, version, pid):
+        with self.connection() as conn:
+            row = conn.execute('SELECT observed FROM worker_pulse WHERE task=? AND version=? AND pid=?',
+                               (ident, version, pid)).fetchone()
+        return row[0] if row else None
 
     def usage_rows(self, session):
         # All of this session's history, not just the most recent 50 cards.

@@ -56,11 +56,12 @@ class Action(BaseModel):
     session_id: str = Field(min_length=1, max_length=256)
     task_id: str = Field(pattern='^[a-f0-9]{32}$')
     version: int = Field(ge=1, strict=True)
-    action: Literal['approve','reject','revise','approve_scope','reject_scope','cancel','accept','check','preview_apply','apply','rollback','project_context','share_project','preview_verify','verify','record_note','update_note','lock_goal','discuss','switch_mode']
+    action: Literal['approve','reject','revise','approve_scope','reject_scope','checkpoint','cancel','accept','check','preview_apply','apply','rollback','project_context','share_project','preview_verify','verify','record_note','update_note','lock_goal','discuss','switch_mode']
     mode: Literal['daily','quick_fix','focused_goal','full_goal'] | None = None
     feedback: str = Field(default='', max_length=8000)
     scope: RevisionScope | None = None
     request_id: str = Field(default='', max_length=64)
+    decision: Literal['next','adjust','hold'] | None = None
     allow: StrictBool = False
     preview_token: str = Field(default='', max_length=64, pattern='^([a-f0-9]{64})?$')
     apply_id: str = Field(default='', max_length=32, pattern='^([a-f0-9]{32})?$')
@@ -71,7 +72,7 @@ class Action(BaseModel):
     note_status: Literal['open','done','withdrawn'] = 'open'
 
     @model_validator(mode='after')
-    def validate_scope_action(self):
+    def validate_review_action(self):
         if self.scope is not None and self.action != 'revise':
             raise ValueError('Scope proposals are only accepted when requesting a revision.')
         if self.action in ('approve_scope', 'reject_scope'):
@@ -79,6 +80,17 @@ class Action(BaseModel):
                 raise ValueError('A scope decision accepts only its request ID.')
             if not re.fullmatch('[a-f0-9]{32}', self.request_id):
                 raise ValueError('A scope decision requires a valid request ID.')
+        if self.action == 'checkpoint':
+            if self.model_fields_set - {'session_id', 'task_id', 'version', 'action', 'request_id', 'decision', 'feedback'}:
+                raise ValueError('A checkpoint decision accepts only its request ID, decision, and adjustment feedback.')
+            if not re.fullmatch('[a-f0-9]{32}', self.request_id) or self.decision is None:
+                raise ValueError('A checkpoint decision requires a valid request ID and decision.')
+            if self.decision == 'adjust' and not self.feedback.strip():
+                raise ValueError('Adjusting the current stage requires feedback.')
+            if self.decision != 'adjust' and 'feedback' in self.model_fields_set:
+                raise ValueError('Checkpoint feedback is accepted only for adjustment.')
+        elif self.decision is not None:
+            raise ValueError('Checkpoint decisions require the checkpoint action.')
         return self
 
 
@@ -169,6 +181,8 @@ def action(body: Action):
             return service.decide_check(*args,body.request_id,body.allow)
         if body.action in ('approve_scope', 'reject_scope'):
             return service.decide_scope(*args,body.request_id,body.action=='approve_scope')
+        if body.action=='checkpoint':
+            return service.decide_checkpoint(*args,body.request_id,body.decision,body.feedback)
         if body.action=='revise':
             if body.scope is None:
                 return service.revise(*args,body.feedback)

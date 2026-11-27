@@ -16,6 +16,7 @@ POLICY += ' notes_truncated 或 text_truncated 表示紀錄有省略，不能推
 POLICY += '''
 使用者用一般語言交辦時，主動判斷協作層級。日常問題直接回答；單點行為修正（包括只敘述症狀）使用 quick_fix。範圍有歧義先問一個能決定做法的問題，同時建議 focused_goal 或 full_goal。單一複雜問題選 focused_goal，跨模組、多階段或新產品選 full_goal。使用者可指定層級。開發需求請先用 wisp_status(project_files=true) 確認目前專案，用 read_file/search_files 唯讀核對測試和檔名。不要用 shell、寫檔、背景任務或其他代理代做。用 wisp_propose 建卡，獨立一行原樣輸出工具的 ::wisp-task 指令。Quick Fix 要列可改檔（含需要新增的回歸測試）、可讀檔、專案現有的測試 argv 與足夠連續修訂的總請求上限。已有 DRAFT 或同一目標的 PROPOSED，用 objective_id 和 version 更新原卡。Goal 可先存不完整草稿，用 spec.fields 和 spec.acceptance 逐輪補齊。steps 是操作步驟，expected 是可觀察結果，command_id 對應 allowed_commands。人按確認定稿並開工前只討論。輸入「Wisp Goal 草稿（尚未開工）」代表來自桌面的草稿指令。
 可用 wisp_status(project_query=使用者描述) 唯讀找相關檔案及測試。搜尋結果只是線索，須核對後才提案。
+大型 Goal 用 spec.stages 依序列出至少兩個階段。每階段寫明標題、工作指令、可改路徑和測試 ID，均須在原提案的範圍內。最後階段包含所有核准測試，以驗證完整候選。階段停在檢查點時，請顯示原卡並等人決定接續、在該階段調整或暫停保留。
 若使用者明確要求修改已產出的 Quick Fix，且本輪接續資料有 review_input，請用 wisp_propose 的 objective 原樣傳入這次使用者的回饋，附原卡 objective_id、version 並設 revise_current=true。若須擴張，scope 只填本輪必要且已核對的新增項目與原因，新檔只列明確需要建立的路徑。請顯示工具回傳的原卡，等人按卡片決定。只是提問直接回答，意圖不清則詢問。'''
 
 POLICY += '''
@@ -42,6 +43,11 @@ PROPOSE = {'name':'wisp_propose','description':'提出或更新 Wisp 任務卡�
         'spec':{'type':'object','properties':{
             'fields':{'type':'object','properties':{k:{'type':'string'} for keys in collaboration.FIELDS.values() for k in keys},
                       'description':'focused_goal: boundary/scope/approach。full_goal: audience/deliverable/architecture/interface/milestones/stop_conditions。只填已釐清欄位。','additionalProperties':False},
+            'stages':{'type':'array','minItems':2,'maxItems':collaboration.MAX_STAGES,'items':{
+                'type':'object','properties':{'title':{'type':'string','maxLength':120},
+                    'instruction':{'type':'string','maxLength':2000},'allowed_paths':PATHS,
+                    'command_ids':{'type':'array','maxItems':8,'items':{'type':'string'}}},
+                'required':['title','instruction','allowed_paths','command_ids'],'additionalProperties':False}},
             'acceptance':{'type':'array','maxItems':32,'items':{'type':'object','properties':{
                 k:{'type':'string'} for k in ('steps','expected','command_id')},
                 'required':['steps','expected','command_id'],'additionalProperties':False}}},'additionalProperties':False},
@@ -101,6 +107,8 @@ def propose(args, **kwargs):
         service = get_service()
         if _scope_waiting(service, session):
             raise ValueError('SCOPE_DECISION_REQUIRED')
+        if _checkpoint_waiting(service, session):
+            raise ValueError('CHECKPOINT_DECISION_REQUIRED')
         ident = args.get('objective_id')
         version = args.get('version')
         if ident is not None and (type(version) is not int or version < 1):
@@ -159,6 +167,10 @@ def _scope_waiting(service, session):
     return isinstance(service.store.open_scope_decision(session), str)
 
 
+def _checkpoint_waiting(service, session):
+    return isinstance(service.store.open_checkpoint(session), str)
+
+
 def protect_draft(tool_name='', **kwargs):
     if handoff.is_direct_call(tool_name, kwargs.get('args')):
         return {'action':'block','message':'請用 wisp_agy_handoff 準備目標文件，讓使用者親自交給官方 agy。'}
@@ -178,6 +190,8 @@ def protect_draft(tool_name='', **kwargs):
         service = get_service()
         if _scope_waiting(service, session):
             return {'action':'block','message':'請在原任務卡決定擴張範圍，再繼續開發。'}
+        if _checkpoint_waiting(service, session):
+            return {'action':'block','message':'請在原任務卡決定階段檢查點，再繼續開發。'}
         if tool_name in ('wisp_gmail','wisp_propose','wisp_agy_handoff'):
             return None
         if not service.store.open_draft(session):
@@ -211,6 +225,8 @@ def recall(**kwargs):
         if context:
             return context
         service = get_service()
+        if entered_draft and _checkpoint_waiting(service, session):
+            return {'action':'block','message':'請在原任務卡決定階段檢查點，再另外開工。'}
         if entered_draft and not service.store.open_draft(session):
             provider, model, effort = current_development_route()
             try:

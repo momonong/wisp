@@ -7,9 +7,11 @@ import time
 import uuid
 
 from .store import Store
+from . import checkpoints
 from . import collaboration as collab
 from . import workspace as ws
 from . import scope_approval
+from . import execution_clock
 from .provider import OPENAI_REASONING_EFFORTS, OpenAIAPITransport, supports_provider
 from .platform_support import assess, require_ready
 
@@ -121,15 +123,18 @@ class Service:
             'source': copy.deepcopy(source),
             'status': 'PROPOSED', 'baseline': before, 'baseline_modes': ws.file_modes(repo, before),
             'created_at': time.time(), 'updated_at': time.time(),
-            'requests_used': 0, 'requests': [], 'seconds_used': 0, 'checks': [], 'permissions': [], 'completion': None,
+            'requests_used': 0, 'requests': [], 'seconds_used': 0, 'active_since': None, 'deadline': None, 'checks': [], 'permissions': [], 'completion': None,
             'native_session': None, 'feedback': [], 'diff': '', 'changes': [], 'process_status': None,
             'route': {'executor': 'opencode', 'reason': '跨檔案開發：完整目標交接一次，Hermes 保留對話入口。'}}
         if effort is not None:
             task['reasoning_effort'] = effort
         task.update(mode=mode, round=1, round_history=[], scope_history=[], scope_request=None,
                     checkpoint=None, artifacts=[], manual_reviews=[])
+        if mode == 'full_goal':
+            task['route']['reason'] = '按定稿階段交辦 OpenCode，每個檢查點回到原對話等候你的決定。'
         if is_goal:
-            task.update(status='DRAFT', spec=collab.clean_spec(mode, brief.get('spec', {}), task['allowed_commands']))
+            task.update(status='DRAFT', spec=collab.clean_spec(mode, brief.get('spec', {}),
+                        task['allowed_commands'], task['allowed_paths']))
         return task
 
     def propose(self, session_id, cwd, brief, *, source=None):
@@ -228,7 +233,10 @@ class Service:
         if task.get('round', 1) == 1:
             result.update(round_diff=task['diff'], round_changes=list(task['changes']))
         result['execution_state'] = scope_approval.execution_state(task)
+        result['execution_seconds'] = execution_clock.used(task)
         result['spec_ready'] = collab.ready(task)
+        if task['status'] == 'DRAFT' and task.get('mode') == 'full_goal' and result['spec_ready']:
+            result['spec']['stages'] = checkpoints.stage_plan(task, task['spec'])
         result['acceptance_results'] = collab.results(task)
         if needs_reverification(task):
             result['verification_upgrade_required'] = True
@@ -313,6 +321,7 @@ class Service:
                 'WAITING_SCOPE_APPROVAL': '核對新增路徑、測試與額度，決定是否批准擴張。',
                 'SCOPE_APPROVED': '擴張已批准，可從原候選接續。',
                 'SCOPE_RECOVERY_REQUIRED': '候選檔案和批准時不同。可繼續討論，核對候選後再接續。',
+                'WAITING_CHECKPOINT': '核對階段候選與測試，在原任務卡決定接續或調整。',
                 'VERIFYING': '正在離線驗證候選，不會呼叫模型。',
                 'WAITING_APPROVAL': '核對並批准或拒絕驗收命令。', 'REVIEW': '核對 Diff 與測試，再接受候選或退回修正。',
                 'ACCEPTED': '候選已接受；預覽來源差異，再決定是否套回專案。',
@@ -340,7 +349,7 @@ class Service:
             'text_truncated':len(note['text'])>280} for note in pending[:4]]
         return {'objective_id': task['objective_id'], 'objective': task['objective'][:500],
                 'mode': task.get('mode',collab.QUICK), 'round':task.get('round',1), 'spec_ready':collab.ready(task),
-                'status': state, 'execution_state': scope_approval.execution_state(task), 'approval_version': task['approval_version'],
+                'status': state, 'execution_state': scope_approval.execution_state(task), 'execution_seconds': execution_clock.used(task), 'approval_version': task['approval_version'],
                 'requests_used': task['requests_used'], 'max_requests': task['limits']['max_requests'],
                 'updated_at': task['updated_at'], 'source': copy.deepcopy(task['source']),
                 'changed_files': task.get('changes', []),
@@ -373,7 +382,7 @@ class Service:
     def _active(self, ident, version):
         task = self.store.load(ident)
         require(task['approval_version'] == version, 'VERSION_CONFLICT')
-        require(task['status'] in ACTIVE, 'NOT_RUNNING')
+        require(task['status'] == 'RUNNING', 'NOT_RUNNING')
         require(time.time() < task['deadline'], 'TASK_DEADLINE')
         return task
 
@@ -390,6 +399,8 @@ class Service:
             self.launch(self.store.load(ident))
         except Exception as error:
             def failed(t):
+                if t['status'] in ACTIVE | {'CANCEL_REQUESTED'}:
+                    self._settle_development_time(t)
                 if t['status'] == 'CANCEL_REQUESTED':
                     t.update(status='PROCESS_TERMINATED', process_status='PROCESS_TERMINATED')
                 elif t['status'] in ACTIVE:
@@ -416,13 +427,18 @@ class Service:
             if lock:
                 require(t['status'] == 'DRAFT', 'STATE_CONFLICT')
                 require(collab.ready(t), 'GOAL_SPEC_INCOMPLETE')
-                t.update(locked_spec=copy.deepcopy(t['spec']), locked_version=version, locked_at=time.time())
+                spec = collab.clean_spec(t['mode'], t['spec'], t['allowed_commands'], t['allowed_paths'])
+                if t['mode'] == 'full_goal':
+                    spec['stages'] = checkpoints.stage_plan(t, spec)
+                    t.update(stage_index=0, checkpoint_history=[], stage_diff='', stage_changes=[])
+                t.update(locked_spec=spec, locked_version=version, locked_at=time.time())
             else:
                 require(t['status'] == 'PROPOSED' and t.get('mode', collab.QUICK) == collab.QUICK, 'STATE_CONFLICT')
             self._actor(t, actor)
             self.preflight('development')
             t['original_scope'] = scope_approval.current(t)
-            t.update(approval_actor=self._actor(t, actor), status='RUNNING', started_at=time.time(), deadline=time.time() + t['limits']['max_seconds'], process_status='STARTING')
+            t.update(approval_actor=self._actor(t, actor), status='RUNNING', process_status='STARTING')
+            self._resume_clock(t)
         self.store.update(ident, approved, session=session, version=version, event='goal-locked' if lock else 'approved')
         self._start(ident, version, initial=True)
         return self.snapshot(session, ident)
@@ -468,8 +484,7 @@ class Service:
     def budget(self, ident, version):
         task = self.store.load(ident)
         require(task['approval_version'] == version, 'VERSION_CONFLICT')
-        seconds = (task['limits']['max_seconds'] - task['seconds_used'] if task.get('deadline') is None
-                   else task['deadline'] - time.time())
+        seconds = task['limits']['max_seconds'] - execution_clock.used(task)
         return {'requests_used': task['requests_used'], 'max_requests': task['limits']['max_requests'],
             'requests_remaining': max(0, task['limits']['max_requests'] - task['requests_used']),
             'seconds_remaining': max(0, int(seconds))}
@@ -479,21 +494,25 @@ class Service:
         require(task['status'] == 'RUNNING', 'NOT_RUNNING')
         action = args.get('action'); name = args.get('path')
         if action == 'read':
-            require(name in task['baseline'], 'READ_NOT_ALLOWED')
+            readable = checkpoints.read_paths(task) if checkpoints.current(task) is not None else task['baseline']
+            require(name in readable, 'READ_NOT_ALLOWED')
             return {'path': name, 'content': ws.read(self.candidate(ident), name)}
         if action == 'search':
             query = args.get('query')
             require(isinstance(query, str) and 0 < len(query) <= 200, 'INVALID_QUERY')
-            require(name is None or name in task['baseline'], 'READ_NOT_ALLOWED')
+            readable = checkpoints.read_paths(task) if checkpoints.current(task) is not None else list(task['baseline'])
+            require(name is None or name in readable, 'READ_NOT_ALLOWED')
             rows = []
-            for path, content in ws.snapshot(self.candidate(ident), [name] if name is not None else list(task['baseline'])).items():
+            files = [name] if name is not None else readable
+            for path, content in (ws.snapshot(self.candidate(ident), files) if files else {}).items():
                 rows.extend({'path': path, 'line': i + 1, 'text': line[:500]} for i, line in enumerate((content or '').splitlines()) if query.casefold() in line.casefold())
             return {'matches': rows[:80], 'truncated': len(rows) > 80}
         if action in ('edit', 'replace', 'replace_many'):
-            require(name in task['allowed_paths'], 'WRITE_NOT_ALLOWED')
+            require(name in checkpoints.allowed_paths(task), 'WRITE_NOT_ALLOWED')
             # The SQLite lock also serializes cancellation against writes.
             def edit(t):
                 require(t['status'] == 'RUNNING' and time.time() < t['deadline'], 'NOT_RUNNING')
+                require(name in checkpoints.allowed_paths(t), 'WRITE_NOT_ALLOWED')
                 before = ws.snapshot(self.candidate(ident), list(t['baseline']))
                 content = args.get('content')
                 if action in ('replace', 'replace_many'):
@@ -520,21 +539,25 @@ class Service:
         request = {'id': uuid.uuid4().hex, 'command_id': command_id, 'version': version, 'decision': 'pending'}
         def pending(t):
             require(t['status'] == 'RUNNING' and time.time() < t['deadline'], 'NOT_RUNNING')
-            command = next((c for c in t['allowed_commands'] if c['id'] == command_id), None)
+            command = next((c for c in checkpoints.allowed_commands(t) if c['id'] == command_id), None)
             require(command is not None, 'COMMAND_NOT_ALLOWED')
             request['argv'] = command['argv']
-            t['permissions'].append(request.copy()); t['status'] = 'WAITING_APPROVAL'
+            request['requested_at'] = time.time()
+            self._settle_development_time(t, request['requested_at'])
+            t['permissions'].append(request.copy())
+            t['status'] = 'WAITING_APPROVAL'
         self.store.update(ident, pending, version=version, event='check-awaiting-approval')
         return request
 
     def decide_check(self, session, ident, version, request_id, allow, *, actor='human'):
         require(type(allow) is bool, 'INVALID_DECISION')
         def decide(t):
-            require(t['status'] == 'WAITING_APPROVAL' and time.time() < t['deadline'], 'STATE_CONFLICT')
+            require(t['status'] == 'WAITING_APPROVAL', 'STATE_CONFLICT')
             request = next((p for p in t['permissions'] if p['id'] == request_id and p['version'] == version), None)
             require(request is not None and request['decision'] == 'pending', 'PERMISSION_NOT_PENDING')
             request['decision_actor'] = self._actor(t, actor)
             request['decision'] = 'allowed' if allow else 'denied'
+            self._resume_clock(t)
             t['status'] = 'RUNNING'
         return self.public(self.store.update(ident, decide, session=session, version=version, event='check-decision'))
 
@@ -544,7 +567,7 @@ class Service:
     def record_check(self, ident, version, command_id, result, *, tested_fingerprint=None):
         def record(t):
             require(t['status'] in ('RUNNING', 'REVIEW'), 'NOT_RUNNING')
-            require(any(c['id'] == command_id for c in t['allowed_commands']), 'COMMAND_NOT_ALLOWED')
+            require(any(c['id'] == command_id for c in checkpoints.allowed_commands(t)), 'COMMAND_NOT_ALLOWED')
             _, _, fingerprint = self.candidate_state(t)
             require(tested_fingerprint is None or tested_fingerprint == fingerprint, 'CHECK_CHANGED_CANDIDATE')
             t['checks'] = [c for c in t['checks'] if c['id'] != command_id]
@@ -553,9 +576,13 @@ class Service:
                 'stderr': result.get('stderr', '')[:16000], 'code': result.get('code', '')})
         self.store.update(ident, record, version=version, event='check-result')
 
+    _settle_development_time = staticmethod(execution_clock.freeze)
+    _resume_clock = staticmethod(execution_clock.resume)
+
     def settle(self, ident, version, *, native_session, text, success, code=None):
         def settled(t):
             require(t['status'] in ACTIVE | {'CANCEL_REQUESTED'}, 'STATE_CONFLICT')
+            self._settle_development_time(t)
             after, changes, fingerprint = self.candidate_state(t)
             t.update(self.round_diff_fields(t, after))
             unknown = any(r['status'] in ('inflight', 'unknown') for r in t['requests'])
@@ -565,11 +592,57 @@ class Service:
                 t['status'] = 'TERMINATION_UNKNOWN' if unknown else 'REVIEW' if success else 'FAILED'
             t.update(native_session=native_session or t['native_session'], summary=str(text)[:8000],
                 diff=ws.diff(t['baseline'], after), changes=changes,
-                candidate_fingerprint=fingerprint, process_status='PROCESS_TERMINATED',
-                seconds_used=t['seconds_used'] + max(0, time.time() - t['started_at']))
+                candidate_fingerprint=fingerprint, process_status='PROCESS_TERMINATED')
+            if checkpoints.current(t) is not None:
+                t.update(checkpoints.stage_delta(t, after))
+                if t['status'] == 'REVIEW' and t['stage_index'] + 1 < len(t['locked_spec']['stages']):
+                    t.update(status=checkpoints.WAITING, checkpoint=checkpoints.receipt(t, version, fingerprint), deadline=None)
             if code and not success:
                 t['error'] = str(code)[:200]
-        return self.store.update(ident, settled, version=version, event='executor-settled')
+        return self.store.update(ident, settled, version=version,
+            event=lambda t: 'checkpoint-ready' if t['status'] == checkpoints.WAITING else 'executor-settled')
+
+    def decide_checkpoint(self, session, ident, version, checkpoint_id, decision, feedback='', *, actor='human'):
+        require(actor == 'human', 'CHECKPOINT_REQUIRES_HUMAN')
+        require(isinstance(checkpoint_id, str) and checkpoint_id and
+                decision in ('next', 'adjust', 'hold'), 'INVALID_DECISION')
+        require(isinstance(feedback, str) and len(feedback) <= 8000 and
+                bool(feedback.strip()) == (decision == 'adjust'), 'CHECKPOINT_FEEDBACK_REQUIRED')
+        feedback = feedback.strip()
+        def decide(t):
+            require(t['status'] == checkpoints.WAITING and checkpoints.current(t) is not None, 'STATE_CONFLICT')
+            receipt = t['checkpoint']
+            require(receipt['id'] == checkpoint_id, 'CHECKPOINT_MISMATCH')
+            if decision == 'hold':
+                if receipt['held']:
+                    return False
+                t['checkpoint'] = {**receipt, 'held': True, 'held_at': time.time()}
+                t['approval_version'] += 1
+                return
+            if decision == 'next':
+                require(receipt['checks_ready'], 'CHECKPOINT_CHECKS_REQUIRED')
+            after, _, fingerprint = self.candidate_state(t)
+            require(fingerprint == receipt['candidate_fingerprint'], 'CANDIDATE_CHANGED')
+            require(t['native_session'] and t['native_session'] == receipt['native_session']
+                    and t['process_status'] == 'PROCESS_TERMINATED', 'CHECKPOINT_SESSION_UNSETTLED')
+            if decision == 'adjust':
+                delta = checkpoints.revision_delta(t, feedback)
+                self._revision_budget(t, delta['additional_requests'])
+                if any(delta[key] for key in ('read_paths', 'allowed_paths', 'allowed_commands', 'additional_requests')):
+                    scope_approval.propose(t, delta, feedback, 'checkpoint', after, fingerprint)
+                    t['scope_request']['stage_index'] = t['stage_index']
+                    return
+            self._revision_budget(t)
+            self.preflight('development')
+            checkpoints.archive(t, decision, feedback, actor)
+            if decision == 'next':
+                t['stage_index'] += 1
+            self._begin_revision(t, feedback, 'checkpoint', actor, after)
+        task = self.store.update(ident, decide, session=session, version=version,
+            event=lambda t: 'scope-requested' if t['status'] == 'WAITING_SCOPE_APPROVAL' else 'checkpoint-' + decision)
+        if task['status'] == 'RUNNING':
+            self._start(ident, task['approval_version'], initial=False)
+        return self.snapshot(session, ident)
 
     @staticmethod
     def _revision_budget(t, additional=0):
@@ -587,8 +660,8 @@ class Service:
         if t.get('verification'):
             t.setdefault('verification_history', []).append(t.pop('verification'))
         t.update(status='RUNNING', checks=[], permissions=[], completion=None, diff='', changes=[],
-                 round_start_files=start_files, round_diff='', round_changes=[], started_at=now,
-                 deadline=now + t['limits']['max_seconds'] - t['seconds_used'], process_status='STARTING', worker=None, error=None)
+                 round_start_files=start_files, round_diff='', round_changes=[], process_status='STARTING', worker=None, error=None)
+        self._resume_clock(t, now)
 
     def revise(self, session, ident, version, feedback, *, actor='human', conversation_input=False, scope=None):
         from . import revision_scope
@@ -605,13 +678,17 @@ class Service:
                         'REVIEW_INPUT_MISMATCH')
             self._actor(t, actor)
             after, _, fingerprint = self.candidate_state(t)
-            delta = revision_scope.assess(t, feedback, scope)
+            staged = checkpoints.current(t) is not None
+            delta = (checkpoints.revision_delta(t, feedback, scope) if staged
+                     else revision_scope.assess(t, feedback, scope))
             self._revision_budget(t, delta['additional_requests'])
             t.pop('review_input', None)
             if any(delta[k] for k in ('read_paths', 'allowed_paths', 'allowed_commands', 'additional_requests')):
                 if t.get('candidate_fingerprint'):
                     require(fingerprint == t['candidate_fingerprint'], 'CANDIDATE_CHANGED')
                 scope_approval.propose(t, delta, feedback, channel, after, fingerprint)
+                if staged:
+                    t['scope_request']['stage_index'] = t['stage_index']
                 return
             self.preflight('development')
             self._begin_revision(t, feedback, channel, actor, after)
@@ -650,6 +727,8 @@ class Service:
             def resume(t):
                 request = t['scope_request']
                 require(t['status'] in ('SCOPE_APPROVED', 'SCOPE_RECOVERY_REQUIRED') and request['id'] == request_id, 'STATE_CONFLICT')
+                if 'stage_index' in request:
+                    require(request['stage_index'] == t['stage_index'], 'CHECKPOINT_MISMATCH')
                 self.preflight('development')
                 try:
                     after = scope_approval.hydrate(t, self.candidate(ident))
@@ -657,6 +736,10 @@ class Service:
                     t.update(status='SCOPE_RECOVERY_REQUIRED', scope_resume_error=str(error))
                     return
                 t.pop('scope_resume_error', None)
+                if 'stage_index' in request:
+                    checkpoints.grant(t, request['added'])
+                    if request['channel'] == 'checkpoint':
+                        checkpoints.archive(t, 'adjust', request['feedback'], request['actor'])
                 self._begin_revision(t, request['feedback'], request['channel'], request['actor'], after)
                 t['scope_request'] = None
             task = self.store.update(ident, resume, session=session, version=version,
@@ -668,6 +751,7 @@ class Service:
     def accept(self, session, ident, version, *, actor='human'):
         def accept(t):
             require(t['status'] == 'REVIEW', 'STATE_CONFLICT')
+            require(not checkpoints.intermediate(t), 'CHECKPOINT_DECISION_REQUIRED')
             _, _, fingerprint = self.candidate_state(t)
             require(fingerprint == t.get('candidate_fingerprint'), 'CANDIDATE_CHANGED')
             require(t['allowed_commands'] and all(any(c['id'] == cmd['id'] and c['version'] == version and c['exit_code'] == 0 and c['fingerprint'] == fingerprint for c in t['checks']) for cmd in t['allowed_commands']), 'CHECKS_REQUIRED')
@@ -684,12 +768,25 @@ class Service:
                 'decision': self._actor(t, actor) + '-accepted-candidate', 'accepted_at': time.time(), 'source_repo_modified': False}
         return self.public(self.store.update(ident, accept, session=session, version=version, event='accepted'))
 
+    @staticmethod
+    def _request_stop(t):
+        t['status'] = 'CANCEL_REQUESTED'
+        for record in t['requests']:
+            if record['status'] == 'reserved':
+                record['status'] = 'cancelled'
+
+    def expire_if_running(self, ident, version):
+        # A pending permission may have frozen the clock since the monitor's observation.
+        def expire(t):
+            if t['approval_version'] != version or t['status'] != 'RUNNING' or time.time() < t['deadline']:
+                return False
+            self._request_stop(t)
+        return self.store.update(ident, expire, event='development-deadline')
+
     def cancel(self, session, ident, version):
         def cancel(t):
             require(t['status'] in ACTIVE | {'VERIFYING', 'CANCEL_REQUESTED'}, 'STATE_CONFLICT')
-            t['status'] = 'CANCEL_REQUESTED'
-            for record in t['requests']:
-                if record['status'] == 'reserved': record['status'] = 'cancelled'
+            self._request_stop(t)
         return self.public(self.store.update(ident, cancel, session=session, version=version, event='cancel-requested'))
 
     def preview_apply(self, session, ident, version):
@@ -712,15 +809,22 @@ class Service:
         from .integration import rollback
         return rollback(self, session, ident, version, apply_id, actor)
 
-    def terminated(self, ident, version, *, confirmed, guard=None):
+    def terminated(self, ident, version, *, confirmed, guard=None, last_observation=None):
         def terminal(t):
             # Reconciliation rechecks the owner while holding the task lock.
             # A stale read cannot terminate a newly started verifier or worker.
             require(guard is None or guard(t), 'TERMINATION_OBSERVATION_STALE')
             require(t['status'] in ACTIVE | {'VERIFYING', 'CANCEL_REQUESTED', 'TERMINATION_UNKNOWN'}, 'STATE_CONFLICT')
+            verifying = (t.get('verification') or {}).get('status') == 'RUNNING'
+            # A development stop leaves these states exactly once per version.
+            # Later reconciliation and the separate verifier cannot charge it again.
+            if t['status'] in ACTIVE | {'CANCEL_REQUESTED'} and not verifying:
+                self._settle_development_time(t, last_observation)
+                if last_observation is not None:
+                    t['clock_observation'] = {'kind': 'last-confirmed-active', 'at': last_observation}
             unknown = any(r['status'] in ('inflight', 'unknown') for r in t['requests'])
             t['process_status'] = 'PROCESS_TERMINATED' if confirmed else 'TERMINATION_UNKNOWN'
             t['status'] = 'PROCESS_TERMINATED' if confirmed and not unknown else 'TERMINATION_UNKNOWN'
-            if (t.get('verification') or {}).get('status') == 'RUNNING':
+            if verifying:
                 t['verification'].update(status='CANCELLED' if confirmed and not unknown else 'TERMINATION_UNKNOWN', finished_at=time.time())
         return self.store.update(ident, terminal, version=version, event='termination-recorded')

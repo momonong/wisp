@@ -908,3 +908,74 @@ test('round evidence distinguishes the latest edits from the cumulative patch',a
   assert.match(content(detail('Round 1')),/FIRST_ROUND_PASSED/);
   assert.match(content(evidence),/SECOND_ROUND_PASSED/);
 });
+
+const checkpointId='e'.repeat(32);
+const stagePlan=[{title:'資料檢查',instruction:'找出重複任務的來源',allowed_paths:['app.py'],command_ids:['test']},
+  {title:'介面修正',instruction:'顯示錯誤狀態',allowed_paths:['form.py'],command_ids:['check_form']}];
+const stagedGoal={...baseTask,mode:'full_goal',status:'WAITING_CHECKPOINT',stage_index:0,seconds_used:17.5,
+  execution_state:{kind:'waiting',waiting_for:'checkpoint'},locked_spec:{fields:{},acceptance,stages:stagePlan},
+  allowed_commands:[...baseTask.allowed_commands,{id:'check_form',argv:['node','--test','form test.mjs']}],
+  checkpoint:{id:checkpointId,stage_index:0,title:'資料檢查',summary:'已找到重複提交的來源',diff:'+ guard duplicate',
+    checks:[{id:'test',exit_code:0,stdout:'STAGE_ONE_OK'}],seconds_used:17.5,checks_ready:true,
+    decision_prompt:'確認是否開始介面修正',held:false}};
+
+test('a staged Goal displays each approved edit and test scope before starting',async()=>{
+  const {mountCard}=await load();
+  const {locked_spec,...task}=stagedGoal;
+  const tree=mountCard({task:{...task,status:'DRAFT',stage_index:undefined,checkpoint:null,spec:locked_spec,spec_ready:true},act:()=>{}}).render();
+  const plan=nodes(tree).find(node=>node.props?.['aria-label']==='階段計畫');
+  assert.ok(plan,'approved stages are reviewable in the draft');
+  assert.match(content(plan),/資料檢查.*找出重複任務的來源.*app\.py.*\["python3","app\.py"\]/s);
+  assert.match(content(plan),/介面修正.*顯示錯誤狀態.*form\.py.*\["node","--test","form test\.mjs"\]/s);
+  assert.equal(findButton(tree,'確認定稿並開工').props.disabled,false);
+});
+
+test('a checkpoint shows its own stage evidence and frozen time even on reopen',async()=>{
+  const {mountCard}=await load();
+  const calls=[];
+  const act=async(task,action,extra)=>calls.push([task.approval_version,action,{...extra}]);
+  const flow=mountCard({task:stagedGoal,act,docked:true});
+  const first=flow.render();
+  const checkpoint=nodes(first).find(node=>node.props?.['aria-label']==='階段檢查點暫停卡');
+  assert.ok(checkpoint,'checkpoint renders independently of cumulative candidate evidence');
+  assert.match(content(checkpoint),/資料檢查.*已找到重複提交的來源.*\+ guard duplicate.*STAGE_ONE_OK.*17\.5.*計時暫停.*確認是否開始介面修正/s);
+  const actions=controls(first);
+  for(const title of ['確認並進入下一階段','在本階段繼續調整','暫停保留'])assert.equal(findButton(actions,title).props.disabled,false);
+  assert.equal(findButton(actions,'取消這個任務'),undefined);
+  await findButton(actions,'暫停保留').props.onClick();
+  const reloaded={...stagedGoal,approval_version:3,checkpoint:{...stagedGoal.checkpoint,held:true}};
+  const second=mountCard({task:reloaded,act,docked:true}).render();
+  assert.match(content(second),/已暫停保留.*17\.5/s);
+  assert.equal(findButton(controls(second),'暫停保留').props.disabled,true);
+  await findButton(controls(second),'確認並進入下一階段').props.onClick();
+  assert.deepEqual(calls,[[2,'checkpoint',{request_id:checkpointId,decision:'hold'}],[3,'checkpoint',{request_id:checkpointId,decision:'next'}]]);
+});
+
+test('adjusting a checkpoint takes feedback and failed checks only gate advancement',async()=>{
+  const {mountCard}=await load();
+  const task={...stagedGoal,checkpoint:{...stagedGoal.checkpoint,checks_ready:false}};
+  const calls=[];
+  const flow=mountCard({task,act:async(current,action,extra)=>{calls.push([current.stage_index,action,{...extra}]);return current;}});
+  let tree=flow.render();
+  assert.equal(findButton(tree,'確認並進入下一階段').props.disabled,true);
+  findButton(tree,'在本階段繼續調整').props.onClick();
+  tree=flow.render();
+  assert.equal(calls.length,0);
+  assert.equal(findButton(tree,'送出調整並繼續').props.disabled,true);
+  const text=nodes(tree).find(node=>node.type==='textarea'&&node.props['aria-label']==='本階段的調整回饋');
+  text.props.onChange({target:{value:'  修正失敗測試的重試行為  '}});
+  await findButton(flow.render(),'送出調整並繼續').props.onClick();
+  assert.deepEqual(calls,[[0,'checkpoint',{request_id:checkpointId,decision:'adjust',feedback:'修正失敗測試的重試行為'}]]);
+});
+
+test('active execution and a completed stage keep timing and stage evidence distinct',async()=>{
+  const {mountCard}=await load();
+  const completed={...stagedGoal.checkpoint,decision:'next',decided_at:1700000200,actor:'human'};
+  const task={...stagedGoal,status:'RUNNING',stage_index:1,checkpoint:null,checkpoint_history:[completed],
+    execution_state:{kind:'active',waiting_for:null}};
+  const tree=mountCard({task,act:()=>{}}).render();
+  assert.match(content(tree),/有效執行時間.*17\.5.*計時中/s);
+  assert.match(content(tree),/第 2 \/ 2 階段 · 介面修正/);
+  assert.match(content(tree),/階段檢查點紀錄.*資料檢查.*STAGE_ONE_OK/s);
+  assert.equal(findButton(tree,'確認並進入下一階段'),undefined);
+});

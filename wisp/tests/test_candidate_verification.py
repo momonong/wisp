@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from test_core import load_core
 
@@ -47,6 +48,43 @@ class CandidateVerificationTests(unittest.TestCase):
         from wisp_test_core.verification import run_verification
         return run_verification(self.service, self.ident, 1,
             execute=execute or (lambda *a, **k: result or {'exit_code': 0, 'stdout': 'passed', 'stderr': ''}))
+
+    def test_deadline_stop_exhausts_development_budget_after_offline_verification(self):
+        self.service.store.update(self.ident, lambda t: t.update(requests_used=1, seconds_used=10))
+        self.service.store.update(self.ident, lambda t: t['limits'].update(max_requests=2))
+        with patch('time.time', return_value=1000):
+            self.service.revise('chat', self.ident, 1, 'Revise within the remaining budget')
+        with patch('time.time', return_value=1051):
+            self.service.cancel('chat', self.ident, 2)
+            terminated = self.service.terminated(self.ident, 2, confirmed=True)
+        self.assertEqual(terminated['seconds_used'], 60)
+        preview = self.service.preview_verify('chat', self.ident, 2)
+        self.service.verify('chat', self.ident, 2, preview['token'])
+        from wisp_test_core.verification import run_verification
+        run_verification(self.service, self.ident, 2, execute=lambda *a, **k: {'exit_code': 0})
+        self.assertEqual(self.service.store.load(self.ident)['status'], 'REVIEW')
+        with self.assertRaisesRegex(ValueError, 'BUDGET_EXHAUSTED'):
+            self.service.revise('chat', self.ident, 2, 'No new budget')
+
+    def test_reconciled_development_stop_only_counts_once_and_never_charges_verifier(self):
+        self.service.store.update(self.ident, lambda t: t.update(seconds_used=10))
+        self.service.store.update(self.ident, lambda t: t['limits'].update(max_requests=2))
+        with patch('time.time', return_value=1000):
+            self.service.revise('chat', self.ident, 1, 'Revise')
+        with patch('time.time', return_value=1012):
+            stopped = self.service.terminated(self.ident, 2, confirmed=False)
+        self.assertEqual(stopped['seconds_used'], 22)
+        with patch('time.time', return_value=1020):
+            confirmed = self.service.terminated(self.ident, 2, confirmed=True)
+        self.assertEqual(confirmed['seconds_used'], 22)
+        preview = self.service.preview_verify('chat', self.ident, 2)
+        with patch('time.time', return_value=1030):
+            self.service.verify('chat', self.ident, 2, preview['token'])
+        with patch('time.time', return_value=1040):
+            self.service.cancel('chat', self.ident, 2)
+            cancelled = self.service.terminated(self.ident, 2, confirmed=True)
+        self.assertEqual(cancelled['seconds_used'], 22)
+        self.assertEqual(cancelled['verification']['status'], 'CANCELLED')
 
     def test_preview_does_not_execute_and_bound_confirmation_starts_only_checks(self):
         before = copy.deepcopy(self.service.store.load(self.ident))

@@ -12,6 +12,7 @@ import time
 from .provider import MAX_WIRE, OpenAIAPITransport, create_transport, read_openai_api_key, supports_provider
 from .service import ACTIVE, Service, require
 from .platform_support import require_support
+from .checkpoints import worker_brief
 
 
 def check_argv(candidate, argv, seconds):
@@ -120,7 +121,13 @@ def reconcile(service, task):
         # No killing an old PID and no redispatch. An interrupted owner cannot
         # attest either remote inference or native session settlement.
         try:
-            return service.terminated(task['objective_id'], task['approval_version'], confirmed=False, guard=abandoned)
+            owner = task.get('worker')
+            last = (service.store.last_worker_observation(task['objective_id'], task['approval_version'], owner['pid'])
+                    if owner else None)
+            if task.get('active_since') is not None:
+                last = max(task['active_since'], last or task['updated_at'])
+            return service.terminated(task['objective_id'], task['approval_version'], confirmed=False, guard=abandoned,
+                                      last_observation=last)
         except ValueError as error:
             if str(error) not in ('VERSION_CONFLICT', 'TERMINATION_OBSERVATION_STALE'):
                 raise
@@ -141,6 +148,20 @@ def launch_verifier(service, task, *, hermes_home):
     _launch_owner(service, task, {'mode': 'verify'}, hermes_home=hermes_home)
 
 
+def observe_owner_exit(service, task, child, owner):
+    """A hard runner exit still has a parent to record it at the time it occurs."""
+    child.wait()
+    def unsettled(current):
+        return current.get('worker') == owner and current['status'] in ACTIVE | {'VERIFYING', 'CANCEL_REQUESTED'}
+    current = service.store.load(task['objective_id'])
+    if current['approval_version'] == task['approval_version'] and unsettled(current):
+        try:
+            service.terminated(task['objective_id'], task['approval_version'], confirmed=False, guard=unsettled)
+        except ValueError as error:
+            if str(error) not in ('VERSION_CONFLICT', 'TERMINATION_OBSERVATION_STALE'):
+                raise
+
+
 def _launch_owner(service, task, runtime, *, hermes_home):
     runner = Path(__file__).with_name('runner.py')
     env = {key: os.environ[key] for key in ('PATH','PYTHONPATH','SSL_CERT_FILE','SSL_CERT_DIR','LANG') if key in os.environ}
@@ -153,12 +174,13 @@ def _launch_owner(service, task, runtime, *, hermes_home):
     try:
         start = identity(child.pid)
         require(start is not None, 'EXECUTOR_START_UNCONFIRMED')
+        owner = {'pid': child.pid, 'start': start}
         def started(t):
-            t['worker'] = {'pid':child.pid,'start':start}
+            t['worker'] = owner
             if t['status'] in ACTIVE | {'VERIFYING'}:
                 t['process_status'] = 'RUNNING'
         service.store.update(task['objective_id'], started, version=task['approval_version'], event='worker-started')
-        threading.Thread(target=child.wait, daemon=True).start()
+        threading.Thread(target=observe_owner_exit, args=(service, task, child, owner), daemon=True).start()
     except Exception:
         # A spawn already happened. Losing its receipt is not a safe retry.
         raise ValueError('EXECUTOR_START_UNCONFIRMED') from None
@@ -189,15 +211,21 @@ def run_task(service, ident, version, runtime, transport=None):
     kill = terminate_process
 
     def monitor():
+        next_pulse = 0
         while not finished.wait(.1):
             current = service.store.load(ident)
-            if current['status'] not in ACTIVE or time.time() >= current['deadline']:
+            if (current['approval_version'] == version and current['status'] == 'RUNNING'
+                    and (current.get('worker') or {}).get('pid') == os.getpid() and time.monotonic() >= next_pulse):
+                service.store.observe_worker(ident, version, os.getpid(), time.time())
+                next_pulse = time.monotonic() + 1
+            if current['status'] == 'RUNNING' and time.time() >= current['deadline']:
+                current = service.expire_if_running(ident, version)
+            if current['approval_version'] != version or current['status'] not in ACTIVE:
                 stopped.set()
-                if current['status'] in ACTIVE:
-                    service.cancel(current['session_id'], ident, version)
                 with process_gate:
                     kill(check_child[0]); kill(child)
-                    if service.store.load(ident)['status'] == 'CANCEL_REQUESTED':
+                    last = service.store.load(ident)
+                    if last['approval_version'] == version and last['status'] == 'CANCEL_REQUESTED':
                         service.terminated(ident, version, confirmed=child.poll() is not None)
                 return
     monitor_thread=threading.Thread(target=monitor, daemon=True)
@@ -238,9 +266,8 @@ def run_task(service, ident, version, runtime, transport=None):
     try:
         send({'kind':'start','data':{'directory':str(service.candidate(ident)),'control_dir':str(control),'sdk_entry':runtime['sdk'],
             'protocol':getattr(transport,'protocol',runtime.get('protocol','chat')),
-            'model':task['model'],'objective':task['objective'],'allowed_paths':task['allowed_paths'],'read_paths':task['read_paths'],
-            'budget':service.budget(ident,version),'locked_spec':task.get('locked_spec'),
-            'allowed_commands':task['allowed_commands'],'native_session':task['native_session'],'feedback':task['feedback']}})
+            'model':task['model'],'budget':service.budget(ident,version),'native_session':task['native_session'],
+            **worker_brief(task)}})
         while line := child.stdout.readline(MAX_WIRE + 1):
             require(len(line) <= MAX_WIRE and line.endswith(b'\n'), 'WORKER_MESSAGE_LIMIT')
             message=json.loads(line)

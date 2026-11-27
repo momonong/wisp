@@ -9,8 +9,12 @@ FIELDS = {
 }
 
 
-def clean_spec(mode, document, commands):
-    if not isinstance(document, dict) or set(document) - {'fields', 'acceptance'}:
+MAX_STAGES = 32
+
+
+def clean_spec(mode, document, commands, allowed_paths=()):
+    keys = {'fields', 'acceptance', 'stages'} if mode == 'full_goal' else {'fields', 'acceptance'}
+    if not isinstance(document, dict) or set(document) - keys:
         raise ValueError('INVALID_GOAL_SPEC')
     fields = document.get('fields', {})
     criteria = document.get('acceptance', [])
@@ -30,6 +34,28 @@ def clean_spec(mode, document, commands):
             raise ValueError('GOAL_CHECK_NOT_IN_SCOPE')
         result['acceptance'].append({'steps': text(row['steps']), 'expected': text(row['expected']),
                                      'command_id': row['command_id']})
+    if 'stages' in document:
+        stages = document['stages']
+        if not isinstance(stages, list) or not 2 <= len(stages) <= MAX_STAGES:
+            raise ValueError('INVALID_GOAL_STAGE_COUNT')
+        result['stages'] = []
+        for stage in stages:
+            if not isinstance(stage, dict) or set(stage) != {'title', 'instruction', 'allowed_paths', 'command_ids'}:
+                raise ValueError('INVALID_GOAL_STAGE')
+            paths = stage['allowed_paths']
+            selected = stage['command_ids']
+            for values, permitted, code in ((paths, allowed_paths, 'GOAL_STAGE_PATH_NOT_IN_SCOPE'),
+                                           (selected, ids, 'GOAL_STAGE_CHECK_NOT_IN_SCOPE')):
+                if (not isinstance(values, list) or any(not isinstance(v, str) or v not in permitted for v in values)
+                        or len(set(values)) != len(values)):
+                    raise ValueError(code)
+            title = text(stage['title'])
+            if len(title) > 120:
+                raise ValueError('INVALID_GOAL_STAGE_TITLE')
+            result['stages'].append({'title': title, 'instruction': text(stage['instruction']),
+                                     'allowed_paths': list(paths), 'command_ids': list(selected)})
+        if set(result['stages'][-1]['command_ids']) != ids:
+            raise ValueError('GOAL_STAGE_FINAL_CHECKS_REQUIRED')
     return result
 
 

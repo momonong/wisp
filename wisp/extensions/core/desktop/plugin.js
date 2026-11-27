@@ -3,6 +3,7 @@ import { host, useValue, Button, Textarea, Dialog, DialogContent, DialogTitle, D
   gatewayActivationEpoch, useGatewayActivationEpoch, TRANSCRIPT_DIRECTIVE_AREA } from '@hermes/plugin-sdk';
 
 const labels={DRAFT:'草稿・尚未開工',PROPOSED:'等你批准',RUNNING:'OpenCode 開發中',VERIFYING:'離線驗證中',WAITING_APPROVAL:'等待命令批准',REVIEW:'等待你驗收',ACCEPTED:'候選已接受',
+  WAITING_CHECKPOINT:'等待階段檢查點決定',
   WAITING_SCOPE_APPROVAL:'等待範圍擴張批准',SCOPE_APPROVED:'擴張已批准・等待接續',SCOPE_RECOVERY_REQUIRED:'候選需要核對',
   REJECTED:'提案已拒絕',FAILED:'執行未通過',CANCEL_REQUESTED:'已要求取消',PROCESS_TERMINATED:'程序已停止',TERMINATION_UNKNOWN:'結果尚未確認'};
 const modes={daily:'日常交辦',quick_fix:'動態微調',focused_goal:'小型 Goal',full_goal:'大型 Goal'};
@@ -132,6 +133,7 @@ function actionFailure(error){
     ['CANDIDATE_CHANGED','候選內容已改變。請重新核對 Diff 與驗收結果，不能沿用舊預覽套回。'],
     ['VERSION_CONFLICT','批准版本已改變。請核對刷新後的任務卡，再決定下一步。'],
     ['GOAL_SPEC_INCOMPLETE','請在原對話補齊規格、工作範圍與驗收清單。'],
+    ['CHECKPOINT_CHECKS_REQUIRED','先核對本階段測試結果，再選擇在本階段繼續調整。'],
     ['REVISION_SCOPE_CLARIFICATION_REQUIRED','請補充要調整的功能、檔案或測試。需要額度時可寫「增加 4 次模型請求」。'],
     ['PREVIEW_','預覽已過期或內容已改變。請重新預覽並核對，舊批准不會自動重用。'],
     ['REQUEST_LIMIT','本任務模型額度已用完。請核對保留的候選；不會重置額度或自動重派。'],
@@ -287,21 +289,24 @@ function checkDetails(checks,open){
     h('strong',null,`${check.id}：${check.exit_code===0?'通過':'未通過'}（exit ${check.exit_code??'未知'}）`),checkOutput(check)))),open);
 }
 
+function patchPreview(diff,docked=false){
+  return h('pre',{style:{whiteSpace:docked?'pre-wrap':'pre',overflowWrap:docked?'anywhere':undefined,
+    overflow:docked?'visible':'auto',maxHeight:docked?undefined:'360px',fontSize:'12px',
+    background:'var(--ui-bg-quaternary)',padding:'10px'}},diff);
+}
+
 function roundDetails(record,open,feedback=record.feedback,docked=false){
   const {changes=[],checks=[],diff,round,round_diff,round_changes=[]}=record;
   const hasRoundDiff=round>1&&typeof round_diff==='string';
-  const patch=diffText=>h('pre',{style:{whiteSpace:docked?'pre-wrap':'pre',overflowWrap:docked?'anywhere':undefined,
-    overflow:docked?'visible':'auto',maxHeight:docked?undefined:'360px',fontSize:'12px',
-    background:'var(--ui-bg-quaternary)',padding:'10px'}},diffText);
   return h('div',null,
     record.native_session&&h('p',{style:{...muted,...wrap}},`OpenCode session ${record.native_session}`),
     feedback&&h('p',{style:{...wrap,whiteSpace:'pre-wrap'}},'本輪回饋',h('br'),feedback),
     hasRoundDiff&&details(`Round ${round} 新增修改 Diff`,h('div',null,
       round_changes.length>0&&fileList(round_changes),
-      round_diff?patch(round_diff):h('p',{style:muted},'本輪沒有檔案變更。')),open),
+      round_diff?patchPreview(round_diff,docked):h('p',{style:muted},'本輪沒有檔案變更。')),open),
     h('strong',null,`${hasRoundDiff?'累計':''}修改檔案（${changes.length}）`),
     changes.length>0?fileList(changes):h('p',{style:muted},'沒有檔案變更。'),
-    diff&&details(hasRoundDiff?'累計候選 Diff':docked?'候選 Diff（Unified）':'候選 Diff',patch(diff),open&&!hasRoundDiff),
+    diff&&details(hasRoundDiff?'累計候選 Diff':docked?'候選 Diff（Unified）':'候選 Diff',patchPreview(diff,docked),open&&!hasRoundDiff),
     checkDetails(checks,open));
 }
 
@@ -315,6 +320,21 @@ function goalSpecification(task,fields){
     h('dl',null,...Object.entries(fields).map(([key,label])=>h('div',{key},
       h('dt',{style:{fontWeight:600}},label),
       h('dd',{style:{margin:'0 0 6px',whiteSpace:'pre-wrap'}},spec.fields?.[key]||'待釐清')))),
+    spec.stages?.length>0&&h('section',{'aria-label':'階段計畫'},
+      h('strong',null,locked?'已核准的階段計畫':'階段計畫'),
+      h('ol',{style:{paddingInlineStart:'20px'}},...spec.stages.map((stage,index)=>{
+        const commands=stage.command_ids??[];
+        const paths=stage.allowed_paths??[];
+        return h('li',{key:index},details(stage.title,h('div',null,
+          h('p',{style:{whiteSpace:'pre-wrap'}},stage.instruction),
+          h('strong',null,'本階段可修改的檔案'),
+          paths.length?fileList(paths):h('p',{style:muted},'無'),
+          h('strong',null,'本階段測試'),
+          commands.length?h('ul',null,...commands.map(id=>{
+            const command=task.allowed_commands.find(row=>row.id===id);
+            return h('li',{key:id},h('code',{style:{whiteSpace:'pre-wrap'}},command?JSON.stringify(command.argv):id));
+          })):h('p',{style:muted},'無')),!locked||task.stage_index===index));
+      }))),
     h('strong',null,locked?'定稿驗收清單':'驗收清單'),
     acceptance.length===0&&h('p',{style:muted},'請在原對話補充驗收項目。'),
     h('ol',{style:{paddingInlineStart:'20px'}},...acceptance.map((item,index)=>{
@@ -331,11 +351,27 @@ function goalSpecification(task,fields){
     })));
 }
 
+function executionTime(task,seconds=task.execution_seconds??task.seconds_used,paused=task.execution_state?.kind==='waiting'){
+  if(!Number.isFinite(seconds))return null;
+  const display=new Intl.NumberFormat('zh-TW',{maximumFractionDigits:1}).format(seconds);
+  const timer=paused?' · 計時暫停':task.execution_state?.kind==='active'?' · 計時中':'';
+  return h('p',{style:muted},`有效執行時間 ${display} / ${task.limits.max_seconds} 秒${timer}`);
+}
+
+function checkpointEvidence(checkpoint,open,docked){
+  return h('div',null,
+    checkpoint.summary&&h('p',{style:{...wrap,whiteSpace:'pre-wrap'}},checkpoint.summary),
+    checkpoint.diff?details('本階段 Diff',patchPreview(checkpoint.diff,docked),open):
+      h('p',{style:muted},'本階段沒有檔案變更。'),
+    checkDetails(checkpoint.checks??[],open));
+}
+
 export function TaskCard({task,act,busy,copyPatch,docked=false,before}){
   const [feedback,setFeedback]=useState('');
   const [loadedPreview,setPreview]=useState(null),[project,setProject]=useState(null),[confirmUndo,setConfirmUndo]=useState(null),[loadedVerify,setVerifyPreview]=useState(null);
   const [modeVersion,setModeVersion]=useState(null),[discussionVersion,setDiscussionVersion]=useState(null),[revisionVersion,setRevisionVersion]=useState(null);
   const [commandId,setCommandId]=useState(null);
+  const [checkpointEdit,setCheckpointEdit]=useState(null);
   const applyTarget=useRef(null),verifyTarget=useRef(null);
   const preview=loadedPreview?.objective_id===task.objective_id&&loadedPreview.approval_version===task.approval_version?loadedPreview:null;
   const verifyPreview=loadedVerify?.version===task.approval_version?loadedVerify.result:null;
@@ -364,6 +400,25 @@ export function TaskCard({task,act,busy,copyPatch,docked=false,before}){
   const development=task.capabilities?.development,verification=task.capabilities?.verification;
   const mode=task.mode??'quick_fix',fields=goalFields[mode];
   const draft=task.status==='DRAFT',review=task.status==='REVIEW',proposed=task.status==='PROPOSED';
+  const checkpointWaiting=task.status==='WAITING_CHECKPOINT';
+  const checkpoint=checkpointWaiting?task.checkpoint:null;
+  const stages=(task.locked_spec??task.spec)?.stages??[];
+  const currentStage=stages[task.stage_index];
+  const checkpointHistory=task.checkpoint_history??[];
+  const adjusting=!!checkpoint?.id&&checkpointEdit?.id===checkpoint.id&&checkpointEdit.version===task.approval_version;
+  const canContinueCheckpoint=!busy&&development?.ready===true;
+  const decideCheckpoint=(decision,payload={})=>act(task,'checkpoint',{request_id:checkpoint.id,decision,...payload});
+  const checkpointActions=checkpointWaiting&&/^[a-f0-9]{32}$/.test(checkpoint?.id??'')&&[
+    control('確認並進入下一階段',()=>decideCheckpoint('next'),
+      {key:'checkpoint-next',primary:true,disabled:!canContinueCheckpoint||checkpoint.checks_ready!==true||adjusting}),
+    control('在本階段繼續調整',()=>setCheckpointEdit({id:checkpoint.id,version:task.approval_version,text:''}),
+      {key:'checkpoint-adjust',disabled:!canContinueCheckpoint||adjusting,'aria-expanded':adjusting}),
+    control('暫停保留',()=>decideCheckpoint('hold'),{key:'checkpoint-hold',disabled:busy||checkpoint.held===true}),
+    adjusting&&control('送出調整並繼續',async()=>{
+      const updated=await decideCheckpoint('adjust',{feedback:checkpointEdit.text.trim()});
+      if(updated)setCheckpointEdit(null);
+    },{key:'checkpoint-submit',primary:true,disabled:!canContinueCheckpoint||!checkpointEdit.text.trim()}),
+    adjusting&&control('取消編輯',()=>setCheckpointEdit(null),{key:'checkpoint-dismiss',disabled:busy})];
   const readyToLock=draft&&!!fields&&task.spec_ready===true&&development?.ready===true;
   const selectingMode=modeVersion===task.approval_version;
   const editingRevision=revisionVersion===task.approval_version;
@@ -434,11 +489,29 @@ export function TaskCard({task,act,busy,copyPatch,docked=false,before}){
     h('p',{style:{...wrap,fontSize:'15px',margin:'10px 0'}},objectivePreview(task.objective)),
     task.objective.length>180&&details('完整交辦與限制',h('p',{style:{...wrap,whiteSpace:'pre-wrap'}},task.objective)),
     h('p',{style:muted},modes[mode]??mode),
-    fields&&goalSpecification(task,fields),
     draft&&!fields&&h('p',{style:muted},'請在原對話補齊檔案範圍與驗收方式，再提出動態微調任務。'),
     draft&&fields&&task.spec_ready!==true&&h('p',{style:muted},'請先在原對話補齊規格與驗收清單。'),
     draft&&discussionVersion===task.approval_version&&h('p',{role:'status'},'請在原對話輸入要補充或修改的規格。'),
     h('p',{style:{...muted,margin:'4px 0'}},`OpenCode · ${task.model}${task.reasoning_effort?` · 推理 ${task.reasoning_effort}`:''} · 請求額度 ${task.requests_used} / ${task.limits.max_requests}（含已保留）`),
+    !checkpointWaiting&&executionTime(task),
+    !checkpointWaiting&&currentStage&&h('p',{style:wrap},`第 ${task.stage_index+1} / ${stages.length} 階段 · ${currentStage.title}`),
+    checkpointWaiting&&h('section',{'aria-label':'階段檢查點暫停卡',style:{background:'var(--ui-bg-quaternary)',padding:'12px',marginTop:'12px'}},
+      h('h3',{style:{margin:'0 0 6px',fontSize:'15px'}},'階段檢查點'),
+      checkpointActions?h('div',null,
+        h('strong',null,`第 ${checkpoint.stage_index+1} 階段 · ${checkpoint.title}`),
+        checkpoint.held&&h('p',{role:'status'},'已暫停保留，可從這個檢查點接續。'),
+        checkpointEvidence(checkpoint,true,docked),
+        executionTime(task,checkpoint.seconds_used,true),
+        h('p',{style:{...wrap,whiteSpace:'pre-wrap'}},checkpoint.decision_prompt),
+        checkpoint.checks_ready!==true&&h('p',{role:'status'},'本階段測試尚未全部通過。可先留在本階段調整。'),
+        development?.ready!==true&&h('p',{role:'status'},capabilityMessage(development)),
+        adjusting&&h('label',null,'本階段的調整回饋',
+          h(Textarea,{'aria-label':'本階段的調整回饋',autoFocus:true,disabled:busy,maxLength:8000,rows:3,
+            value:checkpointEdit.text,onChange:e=>setCheckpointEdit({...checkpointEdit,text:e.target.value}),
+            style:{width:'100%',margin:'8px 0',fontSize:docked?'16px':undefined}})),
+        !docked&&h('div',{style:actionsRow},checkpointActions)):
+        h('p',{role:'alert'},'這個檢查點目前無法核對，請重新整理任務。')),
+    fields&&goalSpecification(task,fields),
     details('工作範圍與上限',h('div',{style:wrap},
       h('p',null,'來源：',task.repo),h('p',null,'可修改：',task.allowed_paths.join('、')),
       details(`可讀取範圍 · ${task.read_paths.length} 個檔案`,h('ul',null,...task.read_paths.map(name=>h('li',{key:name},h('code',null,name))))),
@@ -469,6 +542,12 @@ export function TaskCard({task,act,busy,copyPatch,docked=false,before}){
     scopeHistory.length>0&&details(`範圍擴張紀錄 · 最近一次 ${scopeDecisionLabel(scopeHistory.at(-1))}`,
       h('ol',{style:{paddingInlineStart:'20px'}},...scopeHistory.map(record=>
         h('li',{key:record.id},details(scopeDecisionLabel(record),scopeDecisionDetails(record)))))),
+    checkpointHistory.length>0&&details('階段檢查點紀錄',h('ol',{style:{paddingInlineStart:'20px'}},
+      ...checkpointHistory.map(record=>h('li',{key:record.id},details(
+        `第 ${record.stage_index+1} 階段 · ${record.title} · ${record.decision==='next'?'已確認並續行':'留在本階段調整'}`,
+        h('div',null,checkpointEvidence(record,false,docked),executionTime(task,record.seconds_used,true),
+          record.feedback&&h('p',{style:{...wrap,whiteSpace:'pre-wrap'}},record.feedback),
+          record.decided_at&&h('p',{style:muted},new Date(record.decided_at*1000).toLocaleString()))))))),
     task.status==='TERMINATION_UNKNOWN' && h('p',{role:'status'},'程序或模型結果尚未確認。已停止自動派發，請保留此任務與收據；不會自動重試或改投另一個模型。'),
     task.error && h('p',{role:'alert',style:wrap},failureMessage(task)),
     task.verification && h('p',{role:'status',style:wrap},verificationMessage(task)),
@@ -476,6 +555,9 @@ export function TaskCard({task,act,busy,copyPatch,docked=false,before}){
     (review||task.completion||task.diff||task.checks.length>0||history.length>0)&&
       h('section',{'aria-label':'Diff 驗收',style:{marginTop:'12px'}},
         h('h3',{style:{margin:'0 0 6px',fontSize:'15px'}},`Round ${task.round??1}`),
+        !checkpointWaiting&&currentStage&&typeof task.stage_diff==='string'&&details(
+          `第 ${task.stage_index+1} 階段 Diff`,task.stage_diff?patchPreview(task.stage_diff,docked):
+            h('p',{style:muted},'本階段沒有檔案變更。'),review),
         roundDetails(task,review||task.status==='ACCEPTED'||scopeWaiting,task.feedback?.at(-1)?.text??'',docked),
         task.diff&&control('複製候選 Patch',()=>copyPatch(task),{disabled:busy}),
         review&&h('div',null,!docked&&h('div',{style:actionsRow},reviewActions),
@@ -531,7 +613,7 @@ export function TaskCard({task,act,busy,copyPatch,docked=false,before}){
   if(!docked)return h('article',{'aria-label':label},body);
 
   const showVerification=canVerify(task);
-  const footer=proposedActions||selectedCommand||cancelAction||scopeActions||reviewActions||showVerification||canPreviewApply||canRollback;
+  const footer=proposedActions||selectedCommand||cancelAction||scopeActions||checkpointActions||reviewActions||showVerification||canPreviewApply||canRollback;
   return h('article',{style:taskLayout,'aria-label':label},
     h('div',{'aria-label':'任務內容',role:'region',tabIndex:0,style:{...scrollArea,flex:'1 1 auto'}},before,body),
     footer&&h('footer',{'aria-label':'任務操作',style:footerStyle},
@@ -546,7 +628,7 @@ export function TaskCard({task,act,busy,copyPatch,docked=false,before}){
       h('div',{style:{...actionsRow,marginTop:0}},
         selectingMode&&proposedActions?modeActions:proposedActions,
         selectingMode&&proposedActions&&proposedActions.at(-1),
-        selectedCommand&&commandActions(selectedCommand),cancelAction,scopeActions,
+        selectedCommand&&commandActions(selectedCommand),cancelAction,scopeActions,checkpointActions,
         editingRevision&&review?approveRevision:reviewActions,
         editingRevision&&review&&control('返回驗收',()=>setRevisionVersion(null),{disabled:busy}),
         showVerification&&(verifyAction||previewVerifyAction),previewApplyAction,applyAction,rollbackAction)));

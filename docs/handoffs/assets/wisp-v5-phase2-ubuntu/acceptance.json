@@ -1,0 +1,231 @@
+{
+  "stage_goal": {
+    "pid": 1656441,
+    "base_commit": "7723fcb5679ab9fa91c0934516b54a5d8afd1396",
+    "checkpoint_budget": {
+      "requests_used": 6,
+      "max_requests": 14,
+      "requests_remaining": 8,
+      "seconds_remaining": 598
+    },
+    "pending_test_budget": {
+      "requests_used": 5,
+      "max_requests": 14,
+      "requests_remaining": 9,
+      "seconds_remaining": 599
+    },
+    "test_wait_real_seconds": 0.25017641903832555,
+    "test_wait_wall_seconds": 7200.26019692421,
+    "launch_stages": [
+      0
+    ],
+    "early_stage_denials": [
+      "READ_NOT_ALLOWED",
+      "WRITE_NOT_ALLOWED",
+      "COMMAND_NOT_ALLOWED"
+    ],
+    "synthetic_dispatches": 11,
+    "candidate_writes_during_wait": 0,
+    "resume_pid": 1656566,
+    "checkpoint_readback_equal": true,
+    "seconds_spent_waiting_simulated": {
+      "test_approval": 7200,
+      "checkpoint": 7200
+    },
+    "wall_elapsed_since_hold": 7200.492641925812,
+    "terminal_readback_pid": 1656822,
+    "terminal_readback_equal": true,
+    "stage_2_launch_stages": [
+      1
+    ],
+    "real_model_requests": 0,
+    "task": "7cb8865775fe4282a185bd9a9cd70b6f",
+    "native_session": "ses_de2578c03ffe6ctgL3r6Og7wgq",
+    "checkpoint": {
+      "id": "0874df0493f84bd5b88740cf96089262",
+      "stage_index": 0,
+      "title": "先改善任務規劃的錯誤訊息",
+      "approval_version": 1,
+      "summary": "Candidate prepared; review the check evidence.",
+      "diff": "--- a/src/task-plan.mjs\n+++ b/src/task-plan.mjs\n@@ -38,6 +38,7 @@\n   const byId = new Map(plan.tasks.map(task => [task.id, task]));\n   if (byId.size !== plan.tasks.length) fail('DUPLICATE_TASK_ID');\n   for (const task of plan.tasks) {\n+    if (task.dependsOn.includes(task.id)) fail('SELF_DEPENDENCY');\n     if (task.dependsOn.some(id => !byId.has(id))) fail('UNKNOWN_DEPENDENCY');\n   }\n   const active = new Set(), complete = new Set();\n",
+      "checks": [
+        {
+          "id": "plan-tests",
+          "version": 1,
+          "fingerprint": "6aa9f7237a6734f6d4d70346cd76e4430db18624577869ec69a12ace9434239f",
+          "exit_code": 0,
+          "stdout": "TAP version 13\n# Subtest: valid DAG is returned independently from input and host allowlists\nok 1 - valid DAG is returned independently from input and host allowlists\n  ---\n  duration_ms: 1.904984\n  type: 'test'\n  ...\n# Subtest: plan rejects cycle\nok 2 - plan rejects cycle\n  ---\n  duration_ms: 0.298171\n  type: 'test'\n  ...\n# Subtest: plan rejects unknown dependency\nok 3 - plan rejects unknown dependency\n  ---\n  duration_ms: 0.136183\n  type: 'test'\n  ...\n# Subtest: plan rejects duplicate task ID\nok 4 - plan rejects duplicate task ID\n  ---\n  duration_ms: 0.105529\n  type: 'test'\n  ...\n# Subtest: plan rejects more than four tasks\nok 5 - plan rejects more than four tasks\n  ---\n  duration_ms: 0.084811\n  type: 'test'\n  ...\n# Subtest: plan rejects empty task list\nok 6 - plan rejects empty task list\n  ---\n  duration_ms: 0.071681\n  type: 'test'\n  ...\n# Subtest: plan rejects blank goal\nok 7 - plan rejects blank goal\n  ---\n  duration_ms: 0.104145\n  type: 'test'\n  ...\n# Subtest: plan rejects blank instruction\nok 8 - plan rejects blank instruction\n  ---\n  duration_ms: 0.076442\n  type: 'test'\n  ...\n# Subtest: plan rejects wrong schema version\nok 9 - plan rejects wrong schema version\n  ---\n  duration_ms: 0.183225\n  type: 'test'\n  ...\n# Subtest: plan rejects wrong dependency type\nok 10 - plan rejects wrong dependency type\n  ---\n  duration_ms: 0.24339\n  type: 'test'\n  ...\n# Subtest: plan rejects wrong capability type\nok 11 - plan rejects wrong capability type\n  ---\n  duration_ms: 0.110729\n  type: 'test'\n  ...\n# Subtest: plan rejects duplicate dependencies\nok 12 - plan rejects duplicate dependencies\n  ---\n  duration_ms: 0.06842\n  type: 'test'\n  ...\n# Subtest: plan rejects unknown plan permission\nok 13 - plan rejects unknown plan permission\n  ---\n  duration_ms: 0.056899\n  type: 'test'\n  ...\n# Subtest: plan rejects unknown task permission\nok 14 - plan rejects unknown task permission\n  ---\n  duration_ms: 0.056462\n  type: 'test'\n  ...\n# Subtest: plan rejects unlisted write path\nok 15 - plan rejects unlisted write path\n  ---\n  duration_ms: 0.070712\n  type: 'test'\n  ...\n# Subtest: plan rejects unlisted check ID\nok 16 - plan rejects unlisted check ID\n  ---\n  duration_ms: 0.068578\n  type: 'test'\n  ...\n# Subtest: path allowlists use exact portable relative files and reject traversal before matching\nok 17 - path allowlists use exact portable relative files and reject traversal before matching\n  ---\n  duration_ms: 0.8726\n  type: 'test'\n  ...\n# Subtest: maxTasks may narrow but cannot raise the product limit or disable host validation\nok 18 - maxTasks may narrow but cannot raise the product limit or disable host validation\n  ---\n  duration_ms: 0.200709\n  type: 'test'\n  ...\n# Subtest: write declarations require edit capability before routing\nok 19 - write declarations require edit capability before routing\n  ---\n  duration_ms: 0.08874\n  type: 'test'\n  ...\n# Subtest: check declarations require verify capability before routing\nok 20 - check declarations require verify capability before routing\n  ---\n  duration_ms: 0.062814\n  type: 'test'\n  ...\n1..20\n# tests 20\n# suites 0\n# pass 20\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 44.889756\n",
+          "stderr": "",
+          "code": ""
+        }
+      ],
+      "seconds_used": 1.0174987316131592,
+      "checks_ready": true,
+      "command_ids": [
+        "plan-tests"
+      ],
+      "decision_prompt": "確認階段成果與測試，選擇繼續、調整本階段或暫停保留。",
+      "held": false,
+      "created_at": 1795801109.5992963,
+      "candidate_fingerprint": "6aa9f7237a6734f6d4d70346cd76e4430db18624577869ec69a12ace9434239f",
+      "native_session": "ses_de2578c03ffe6ctgL3r6Og7wgq"
+    },
+    "held": {
+      "id": "0874df0493f84bd5b88740cf96089262",
+      "stage_index": 0,
+      "title": "先改善任務規劃的錯誤訊息",
+      "approval_version": 1,
+      "summary": "Candidate prepared; review the check evidence.",
+      "diff": "--- a/src/task-plan.mjs\n+++ b/src/task-plan.mjs\n@@ -38,6 +38,7 @@\n   const byId = new Map(plan.tasks.map(task => [task.id, task]));\n   if (byId.size !== plan.tasks.length) fail('DUPLICATE_TASK_ID');\n   for (const task of plan.tasks) {\n+    if (task.dependsOn.includes(task.id)) fail('SELF_DEPENDENCY');\n     if (task.dependsOn.some(id => !byId.has(id))) fail('UNKNOWN_DEPENDENCY');\n   }\n   const active = new Set(), complete = new Set();\n",
+      "checks": [
+        {
+          "id": "plan-tests",
+          "version": 1,
+          "fingerprint": "6aa9f7237a6734f6d4d70346cd76e4430db18624577869ec69a12ace9434239f",
+          "exit_code": 0,
+          "stdout": "TAP version 13\n# Subtest: valid DAG is returned independently from input and host allowlists\nok 1 - valid DAG is returned independently from input and host allowlists\n  ---\n  duration_ms: 1.904984\n  type: 'test'\n  ...\n# Subtest: plan rejects cycle\nok 2 - plan rejects cycle\n  ---\n  duration_ms: 0.298171\n  type: 'test'\n  ...\n# Subtest: plan rejects unknown dependency\nok 3 - plan rejects unknown dependency\n  ---\n  duration_ms: 0.136183\n  type: 'test'\n  ...\n# Subtest: plan rejects duplicate task ID\nok 4 - plan rejects duplicate task ID\n  ---\n  duration_ms: 0.105529\n  type: 'test'\n  ...\n# Subtest: plan rejects more than four tasks\nok 5 - plan rejects more than four tasks\n  ---\n  duration_ms: 0.084811\n  type: 'test'\n  ...\n# Subtest: plan rejects empty task list\nok 6 - plan rejects empty task list\n  ---\n  duration_ms: 0.071681\n  type: 'test'\n  ...\n# Subtest: plan rejects blank goal\nok 7 - plan rejects blank goal\n  ---\n  duration_ms: 0.104145\n  type: 'test'\n  ...\n# Subtest: plan rejects blank instruction\nok 8 - plan rejects blank instruction\n  ---\n  duration_ms: 0.076442\n  type: 'test'\n  ...\n# Subtest: plan rejects wrong schema version\nok 9 - plan rejects wrong schema version\n  ---\n  duration_ms: 0.183225\n  type: 'test'\n  ...\n# Subtest: plan rejects wrong dependency type\nok 10 - plan rejects wrong dependency type\n  ---\n  duration_ms: 0.24339\n  type: 'test'\n  ...\n# Subtest: plan rejects wrong capability type\nok 11 - plan rejects wrong capability type\n  ---\n  duration_ms: 0.110729\n  type: 'test'\n  ...\n# Subtest: plan rejects duplicate dependencies\nok 12 - plan rejects duplicate dependencies\n  ---\n  duration_ms: 0.06842\n  type: 'test'\n  ...\n# Subtest: plan rejects unknown plan permission\nok 13 - plan rejects unknown plan permission\n  ---\n  duration_ms: 0.056899\n  type: 'test'\n  ...\n# Subtest: plan rejects unknown task permission\nok 14 - plan rejects unknown task permission\n  ---\n  duration_ms: 0.056462\n  type: 'test'\n  ...\n# Subtest: plan rejects unlisted write path\nok 15 - plan rejects unlisted write path\n  ---\n  duration_ms: 0.070712\n  type: 'test'\n  ...\n# Subtest: plan rejects unlisted check ID\nok 16 - plan rejects unlisted check ID\n  ---\n  duration_ms: 0.068578\n  type: 'test'\n  ...\n# Subtest: path allowlists use exact portable relative files and reject traversal before matching\nok 17 - path allowlists use exact portable relative files and reject traversal before matching\n  ---\n  duration_ms: 0.8726\n  type: 'test'\n  ...\n# Subtest: maxTasks may narrow but cannot raise the product limit or disable host validation\nok 18 - maxTasks may narrow but cannot raise the product limit or disable host validation\n  ---\n  duration_ms: 0.200709\n  type: 'test'\n  ...\n# Subtest: write declarations require edit capability before routing\nok 19 - write declarations require edit capability before routing\n  ---\n  duration_ms: 0.08874\n  type: 'test'\n  ...\n# Subtest: check declarations require verify capability before routing\nok 20 - check declarations require verify capability before routing\n  ---\n  duration_ms: 0.062814\n  type: 'test'\n  ...\n1..20\n# tests 20\n# suites 0\n# pass 20\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 44.889756\n",
+          "stderr": "",
+          "code": ""
+        }
+      ],
+      "seconds_used": 1.0174987316131592,
+      "checks_ready": true,
+      "command_ids": [
+        "plan-tests"
+      ],
+      "decision_prompt": "確認階段成果與測試，選擇繼續、調整本階段或暫停保留。",
+      "held": true,
+      "created_at": 1795801109.5992963,
+      "candidate_fingerprint": "6aa9f7237a6734f6d4d70346cd76e4430db18624577869ec69a12ace9434239f",
+      "native_session": "ses_de2578c03ffe6ctgL3r6Og7wgq",
+      "held_at": 1795801109.6179085
+    },
+    "terminal": {
+      "status": "ACCEPTED",
+      "approval_version": 3,
+      "native_session": "ses_de2578c03ffe6ctgL3r6Og7wgq",
+      "checks": [
+        {
+          "id": "plan-tests",
+          "version": 3,
+          "fingerprint": "2b1700fe00d6fa645b737059cfd666d83d733d2d9f70a1e221afdbfd9a8562f3",
+          "exit_code": 0,
+          "stdout": "TAP version 13\n# Subtest: valid DAG is returned independently from input and host allowlists\nok 1 - valid DAG is returned independently from input and host allowlists\n  ---\n  duration_ms: 1.918818\n  type: 'test'\n  ...\n# Subtest: plan rejects cycle\nok 2 - plan rejects cycle\n  ---\n  duration_ms: 0.309087\n  type: 'test'\n  ...\n# Subtest: plan rejects unknown dependency\nok 3 - plan rejects unknown dependency\n  ---\n  duration_ms: 0.137161\n  type: 'test'\n  ...\n# Subtest: plan rejects duplicate task ID\nok 4 - plan rejects duplicate task ID\n  ---\n  duration_ms: 0.103202\n  type: 'test'\n  ...\n# Subtest: plan rejects more than four tasks\nok 5 - plan rejects more than four tasks\n  ---\n  duration_ms: 0.086668\n  type: 'test'\n  ...\n# Subtest: plan rejects empty task list\nok 6 - plan rejects empty task list\n  ---\n  duration_ms: 0.073056\n  type: 'test'\n  ...\n# Subtest: plan rejects blank goal\nok 7 - plan rejects blank goal\n  ---\n  duration_ms: 0.103098\n  type: 'test'\n  ...\n# Subtest: plan rejects blank instruction\nok 8 - plan rejects blank instruction\n  ---\n  duration_ms: 0.105184\n  type: 'test'\n  ...\n# Subtest: plan rejects wrong schema version\nok 9 - plan rejects wrong schema version\n  ---\n  duration_ms: 0.187555\n  type: 'test'\n  ...\n# Subtest: plan rejects wrong dependency type\nok 10 - plan rejects wrong dependency type\n  ---\n  duration_ms: 0.243266\n  type: 'test'\n  ...\n# Subtest: plan rejects wrong capability type\nok 11 - plan rejects wrong capability type\n  ---\n  duration_ms: 0.112004\n  type: 'test'\n  ...\n# Subtest: plan rejects duplicate dependencies\nok 12 - plan rejects duplicate dependencies\n  ---\n  duration_ms: 0.068946\n  type: 'test'\n  ...\n# Subtest: plan rejects unknown plan permission\nok 13 - plan rejects unknown plan permission\n  ---\n  duration_ms: 0.059188\n  type: 'test'\n  ...\n# Subtest: plan rejects unknown task permission\nok 14 - plan rejects unknown task permission\n  ---\n  duration_ms: 0.055991\n  type: 'test'\n  ...\n# Subtest: plan rejects unlisted write path\nok 15 - plan rejects unlisted write path\n  ---\n  duration_ms: 0.071262\n  type: 'test'\n  ...\n# Subtest: plan rejects unlisted check ID\nok 16 - plan rejects unlisted check ID\n  ---\n  duration_ms: 0.06951\n  type: 'test'\n  ...\n# Subtest: path allowlists use exact portable relative files and reject traversal before matching\nok 17 - path allowlists use exact portable relative files and reject traversal before matching\n  ---\n  duration_ms: 0.771505\n  type: 'test'\n  ...\n# Subtest: maxTasks may narrow but cannot raise the product limit or disable host validation\nok 18 - maxTasks may narrow but cannot raise the product limit or disable host validation\n  ---\n  duration_ms: 0.206588\n  type: 'test'\n  ...\n# Subtest: write declarations require edit capability before routing\nok 19 - write declarations require edit capability before routing\n  ---\n  duration_ms: 0.082438\n  type: 'test'\n  ...\n# Subtest: check declarations require verify capability before routing\nok 20 - check declarations require verify capability before routing\n  ---\n  duration_ms: 0.066971\n  type: 'test'\n  ...\n1..20\n# tests 20\n# suites 0\n# pass 20\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 44.558628\n",
+          "stderr": "",
+          "code": ""
+        },
+        {
+          "id": "router-tests",
+          "version": 3,
+          "fingerprint": "2b1700fe00d6fa645b737059cfd666d83d733d2d9f70a1e221afdbfd9a8562f3",
+          "exit_code": 0,
+          "stdout": "TAP version 13\n# Subtest: router requires every capability and explains eligibility and exclusions\nok 1 - router requires every capability and explains eligibility and exclusions\n  ---\n  duration_ms: 1.15251\n  type: 'test'\n  ...\n# Subtest: priority then ID remains stable across registry reorder and never mutates inputs\nok 2 - priority then ID remains stable across registry reorder and never mutates inputs\n  ---\n  duration_ms: 0.377641\n  type: 'test'\n  ...\n# Subtest: unauthorized, disabled, mode mismatch and missing capability never trigger fallback\nok 3 - unauthorized, disabled, mode mismatch and missing capability never trigger fallback\n  ---\n  duration_ms: 0.439229\n  type: 'test'\n  ...\n# Subtest: malformed profiles and permissions fail closed instead of being ignored\nok 4 - malformed profiles and permissions fail closed instead of being ignored\n  ---\n  duration_ms: 0.29862\n  type: 'test'\n  ...\n# Subtest: one unrouteable required task rejects the complete plan with no partial assignments\nok 5 - one unrouteable required task rejects the complete plan with no partial assignments\n  ---\n  duration_ms: 0.290098\n  type: 'test'\n  ...\n# Subtest: CLI is repeatable, machine readable and explicitly mock planning only\nok 6 - CLI is repeatable, machine readable and explicitly mock planning only\n  ---\n  duration_ms: 42.601202\n  type: 'test'\n  ...\n# Subtest: CLI rejects bad JSON, expanded registry authority, live mode and incomplete routing with nonzero exits\nok 7 - CLI rejects bad JSON, expanded registry authority, live mode and incomplete routing with nonzero exits\n  ---\n  duration_ms: 125.763483\n  type: 'test'\n  ...\n1..7\n# tests 7\n# suites 0\n# pass 7\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 205.274949\n",
+          "stderr": "",
+          "code": ""
+        }
+      ],
+      "round": 2,
+      "seconds_used": 2.2798068523406982,
+      "candidate_fingerprint": "2b1700fe00d6fa645b737059cfd666d83d733d2d9f70a1e221afdbfd9a8562f3",
+      "diff": "--- a/src/model-router.mjs\n+++ b/src/model-router.mjs\n@@ -34,7 +34,8 @@\n     if (reasons.length) excludedProfiles.push({ profileId: profile.id, reasons, missingCapabilities });\n     else eligible.push(profile);\n   }\n-  eligible.sort((left, right) => left.priority - right.priority || compareIds(left, right));\n+  eligible.sort((left, right) => left.priority - right.priority || Number(right.framework === 'opencode')\n+    - Number(left.framework === 'opencode') || compareIds(left, right));\n   if (!eligible.length) return { status: 'rejected', taskId: task.id, code: 'NO_ELIGIBLE_PROFILE',\n     requiredCapabilities: [...task.requiredCapabilities], excludedProfiles };\n   return { status: 'assigned', taskId: task.id, profileId: eligible[0].id,\n--- a/src/task-plan.mjs\n+++ b/src/task-plan.mjs\n@@ -38,6 +38,7 @@\n   const byId = new Map(plan.tasks.map(task => [task.id, task]));\n   if (byId.size !== plan.tasks.length) fail('DUPLICATE_TASK_ID');\n   for (const task of plan.tasks) {\n+    if (task.dependsOn.includes(task.id)) fail('SELF_DEPENDENCY');\n     if (task.dependsOn.some(id => !byId.has(id))) fail('UNKNOWN_DEPENDENCY');\n   }\n   const active = new Set(), complete = new Set();\n",
+      "stage_diff": "--- a/src/model-router.mjs\n+++ b/src/model-router.mjs\n@@ -34,7 +34,8 @@\n     if (reasons.length) excludedProfiles.push({ profileId: profile.id, reasons, missingCapabilities });\n     else eligible.push(profile);\n   }\n-  eligible.sort((left, right) => left.priority - right.priority || compareIds(left, right));\n+  eligible.sort((left, right) => left.priority - right.priority || Number(right.framework === 'opencode')\n+    - Number(left.framework === 'opencode') || compareIds(left, right));\n   if (!eligible.length) return { status: 'rejected', taskId: task.id, code: 'NO_ELIGIBLE_PROFILE',\n     requiredCapabilities: [...task.requiredCapabilities], excludedProfiles };\n   return { status: 'assigned', taskId: task.id, profileId: eligible[0].id,\n",
+      "changes": [
+        "src/model-router.mjs",
+        "src/task-plan.mjs"
+      ],
+      "round_changes": [
+        "src/model-router.mjs"
+      ]
+    }
+  },
+  "browser": {
+    "viewport": [
+      1440,
+      960
+    ],
+    "pane_width": 380,
+    "browser": "Google Chrome 158.0.8127.88",
+    "source_sha256": {
+      "plugin": "b5660d928f3606045d6ee289820c63a79df422de6c90c490fbf02b4f53816520",
+      "api": "01bd2d11834ceef41681ae5ffda7b06e749e84a39d73105e8c3a7fa7d8a769bc",
+      "service": "d9cf0f2c442f493c41de050464425b98a0439850f08d491144ad717e3c01bffc"
+    },
+    "seed_sha256": "f5ccfeb96cc538e71813584c592b16eba87301f5310e1ed1a5439368f7ef44e5",
+    "checkpoint_id": "7e1e3566912544bd9c631ccd34975604",
+    "buttons": [
+      "確認並進入下一階段",
+      "在本階段繼續調整",
+      "暫停保留"
+    ],
+    "summary_diff_checks_frozen_time_and_prompt_visible": true,
+    "actions": {
+      "hold": {
+        "session_id": "wisp-v5-full-goal",
+        "task_id": "2759471e8ba64b21ae8373eed45a4b03",
+        "version": 1,
+        "action": "checkpoint",
+        "request_id": "7e1e3566912544bd9c631ccd34975604",
+        "decision": "hold"
+      },
+      "next": {
+        "session_id": "wisp-v5-full-goal",
+        "task_id": "2759471e8ba64b21ae8373eed45a4b03",
+        "version": 2,
+        "action": "checkpoint",
+        "request_id": "7e1e3566912544bd9c631ccd34975604",
+        "decision": "next"
+      },
+      "adjust_editor_opened_without_post": true
+    },
+    "waiting_seconds": 1.0840251445770264,
+    "reopened_seconds": 1.0840251445770264,
+    "server_pids": [
+      1645943,
+      1646002
+    ],
+    "stage_after_next": 2,
+    "launches": [
+      {
+        "objective_id": "2759471e8ba64b21ae8373eed45a4b03",
+        "approval_version": 3,
+        "stage_index": 1,
+        "native_session": "ses_de2585413ffeF3MLqNjUCD6QTg",
+        "status": "RUNNING"
+      }
+    ],
+    "proof_boundary": "Actual Chrome, React, Wisp Workflow, FastAPI and Service/SQLite. Stage 1 seed uses real local SDK; browser Stage 2 launch is captured without model/provider calls."
+  },
+  "installed_smoke": {
+    "applied_pid": 1656227,
+    "baseline_exit": 1,
+    "synthetic_responses": 4,
+    "model_requests": 0,
+    "reopened_pid": 1656375,
+    "applied_check_exit": 0,
+    "task": {
+      "objective_id": "ba46d53cf6994a619e4e4bac154f5a49",
+      "session_id": "wisp-offline-smoke",
+      "native_session": "ses_de2579913ffeRHdKG38hphcwpP",
+      "checks": [
+        {
+          "id": "check-percent",
+          "version": 1,
+          "fingerprint": "8295a0048313de7eb51f43d22628a6524a05e532110b8fb4df0d39a82a75ca18",
+          "exit_code": 0,
+          "stdout": "WISP_SMOKE_CHECK_OK\n",
+          "stderr": "",
+          "code": ""
+        }
+      ],
+      "candidate_fingerprint": "8295a0048313de7eb51f43d22628a6524a05e532110b8fb4df0d39a82a75ca18"
+    },
+    "integration": {
+      "id": "27a4e04ee6034e6cb1956cd28b733952",
+      "status": "APPLIED",
+      "files": [
+        "percent.py"
+      ],
+      "manifest_sha256": "68dd39043c957da5b30bb72e24cd1008308309a508ac99654ebf4c96362abf76"
+    }
+  }
+}
