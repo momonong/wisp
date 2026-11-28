@@ -2,6 +2,7 @@ from pathlib import Path
 import sys
 import tempfile
 import subprocess
+import threading
 import time
 import json
 import types
@@ -133,26 +134,36 @@ class ExecutorTests(unittest.TestCase):
             self.assertEqual(args[-3:], ['python3','-B','test.py'])
 
     def test_worker_uses_selected_profile_not_gateway_startup_home(self):
-        from wisp_test_core.executor import launch_worker
+        from wisp_test_core.executor import launch_worker, observe_owner_exit
+        from wisp_test_core.store import Store
         seen=[]
-        class Store:
-            def update(self,*a,**kw): pass
-        class Service:
-            root=Path('/tmp/task-state')
-            store=Store()
+        finished = threading.Event()
+        def observe(*args):
+            observe_owner_exit(*args)
+            finished.set()
         class Child:
             pid=123
-            def wait(self): return 0
+            def wait(self):
+                store.update('x', lambda t: t.update(status='REVIEW'), version=1)
+                return 0
         def spawn(*args,**kwargs): seen.append(kwargs['env']); return Child()
         with tempfile.TemporaryDirectory() as tmp:
             from test_platform_preflight import pinned_runtime
             runtime=pinned_runtime(Path(tmp)/'runtime')
+            store = Store(Path(tmp) / 'task-state')
+            service = types.SimpleNamespace(root=store.root, store=store)
+            task = {'objective_id':'x', 'session_id':'fixture', 'approval_version':1,
+                    'status':'RUNNING', 'provider':'hermes-openai-codex'}
+            store.create(task)
             with patch.dict('os.environ',{'HERMES_HOME':'/wrong-profile','HERMES_PROFILE':'wrong'}), \
                  patch('wisp_test_core.executor.subprocess.Popen',side_effect=spawn), \
-                 patch('wisp_test_core.executor.identity',return_value='1234'):
-                launch_worker(Service(),{'objective_id':'x','approval_version':1,'provider':'hermes-openai-codex'},runtime,hermes_home=Path(tmp)/'selected-profile')
+                 patch('wisp_test_core.executor.identity',return_value='1234'), \
+                 patch('wisp_test_core.executor.observe_owner_exit', side_effect=observe):
+                launch_worker(service,task,runtime,hermes_home=Path(tmp)/'selected-profile')
+                self.assertTrue(finished.wait(5), 'owner observer did not finish')
             self.assertEqual(seen[0]['HERMES_HOME'],str(Path(tmp)/'selected-profile'))
             self.assertNotIn('HERMES_PROFILE',seen[0])
+            self.assertEqual(store.load('x')['status'], 'REVIEW')
 
     def test_zombie_worker_is_not_treated_as_running(self):
         from wisp_test_core.executor import identity
