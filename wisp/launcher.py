@@ -17,7 +17,7 @@ if sys.platform == 'linux':
         import profile_migration
 
 VERSION = '0.1.4'
-ENGINE_VERSIONS = ('0.23.1', '0.23.2')
+ENGINE_VERSIONS = ('0.23.1', '0.23.2', '0.23.3')
 
 
 def config_path(*, resolve=True) -> Path:
@@ -117,10 +117,12 @@ def main(argv=None) -> int:
     parser.add_argument('command',nargs='?',choices=['open','desktop','webapp','status','doctor','prepare','smoke','migrate-profile'],default='open')
     parser.add_argument('--no-open',action='store_true',help='只在自己的終端顯示一次性登入連結；請勿分享')
     parser.add_argument('--offline',action='store_true',help='執行 smoke 的隔離離線案例')
+    parser.add_argument('--json', action='store_true', help='以 JSON 輸出 doctor 的主機就緒檢查')
     parser.add_argument('--dry-run',action='store_true',help='預覽 profile 遷移，不變更資料')
     parser.add_argument('--destination',type=Path,help='指定 profile 遷移目的地')
     parser.add_argument('--version',action='version',version=f'Wisp {VERSION}')
     args=parser.parse_args(argv)
+    if args.json and args.command != 'doctor': parser.error('--json 只用於 doctor')
     if args.no_open and args.command not in ('open','webapp'): parser.error('--no-open 只用於開啟 Webapp')
     if args.command=='smoke' and not args.offline: parser.error('smoke 需要 --offline')
     if args.offline and args.command!='smoke': parser.error('--offline 只用於 smoke')
@@ -137,14 +139,48 @@ def main(argv=None) -> int:
             with profile_migration.launch_guard(path, load_config) as config:
                 return run_command(args, path, config)
         return run_command(args, path, load_config(path))
-    except (ValueError,OSError) as exc:
+    except (ValueError, OSError, ImportError, subprocess.TimeoutExpired) as exc:
+        if args.command == 'doctor':
+            failure = {'schema': 1, 'ready': False, 'checks': {
+                'configuration': {'status': 'fail', 'detail': 'configuration_or_engine_unavailable'}}}
+            print(json.dumps(failure) if args.json else 'Wisp：無法檢查設定或引擎。')
+            return 1
+        if isinstance(exc, subprocess.TimeoutExpired):
+            print('Wisp：啟動狀態尚未確認。請先執行 wisp status；不自動重啟或重送工作。',file=sys.stderr)
+            return 124
         print(f'Wisp：{exc}',file=sys.stderr); return 1
-    except subprocess.TimeoutExpired:
-        print('Wisp：啟動狀態尚未確認。請先執行 wisp status；不自動重啟或重送工作。',file=sys.stderr)
-        return 124
+
 
 
 def run_command(args, path, config):
+    if args.command == 'doctor' and sys.platform == 'linux':
+        if __package__:
+            from .host_doctor import diagnose
+        else:
+            from host_doctor import diagnose
+        report = diagnose(config, engine_env(config))
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False))
+            return 0 if report['ready'] else 1
+        print(f'Wisp {VERSION}\n設定：{path}\nHermes 資料：{config["hermes_home"]}')
+        if config.get('desktop'):
+            print(f'預設入口：Desktop（Hermes {config["desktop"]["version"]}）')
+        for name, item in report['checks'].items():
+            print(f"{name}  {item['status']}  {item['detail']}")
+        engine_version = report['checks']['engine']['detail']
+        if report['checks']['engine']['status'] == 'ok' and engine_version not in ENGINE_VERSIONS:
+            print('此 Hermes 版本未列入實測範圍。', file=sys.stderr)
+        if config.get('desktop') and config['desktop']['version'] != report['checks']['engine']['detail']:
+            print('桌面與後端版本不同。', file=sys.stderr)
+        # Existing launcher-only installations can still diagnose Hermes.
+        # A configured development profile must pass every readiness check.
+        installed = (Path(config['hermes_home']) / 'plugins/wisp-core').exists()
+        unsafe = any(item['status'] == 'fail' for item in report['checks'].values())
+        return int(unsafe or (installed and not report['ready']))
+    if args.command == 'doctor' and args.json:
+        print(json.dumps({'schema': 1, 'ready': False, 'checks': {
+            'platform': {'status': 'fail', 'detail': 'requires_native_linux'}}}))
+        return 1
     if args.command=='smoke':
         plugin=Path(config['hermes_home'])/'plugins/wisp-core'
         return subprocess.call([sys.executable,'-I','-B',str(Path(__file__).with_name('smoke.py')),str(plugin)])

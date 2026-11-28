@@ -20,8 +20,9 @@ class InstallTests(unittest.TestCase):
         self.prefix=self.root/'app'; self.bin=self.root/'bin'; self.config=self.root/'config.json'
         self.source=self.root/'source'; self.source.mkdir()
         self.env=dict(os.environ,PATH=os.defpath)
-        for name in ['launcher.py','profile_migration.py','install.py']:
-            if (ROOT/name).exists(): shutil.copyfile(ROOT/name,self.source/name)
+        for name in ['launcher.py','profile_migration.py','host_doctor.py','smoke.py','install.py']:
+            shutil.copyfile(ROOT/name,self.source/name)
+        shutil.copyfile(ROOT/'extensions/core/platform_support.py', self.source/'platform_support.py')
         files={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in self.source.iterdir()}
         (self.source/'manifest.json').write_text(json.dumps({'version':'0.1.4','files':files}))
         self.engine=self.root/'hermes'; self.engine.write_text('#!/bin/sh\nprintf "Hermes v0.23.1\\n"\n'); self.engine.chmod(0o700)
@@ -29,6 +30,15 @@ class InstallTests(unittest.TestCase):
     def install(self,*extra):
         return subprocess.run([sys.executable,'-B',str(ROOT/'install.py'),'--source',str(self.source),
             '--prefix',str(self.prefix),'--bin-dir',str(self.bin),'--config',str(self.config),'--hermes',str(self.engine),*extra],env=self.env,capture_output=True,text=True)
+
+    def test_partial_launcher_payload_cannot_install_a_broken_smoke_command(self):
+        manifest_path = self.source/'manifest.json'
+        manifest = json.loads(manifest_path.read_text())
+        manifest['files'].pop('smoke.py')
+        manifest_path.write_text(json.dumps(manifest))
+        result = self.install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.bin/'wisp').exists())
 
     def test_installed_command_works_with_spaces_and_reinstall_preserves_auth(self):
         first=self.install(); self.assertEqual(first.returncode,0,first.stderr)

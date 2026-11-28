@@ -8,13 +8,15 @@ import json
 import os
 from pathlib import Path
 import shlex
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
 
 VERSION='0.1.4'
-PAYLOAD_FILES={'launcher.py','profile_migration.py','smoke.py','install.py','wisp.ps1','wisp.cmd','README.md'}
+NATIVE_FILES={'host_doctor.py','platform_support.py','launcher.py','profile_migration.py','smoke.py','install.py'}
+PAYLOAD_FILES=NATIVE_FILES | {'wisp.ps1','wisp.cmd','README.md'}
 
 
 def digest(data): return hashlib.sha256(data).hexdigest()
@@ -35,7 +37,7 @@ def payload(source):
     manifest=json.loads((source/'manifest.json').read_text(encoding='utf-8'))
     if manifest.get('version') != VERSION: raise ValueError('安裝包版本不符。')
     files=manifest.get('files')
-    if not isinstance(files,dict) or not {'launcher.py','profile_migration.py','install.py'}<=files.keys() or not files.keys()<=PAYLOAD_FILES:
+    if not isinstance(files,dict) or not NATIVE_FILES<=files.keys()<=PAYLOAD_FILES:
         raise ValueError('安裝包檔案清單不符。')
     result={}
     for name,expected in files.items():
@@ -50,7 +52,9 @@ def payload(source):
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description='安裝使用者層 Wisp 命令；保留原 Hermes。')
-    parser.add_argument('--source',type=Path,default=Path(__file__).resolve().parent)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument('--source', type=Path, default=Path(__file__).resolve().parent)
+    source.add_argument('--from-checkout', action='store_true', help='使用此 Git checkout 的固定清單升級本機啟動器')
     parser.add_argument('--prefix',type=Path,default=Path.home()/'.local/share/wisp')
     parser.add_argument('--bin-dir',type=Path,default=Path.home()/'.local/bin')
     parser.add_argument('--config',type=Path,default=Path(os.environ.get('XDG_CONFIG_HOME',Path.home()/'.config'))/'wisp/config.json')
@@ -62,7 +66,15 @@ def main(argv=None):
     try:
         if os.name=='nt': raise ValueError('Windows 請使用同一封包的 install.ps1。')
         if sys.version_info<(3,10): raise ValueError('需要 Python 3.10 或更新版本。')
-        manifest,files=payload(args.source.resolve())
+        if args.from_checkout:
+            builder = Path(__file__).resolve().with_name('build-release.py')
+            if not builder.is_file():
+                raise ValueError('--from-checkout 需從 Wisp 原始碼目錄執行。')
+            manifest, files = runpy.run_path(str(builder))['release_payload']()
+            if set(files) != PAYLOAD_FILES:
+                raise ValueError('Checkout 與安裝器的檔案清單不符。')
+        else:
+            manifest,files=payload(args.source.resolve())
         prefix=args.prefix.expanduser().absolute(); config=args.config.expanduser().absolute()
         binary=args.bin_dir.expanduser().absolute()/'wisp'
         existing_command=shutil.which('wisp')

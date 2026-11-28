@@ -58,6 +58,15 @@ class ProfileMigrationTests(unittest.TestCase):
         self.assertEqual((backups[0] / 'config.json').read_bytes(), self.original_config)
         return backups[0] / 'profile'
 
+    def assert_unmodified_profile_reopens(self):
+        # Rollback restores the fixture's original permissive mode. The new
+        # process must reach that profile and report the precise failed check.
+        run = self.cli('doctor', '--json')
+        self.assertEqual(run.returncode, 1, run.stderr)
+        checks = json.loads(run.stdout)['checks']
+        self.assertEqual(checks['engine'], {'status': 'ok', 'detail': '0.23.2'})
+        self.assertEqual(checks['env_permissions']['detail'], 'require_owner_regular_0600')
+
     def test_dry_run_leaves_source_config_destination_and_backups_unchanged(self):
         result = self.cli('migrate-profile', '--dry-run')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -144,8 +153,14 @@ os._exit(0)
                                   capture_output=True, text=True, timeout=10)
         self.assertEqual(readback.stdout.strip(), 'saved in WAL')
         doctor = self.cli('doctor')
-        self.assertEqual(doctor.returncode, 0, doctor.stderr)
+        self.assertEqual(doctor.returncode, 1, doctor.stderr)
         self.assertIn(str(self.destination), doctor.stdout)
+        # This fixture deliberately has no complete runtime or live listener.
+        checks = json.loads(self.cli('doctor', '--json').stdout)['checks']
+        self.assertEqual(checks['engine']['status'], 'ok')
+        self.assertEqual(checks['database']['status'], 'ok')
+        self.assertEqual(checks['env_permissions']['status'], 'ok')
+        self.assertEqual(checks['runtime']['status'], 'fail')
         config_before = self.config.read_bytes()
         self.assertEqual(self.cli('migrate-profile').returncode, 0)
         self.assertEqual(self.config.read_bytes(), config_before)
@@ -284,7 +299,7 @@ raise SystemExit(launcher.main([sys.argv[1]]))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('已被修改', result.stderr)
         self.assertEqual(self.config.read_bytes(), changed)
-        self.assertEqual(self.cli('doctor').returncode, 0)
+        self.assert_unmodified_profile_reopens()
         self.assertFalse(self.destination.exists())
         self.assertFalse(list(self.root.glob('*.backup-*')))
 
@@ -297,7 +312,7 @@ raise SystemExit(launcher.main([sys.argv[1]]))
         self.assertEqual((self.source / '.env').read_text(), 'FIXTURE=' + FIXTURE_SECRET)
         self.assertFalse(self.destination.exists())
         self.assertFalse(list(self.root.glob('*.backup-*')))
-        self.assertEqual(self.cli('doctor').returncode, 0)
+        self.assert_unmodified_profile_reopens()
         self.assertEqual(self.cli('migrate-profile').returncode, 0)
 
     def test_rollback_cleans_stage_with_read_only_plugin_directories(self):
@@ -313,7 +328,7 @@ raise SystemExit(launcher.main([sys.argv[1]]))
         self.assertEqual(stat.S_IMODE(plugin.stat().st_mode), 0o555)
         self.assertEqual((plugin / 'code.py').read_text(), 'fixture plugin')
         self.assertFalse(self.destination.exists())
-        self.assertEqual(self.cli('doctor').returncode, 0)
+        self.assert_unmodified_profile_reopens()
 
     def test_process_death_before_config_commit_is_recovered_on_rerun(self):
         failed = self.cli('migrate-profile', invocation=self.failure_command('os._exit(87)'))

@@ -19,6 +19,10 @@ import time
 import uuid
 
 SOURCE = Path(__file__).resolve().parent
+PLUGIN_NAME = 'wisp-core'
+INSTALL_RECEIPT = '.wisp-install.json'
+DESKTOP_MARKER = '.hermes-package.json'
+DESKTOP_REFUSED = 'UNMANAGED_OR_MODIFIED_DESKTOP_PLUGIN_REFUSED'
 sys.dont_write_bytecode = True
 _spec = importlib.util.spec_from_file_location('wisp_platform_support', SOURCE/'extensions/core/platform_support.py')
 support = importlib.util.module_from_spec(_spec)
@@ -41,10 +45,92 @@ def files(root):
     for path in sorted(Path(root).rglob('*')):
         if path.is_symlink():
             raise ValueError('SYMLINK_PACKAGE_REFUSED')
-        if '__pycache__' in path.parts or path.name == '.wisp-install.json':
+        if '__pycache__' in path.parts or path.name == INSTALL_RECEIPT:
             continue
         if path.is_file(): result[str(path.relative_to(root))] = digest(path)
     return result
+
+
+def managed_files(entry):
+    if not entry.is_dir():
+        raise ValueError('UNMANAGED_OR_MODIFIED_PLUGIN_REFUSED')
+    observed = files(entry)
+    receipt = entry / INSTALL_RECEIPT
+    try:
+        recorded = json.loads(receipt.read_text(encoding='utf-8')) if receipt.is_file() else None
+    except ValueError:
+        recorded = None
+    if not isinstance(recorded, dict) or recorded.get('schema') != 1 or recorded.get('files') != observed:
+        raise ValueError('UNMANAGED_OR_MODIFIED_PLUGIN_REFUSED')
+    return observed
+
+
+def desktop_files(manifest):
+    return {path.removeprefix('desktop/'): sha for path, sha in manifest.items() if path.startswith('desktop/')}
+
+
+def verify_desktop_mirror(mirror, source, valid_manifests, backups):
+    if not mirror.exists():
+        return
+    if not mirror.is_dir():
+        raise ValueError(DESKTOP_REFUSED)
+    marker_path = mirror / DESKTOP_MARKER
+    observed = {}
+    for path in mirror.rglob('*'):
+        if path.is_symlink():
+            raise ValueError('SYMLINK_PACKAGE_REFUSED')
+        if path.is_dir() and any(path.iterdir()):
+            continue
+        if not path.is_file():
+            raise ValueError(DESKTOP_REFUSED)
+        if path != marker_path:
+            observed[str(path.relative_to(mirror))] = digest(path)
+    if marker_path.is_file():
+        try:
+            marker = json.loads(marker_path.read_text(encoding='utf-8-sig'))
+        except ValueError:
+            raise ValueError(DESKTOP_REFUSED) from None
+        if (not isinstance(marker, dict) or marker.get('package') != PLUGIN_NAME
+                or marker.get('source') != str(source) or marker.get('linked')):
+            raise ValueError(DESKTOP_REFUSED)
+    if 'plugin.js' not in observed:
+        raise ValueError(DESKTOP_REFUSED)
+    if any(observed == desktop_files(manifest) for manifest in valid_manifests):
+        return
+    # Older Hermes copies lack checksums. Only adopt stale bytes that also
+    # appear in an intact prior Wisp installation.
+    if backups.is_dir():
+        for backup in backups.iterdir():
+            if backup.is_symlink() or not backup.is_dir():
+                continue
+            try:
+                if observed == desktop_files(managed_files(backup)):
+                    return
+            except (ValueError, OSError):
+                continue
+    raise ValueError(DESKTOP_REFUSED)
+
+
+def publish_pair(replacements):
+    undo = []
+    try:
+        for target, stage, backup in replacements:
+            if target.exists():
+                os.rename(target, backup)
+                undo.append((backup, target))
+            os.rename(stage, target)
+            undo.append((target, stage))
+    except BaseException as failure:
+        rollback_errors = []
+        for source, target in reversed(undo):
+            try:
+                os.rename(source, target)
+            except OSError as error:
+                rollback_errors.append(error)
+        if rollback_errors:
+            details = ', '.join(str(error) for error in rollback_errors)
+            raise OSError(f'PLUGIN_PAIR_ROLLBACK_INCOMPLETE: {details}') from failure
+        raise
 
 
 def validate_runtime(runtime):
@@ -116,33 +202,43 @@ def install(home, runtime):
                 raise ValueError('ACTIVE_TASK_INSTALL_REFUSED')
             if any((t.get('integration') or {}).get('status') in ('APPLYING','ROLLING_BACK') for t in tasks):
                 raise ValueError('ACTIVE_INTEGRATION_INSTALL_REFUSED')
-        entry=safe_directory(plugins/'wisp-core')
-        if entry.exists():
-            receipt=entry/'.wisp-install.json'
-            if not receipt.is_file() or json.loads(receipt.read_text()).get('files') != files(entry):
-                raise ValueError('UNMANAGED_OR_MODIFIED_PLUGIN_REFUSED')
-        config['worker']=str(entry/'executor/opencode-worker.mjs')
-        stage=Path(tempfile.mkdtemp(prefix='.wisp-core-',dir=plugins))
-        backup=None
-        try:
-            shutil.copytree(SOURCE/'extensions/core',stage,dirs_exist_ok=True,ignore=shutil.ignore_patterns('__pycache__','runtime.json'))
-            (stage/'executor').mkdir()
-            shutil.copy2(SOURCE/'executors/opencode-worker.mjs',stage/'executor/opencode-worker.mjs')
-            (stage/'runtime.json').write_text(json.dumps(config,indent=2)+'\n')
-            receipt={'schema':1,'installed_at':time.time(),'files':files(stage),'runtime':str(Path(runtime).absolute())}
-            (stage/'.wisp-install.json').write_text(json.dumps(receipt,indent=2)+'\n')
-            if entry.exists():
-                backups=data/'install-backups'; backups.mkdir(exist_ok=True,mode=0o700)
-                backup=backups/uuid.uuid4().hex
-                os.rename(entry,backup)
-            try: os.rename(stage,entry)
-            except BaseException:
-                if backup: os.rename(backup,entry)
-                raise
-        finally:
-            if stage.exists(): shutil.rmtree(stage)
-        return {'plugin':str(entry),'runtime':config,'backup':str(backup) if backup else None,
-            'activation_changed':False,'config_modified':False,'model_requests':0}
+        entry = safe_directory(plugins / PLUGIN_NAME)
+        desktop_plugins = safe_directory(home / 'desktop-plugins')
+        mirror = safe_directory(desktop_plugins / PLUGIN_NAME)
+        backups = safe_directory(data / 'install-backups')
+        previous_manifest = managed_files(entry) if entry.exists() else {}
+        config['worker'] = str(entry / 'executor/opencode-worker.mjs')
+        desktop_plugins.mkdir(exist_ok=True, mode=0o700)
+        with (tempfile.TemporaryDirectory(prefix='.wisp-core-', dir=plugins) as staged_backend,
+              tempfile.TemporaryDirectory(prefix='.wisp-core-', dir=desktop_plugins) as staged_frontend):
+            stage = Path(staged_backend) / PLUGIN_NAME
+            frontend = Path(staged_frontend) / PLUGIN_NAME
+            shutil.copytree(SOURCE / 'extensions/core', stage, symlinks=True,
+                            ignore=shutil.ignore_patterns('__pycache__', 'runtime.json'))
+            (stage / 'executor').mkdir()
+            shutil.copy2(SOURCE / 'executors/opencode-worker.mjs', stage / 'executor/opencode-worker.mjs')
+            (stage / 'runtime.json').write_text(json.dumps(config, indent=2) + '\n', encoding='utf-8')
+            manifest = files(stage)
+            receipt = {'schema': 1, 'installed_at': time.time(), 'files': manifest,
+                       'runtime': str(Path(runtime).absolute())}
+            (stage / INSTALL_RECEIPT).write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
+            source = entry / 'desktop'
+            verify_desktop_mirror(mirror, source, (previous_manifest, manifest), backups)
+            shutil.copytree(stage / 'desktop', frontend)
+            seconds, nanoseconds = divmod((stage / 'desktop/plugin.js').stat().st_mtime_ns, 1_000_000_000)
+            marker = {'package': PLUGIN_NAME, 'source': str(source),
+                      'sourceMtimeMs': seconds * 1e3 + nanoseconds / 1e6}
+            (frontend / DESKTOP_MARKER).write_text(json.dumps(marker, indent=2) + '\n', encoding='utf-8')
+
+            backup_id = uuid.uuid4().hex
+            backup = backups / backup_id
+            desktop_backup = backups / (backup_id + '-desktop')
+            if entry.exists() or mirror.exists():
+                backups.mkdir(exist_ok=True, mode=0o700)
+            publish_pair(((entry, stage, backup), (mirror, frontend, desktop_backup)))
+        return {'plugin': str(entry), 'desktop_plugin': str(mirror), 'runtime': config,
+                'backup': str(backup) if backup.is_dir() else None,
+                'activation_changed': False, 'config_modified': False, 'model_requests': 0}
 
 
 def main():
@@ -152,8 +248,17 @@ def main():
     parser.add_argument('--npm-cache',type=Path,help='Existing cache, used offline only')
     args=parser.parse_args()
     try:
-        runtime=args.runtime or prepare_runtime(args.hermes_home,cache=args.npm_cache)
-        print(json.dumps(install(args.hermes_home,runtime),indent=2))
+        support.require_support(require_runtime=False)
+        import fcntl
+        from profile_migration import directory_lock
+        home = safe_directory(args.hermes_home)
+        if not home.is_dir():
+            raise ValueError('EXISTING_WISP_HOME_REQUIRED')
+        with directory_lock(home, fcntl.LOCK_SH | fcntl.LOCK_NB):
+            runtime = args.runtime or prepare_runtime(home, cache=args.npm_cache)
+            print(json.dumps(install(home, runtime), indent=2))
+    except BlockingIOError:
+        parser.exit(2, 'Wisp core: PROFILE_BUSY\n')
     except ValueError as error:
         parser.exit(2, 'Wisp core: ' + str(error) + '\n')
 

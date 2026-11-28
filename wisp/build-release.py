@@ -8,16 +8,23 @@ import zipfile
 
 ROOT=Path(__file__).resolve().parent
 VERSION='0.1.4'
-FILES=['launcher.py','profile_migration.py','smoke.py','install.py','wisp.ps1','wisp.cmd','README.md']
+FILES=['host_doctor.py','platform_support.py','profile_migration.py','launcher.py','smoke.py','install.py','wisp.ps1','wisp.cmd','README.md']
+
+def release_payload():
+    files = {name: ROOT / name for name in FILES}
+    files['platform_support.py'] = ROOT / 'extensions/core/platform_support.py'
+    payload = {name: path.read_bytes() for name, path in files.items()}
+    manifest={'version':VERSION,'engine_baseline':{'version':'0.23.1','commit':'72c880370ff2e47dd587982ddded1b1ce90cfde4'},
+              'linux_desktop_baseline':{'version':'0.23.2','commit':'ae2a81ccc00e9b7c06301523e5bb09608397149c'},
+              'files':{name:hashlib.sha256(data).hexdigest() for name,data in payload.items()}}
+    return manifest, payload
+
 
 def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--out',type=Path,required=True)
     out=parser.parse_args().out.resolve(); release=out/'releases'/VERSION
     release.mkdir(parents=True,exist_ok=True)
-    payload={name:(ROOT/name).read_bytes() for name in FILES}
-    manifest={'version':VERSION,'engine_baseline':{'version':'0.23.1','commit':'72c880370ff2e47dd587982ddded1b1ce90cfde4'},
-              'linux_desktop_baseline':{'version':'0.23.2','commit':'ae2a81ccc00e9b7c06301523e5bb09608397149c'},
-              'files':{name:hashlib.sha256(data).hexdigest() for name,data in payload.items()}}
+    manifest, payload = release_payload()
     payload['manifest.json']=(json.dumps(manifest,indent=2,sort_keys=True)+'\n').encode()
     archive=release/f'wisp-{VERSION}.zip'
     with zipfile.ZipFile(archive,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=9) as z:

@@ -82,7 +82,7 @@ bash "$(cygpath -u "$LOCALAPPDATA")/Wisp/bin/wisp" doctor
 | `wisp desktop` | Linux：明確開啟設定的桌面；成品缺少時停止，不自動換入口 |
 | `wisp webapp` | Linux：明確開啟瀏覽器介面；保留同一 profile |
 | `wisp status` | 查 gateway／Webapp 狀態；不啟動服務 |
-| `wisp doctor` | 查設定路徑及 Hermes 版本；不發送模型請求 |
+| `wisp doctor [--json]` | Linux 查 gateway 監聽位址與程序、前後端插件一致性、固定版 runtime、憑證檔權限與 SQLite 完整性 |
 | `wisp smoke --offline` | Linux／WSL：用隔離範例檢查 Diff、測試、套回及新程序讀回 |
 | `wisp migrate-profile [--dry-run] [--destination <path>]` | Linux／WSL：搬移目前 Wisp profile，保留時間戳備份 |
 | `wisp prepare` | 準備獨立依賴與官方 Webapp；Linux 每個長步驟最長 20 分鐘 |
@@ -90,6 +90,12 @@ bash "$(cygpath -u "$LOCALAPPDATA")/Wisp/bin/wisp" doctor
 | `wisp -NoOpen` | Windows：同上；不要分享或貼到聊天 |
 
 離線 smoke 使用已安裝的 wisp-core、OpenCode 與 Bun。每次建立新的 `/tmp/wisp-smoke-*`，將範例、任務資料庫及 `receipt.json` 留在這個目錄。它以固定回應驅動 OpenCode，用 Linux 隔離執行測試，套回範例後由新程序核對同一個任務的 Diff、測試與套回紀錄。通過會輸出 `WISP_SMOKE_OK` 和 `model_requests=0`。
+
+### 從 checkout 同步 Linux 安裝
+
+在已核對版本的原始碼根目錄執行 `python3 -B wisp/install.py --from-checkout`。既有設定和已驗證歸屬的入口會沿用，安裝後的 `wisp` 可直接執行 `doctor --json`、`migrate-profile` 和 `smoke --offline`。
+
+現有 profile 請先結束活動任務並正常關閉該 gateway，執行 `python3 -B wisp/install-core.py --hermes-home "$HERMES_HOME"` 更新後端和 Webapp 的插件。安裝器將已知的舊鏡像同步至同版，遇到手動變更時會保留現場。開啟 `wisp webapp` 後執行 `wisp doctor --json`，所有檢查通過時其 `ready` 為 `true`，exit code 為 0。缺少憑證檔會回報 `env_absent`，權限合格只代表檔案屬於目前使用者且為 `0600`。初次安裝且尚未建立任務庫時會回報 `task_database_absent`。
 
 ### 搬移現有 profile
 
