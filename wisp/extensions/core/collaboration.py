@@ -2,7 +2,7 @@
 import copy
 import re
 
-from . import artifacts, manual_reviews
+from . import artifacts, general_goal, manual_reviews
 
 
 QUICK = 'quick_fix'
@@ -90,7 +90,8 @@ def ready(task):
     mode = task.get('mode')
     return bool(mode in FIELDS and (task['allowed_paths'] or document.get('artifacts'))
                 and set(document.get('fields', {})) == set(FIELDS[mode])
-                and document.get('acceptance'))
+                and document.get('acceptance')
+                and (task.get('workspace_mode') != 'general' or general_goal.ready(document)))
 
 
 def results(task):

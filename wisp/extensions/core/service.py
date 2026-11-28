@@ -7,7 +7,7 @@ import time
 import uuid
 
 from .store import Store
-from . import artifacts, checkpoints, manual_reviews, model_ledger
+from . import artifacts, checkpoints, general_goal, manual_reviews, model_ledger
 from . import collaboration as collab
 from . import workspace as ws
 from . import scope_approval
@@ -54,9 +54,28 @@ class Service:
         require((self.launch if purpose == 'development' else self.verify_launch) is not None,
             'EXECUTOR_NOT_CONFIGURED' if purpose == 'development' else 'VERIFIER_NOT_CONFIGURED')
 
-    def candidate(self, ident):
+    def candidate(self, ident, *, workspace_mode=None):
         require(isinstance(ident, str) and len(ident) == 32 and all(c in '0123456789abcdef' for c in ident), 'INVALID_TASK_ID')
+        if workspace_mode == 'general':
+            return self.root / 'workspaces' / ident / 'deliverables'
         return self.root / 'tasks' / ident / 'candidate'
+
+    def task_workspace(self, task):
+        return self.candidate(task['objective_id'], workspace_mode=task.get('workspace_mode'))
+
+    @staticmethod
+    def _repo_required(task):
+        require(task.get('workspace_mode') != 'general', general_goal.NO_REPO)
+
+    @staticmethod
+    def _revision_scope(task, feedback, scope=None):
+        from . import revision_scope
+        if task.get('workspace_mode') == 'general':
+            require(scope is None, 'GENERAL_GOAL_DOCUMENTS_ONLY')
+            return {'read_paths': [], 'allowed_paths': [], 'allowed_commands': [], 'additional_requests': 0}
+        if checkpoints.current(task) is not None:
+            return checkpoints.revision_delta(task, feedback, scope)
+        return revision_scope.assess(task, feedback, scope)
 
     def source_modes(self, task):
         if 'baseline_modes' in task:
@@ -65,7 +84,7 @@ class Service:
 
     def candidate_state(self, task):
         baseline = task['baseline']
-        after, modes = ws.candidate_snapshot(self.candidate(task['objective_id']), list(baseline))
+        after, modes = ws.candidate_snapshot(self.task_workspace(task), list(baseline))
         changed = [name for name in after if after[name] != baseline[name]]
         require(set(changed) <= set(task['allowed_paths']) and
                 all(after[name] is not None for name in changed), 'CANDIDATE_SCOPE_CHANGED')
@@ -95,18 +114,30 @@ class Service:
                 and all(isinstance(v, str) and 0 < len(v.strip()) <= 2000 for v in source.values()), 'INVALID_SOURCE')
         objective = brief.get('objective', '')
         require(isinstance(objective, str) and 0 < len(objective.strip()) <= 8000, 'INVALID_OBJECTIVE')
-        repo = Path(cwd).absolute()
-        require(repo.is_dir() and repo.resolve() == repo, 'CANONICAL_REPO_REQUIRED')
-        read_paths = brief.get('read_paths', [])
-        allowed_paths = brief.get('allowed_paths', [])
-        mode = brief.get('mode', collab.QUICK)
+        workspace_mode = brief.get('workspace_mode', 'repo')
+        require(workspace_mode in ('repo', 'general'), 'INVALID_WORKSPACE_MODE')
+        general = workspace_mode == 'general'
+        mode = brief.get('mode', 'focused_goal' if general else collab.QUICK)
         require(isinstance(mode, str) and (mode == collab.QUICK or mode in collab.FIELDS), 'INVALID_MODE')
         is_goal = mode in collab.FIELDS
-        require(isinstance(read_paths, list) and isinstance(allowed_paths, list) and (is_goal or allowed_paths), 'SCOPE_REQUIRED')
-        paths = list(dict.fromkeys(read_paths + allowed_paths))
-        before = ws.snapshot(repo, paths) if paths else {}
-        require(all(before[name] is not None for name in read_paths), 'READ_FILE_MISSING')
-        limits = {'max_requests': 8, 'max_seconds': 600, **brief.get('limits', {})}
+        if general:
+            require(is_goal, 'GENERAL_GOAL_MODE_REQUIRED')
+            repo = None
+            read_paths = []
+            allowed_paths = general_goal.allowed_paths(brief)
+            before = dict.fromkeys(sorted(allowed_paths))
+            baseline_modes = dict(before)
+        else:
+            repo = Path(cwd).absolute()
+            require(repo.is_dir() and repo.resolve() == repo, 'CANONICAL_REPO_REQUIRED')
+            read_paths = brief.get('read_paths', [])
+            allowed_paths = brief.get('allowed_paths', [])
+            require(isinstance(read_paths, list) and isinstance(allowed_paths, list) and (is_goal or allowed_paths), 'SCOPE_REQUIRED')
+            paths = list(dict.fromkeys(read_paths + allowed_paths))
+            before = ws.snapshot(repo, paths) if paths else {}
+            require(all(before[name] is not None for name in read_paths), 'READ_FILE_MISSING')
+            baseline_modes = ws.file_modes(repo, before)
+        limits = {'max_requests': 16 if general else 8, 'max_seconds': 600, **brief.get('limits', {})}
         require(set(limits) == {'max_requests', 'max_seconds'} and type(limits['max_requests']) is int and 1 <= limits['max_requests'] <= 32
                 and type(limits['max_seconds']) is int and 30 <= limits['max_seconds'] <= 1800, 'INVALID_LIMITS')
         provider = brief.get('provider', '')
@@ -118,10 +149,10 @@ class Service:
             require(effort in OPENAI_REASONING_EFFORTS,
                     'OPENAI_REASONING_EFFORT_INVALID')
         task = {'objective_id': uuid.uuid4().hex, 'approval_version': 1, 'session_id': session_id,
-            'objective': objective.strip(), 'repo': str(repo), 'read_paths': list(read_paths), 'allowed_paths': list(allowed_paths),
+            'objective': objective.strip(), 'repo': str(repo) if repo is not None else None, 'read_paths': list(read_paths), 'allowed_paths': list(allowed_paths),
             'allowed_commands': ws.commands(brief.get('allowed_commands', [])), 'limits': limits, 'provider': provider, 'model': model,
             'source': copy.deepcopy(source),
-            'status': 'PROPOSED', 'baseline': before, 'baseline_modes': ws.file_modes(repo, before),
+            'status': 'PROPOSED', 'baseline': before, 'baseline_modes': baseline_modes,
             'created_at': time.time(), 'updated_at': time.time(),
             'requests_used': 0, 'requests': [], 'seconds_used': 0, 'active_since': None, 'deadline': None, 'checks': [], 'permissions': [], 'completion': None,
             'native_session': None, 'feedback': [], 'diff': '', 'changes': [], 'process_status': None,
@@ -132,9 +163,15 @@ class Service:
                     checkpoint=None, artifacts=[], manual_reviews=[])
         if mode == 'full_goal':
             task['route']['reason'] = '按定稿階段交辦 OpenCode，每個檢查點回到原對話等候你的決定。'
+        if general:
+            task.update(workspace_mode='general')
+            task['route']['reason'] = '日常事務 Goal 依核准規格製作交付物，由你在原任務卡逐項簽核。'
         if is_goal:
             task.update(status='DRAFT', spec=collab.clean_spec(mode, brief.get('spec', {}),
                         task['allowed_commands'], task['allowed_paths']))
+            stages = task['spec'].get('stages')
+            if general and stages:
+                require(set(stages[-1]['allowed_paths']) == set(allowed_paths), 'GENERAL_GOAL_FINAL_DELIVERABLES_REQUIRED')
         return task
 
     def propose(self, session_id, cwd, brief, *, source=None):
@@ -142,14 +179,25 @@ class Service:
         self.store.create(task)
         return self.public(task)
 
+    def propose_general(self, session, mode, objective, deliverables, *, provider, model, reasoning_effort=None):
+        task = self.propose(session, None, {'workspace_mode': 'general', 'mode': mode, 'objective': objective,
+            'provider': provider, 'model': model, 'reasoning_effort': reasoning_effort,
+            'spec': general_goal.draft_spec(mode, deliverables)})
+        return self.snapshot(session, task['objective_id'])
+
     def edit_draft(self, session, cwd, ident, version, brief):
         current = self.store.load(ident, session)
-        require(current['repo'] == str(Path(cwd).absolute()), 'PROJECT_MISMATCH')
+        workspace_mode = current.get('workspace_mode', 'repo')
+        require(brief.get('workspace_mode', workspace_mode) == workspace_mode, 'WORKSPACE_MODE_IMMUTABLE')
+        if workspace_mode == 'repo':
+            require(current['repo'] == str(Path(cwd).absolute()), 'PROJECT_MISMATCH')
         selected = brief.get('mode', current.get('mode'))
         require(selected in collab.FIELDS or selected == collab.QUICK, 'INVALID_MODE')
         # A model may recommend a larger spec. Only a human changes a Goal into a quick fix.
         require(selected != collab.QUICK or current.get('mode') == collab.QUICK, 'MODE_SWITCH_REQUIRES_HUMAN')
         merged = {**current, **brief, 'mode': selected}
+        if workspace_mode == 'general' and 'allowed_paths' not in brief:
+            merged.pop('allowed_paths', None)
         if selected != current.get('mode') and 'spec' not in brief:
             merged['spec'] = {}
         proposal = self._proposal(session, cwd, merged, None)
@@ -175,6 +223,8 @@ class Service:
         require(isinstance(mode, str) and (mode in collab.FIELDS or mode in (collab.QUICK,'daily')), 'INVALID_MODE')
         def switch(task):
             require(task['status'] in ('DRAFT','PROPOSED') and not task.get('locked_spec'), 'STATE_CONFLICT')
+            if task.get('workspace_mode') == 'general':
+                require(mode in collab.FIELDS or mode == 'daily', 'GENERAL_GOAL_MODE_REQUIRED')
             if mode != task.get('mode'):
                 old = task.get('spec') or {}
                 task['spec'] = {'fields':{}, 'acceptance': old.get('acceptance', []),
@@ -247,10 +297,10 @@ class Service:
     def snapshot(self, session_id, task_id=None):
         capabilities = self.capabilities()
         if task_id is None:
-            return [{**self.public(t), 'capabilities': capabilities, 'notes': self.store.notes(t['objective_id'],session_id), 'candidate_directory': str(self.candidate(t['objective_id'])), 'events': self.store.events(t['objective_id'], session_id)[-20:]}
+            return [{**self.public(t), 'capabilities': capabilities, 'notes': self.store.notes(t['objective_id'],session_id), 'candidate_directory': str(self.task_workspace(t)), 'events': self.store.events(t['objective_id'], session_id)[-20:]}
                 for t in self.store.list(session_id)]
         task = self.store.load(task_id, session_id)
-        return {**self.public(task), 'capabilities': capabilities, 'notes': self.store.notes(task_id,session_id), 'candidate_directory': str(self.candidate(task_id)), 'events': self.store.events(task_id, session_id)}
+        return {**self.public(task), 'capabilities': capabilities, 'notes': self.store.notes(task_id,session_id), 'candidate_directory': str(self.task_workspace(task)), 'events': self.store.events(task_id, session_id)}
 
     @staticmethod
     def _note_source(task, actor):
@@ -356,7 +406,7 @@ class Service:
             'text':note['text'][:279]+'…' if len(note['text'])>280 else note['text'],
             'text_truncated':len(note['text'])>280} for note in pending[:4]]
         return {'objective_id': task['objective_id'], 'objective': task['objective'][:500],
-                'mode': task.get('mode',collab.QUICK), 'round':task.get('round',1), 'spec_ready':collab.ready(task),
+                'mode': task.get('mode',collab.QUICK), 'workspace_mode': task.get('workspace_mode', 'repo'), 'round':task.get('round',1), 'spec_ready':collab.ready(task),
                 'status': state, 'execution_state': scope_approval.execution_state(task), 'execution_seconds': execution_clock.used(task), 'approval_version': task['approval_version'],
                 'requests_used': task['requests_used'], 'max_requests': task['limits']['max_requests'],
                 'updated_at': task['updated_at'], 'source': copy.deepcopy(task['source']),
@@ -372,6 +422,7 @@ class Service:
     def project_context(self, session, repo):
         from .executor import reconcile
         require(isinstance(session, str) and 0 < len(session) <= 256, 'SESSION_REQUIRED')
+        require(repo is not None, general_goal.NO_REPO)
         repo = Path(repo).absolute()
         require(repo.is_dir() and repo.resolve() == repo, 'CANONICAL_REPO_REQUIRED')
         sharing, tasks, truncated = self.store.project(str(repo), session)
@@ -384,6 +435,7 @@ class Service:
     def set_project_sharing(self, session, ident, version, enabled, *, actor='human'):
         require(type(enabled) is bool, 'INVALID_DECISION')
         task = self.store.load(ident, session)
+        self._repo_required(task)
         self._actor(task, actor)
         repo = self.store.set_project_sharing(ident, session, version, enabled, actor)
         return self.project_context(session, repo)
@@ -398,7 +450,15 @@ class Service:
     def _start(self, ident, version, *, initial):
         try:
             task = self._active(ident, version)
-            if initial:
+            if task.get('workspace_mode') == 'general':
+                directory = self.task_workspace(task)
+                if initial:
+                    from .integration import private_directory
+                    private_directory(directory.parent.parent)
+                    directory.parent.mkdir(mode=0o700)
+                    directory.mkdir(mode=0o700)
+                self.candidate_state(task)
+            elif initial:
                 paths = list(task['baseline'])
                 if paths:
                     require(ws.snapshot(task['repo'], paths) == task['baseline'], 'SOURCE_CHANGED')
@@ -508,10 +568,11 @@ class Service:
         task = self._active(ident, version)
         require(task['status'] == 'RUNNING', 'NOT_RUNNING')
         action = args.get('action'); name = args.get('path')
+        directory = self.task_workspace(task)
         if action == 'read':
             readable = checkpoints.read_paths(task) if checkpoints.current(task) is not None else task['baseline']
             require(name in readable, 'READ_NOT_ALLOWED')
-            return {'path': name, 'content': ws.read(self.candidate(ident), name)}
+            return {'path': name, 'content': ws.read(directory, name)}
         if action == 'search':
             query = args.get('query')
             require(isinstance(query, str) and 0 < len(query) <= 200, 'INVALID_QUERY')
@@ -519,7 +580,7 @@ class Service:
             require(name is None or name in readable, 'READ_NOT_ALLOWED')
             rows = []
             files = [name] if name is not None else readable
-            for path, content in (ws.snapshot(self.candidate(ident), files) if files else {}).items():
+            for path, content in (ws.snapshot(directory, files) if files else {}).items():
                 rows.extend({'path': path, 'line': i + 1, 'text': line[:500]} for i, line in enumerate((content or '').splitlines()) if query.casefold() in line.casefold())
             return {'matches': rows[:80], 'truncated': len(rows) > 80}
         if action == 'publish_image':
@@ -534,7 +595,7 @@ class Service:
             def edit(t):
                 require(t['status'] == 'RUNNING' and time.time() < t['deadline'], 'NOT_RUNNING')
                 require(name in checkpoints.allowed_paths(t), 'WRITE_NOT_ALLOWED')
-                before = ws.snapshot(self.candidate(ident), list(t['baseline']))
+                before = ws.snapshot(directory, list(t['baseline']))
                 content = args.get('content')
                 if action in ('replace', 'replace_many'):
                     edits = args.get('edits') if action == 'replace_many' else [{'old_text': args.get('old_text'), 'new_text': args.get('new_text')}]
@@ -550,7 +611,11 @@ class Service:
                         require(len(content.encode()) <= ws.MAX_FILE, 'INVALID_FILE_CONTENT')
                 planned = {**before, name: content}
                 require(isinstance(content, str) and sum(len((v or '').encode()) for v in planned.values()) <= ws.MAX_TOTAL, 'TOTAL_SIZE_LIMIT')
-                ws.write(self.candidate(ident), name, content)
+                if t.get('workspace_mode') == 'general':
+                    general_goal.validate_content(name, content)
+                    require(sum(len((value or '').encode()) for value in planned.values()) <= artifacts.MAX_CAPTURE_BYTES,
+                            'ARTIFACT_CAPTURE_SIZE_LIMIT')
+                ws.write(directory, name, content)
                 t['checks'] = []
             self.store.update(ident, edit, version=version, event='candidate-edited')
             return {'path': name, 'written': True}
@@ -559,6 +624,7 @@ class Service:
     def request_check(self, ident, version, command_id):
         request = {'id': uuid.uuid4().hex, 'command_id': command_id, 'version': version, 'decision': 'pending'}
         def pending(t):
+            self._repo_required(t)
             require(t['status'] == 'RUNNING' and time.time() < t['deadline'], 'NOT_RUNNING')
             command = next((c for c in checkpoints.allowed_commands(t) if c['id'] == command_id), None)
             require(command is not None, 'COMMAND_NOT_ALLOWED')
@@ -649,7 +715,7 @@ class Service:
             require(t['native_session'] and t['native_session'] == receipt['native_session']
                     and t['process_status'] == 'PROCESS_TERMINATED', 'CHECKPOINT_SESSION_UNSETTLED')
             if decision == 'adjust':
-                delta = checkpoints.revision_delta(t, feedback)
+                delta = self._revision_scope(t, feedback)
                 self._revision_budget(t, delta['additional_requests'])
                 if any(delta[key] for key in ('read_paths', 'allowed_paths', 'allowed_commands', 'additional_requests')):
                     scope_approval.propose(t, delta, feedback, 'checkpoint', after, fingerprint)
@@ -709,7 +775,6 @@ class Service:
         return self._revise(session, ident, version, feedback.strip(), actor, conversation_input, scope, None)
 
     def _revise(self, session, ident, version, feedback, actor, conversation_input, scope, manual_request):
-        from . import revision_scope
         channel = 'manual_review' if manual_request else 'conversation' if conversation_input else 'card'
         def revision(t):
             require(t['status'] in ('REVIEW', 'FAILED'), 'STATE_CONFLICT')
@@ -727,8 +792,7 @@ class Service:
                 require(fingerprint == t.get('candidate_fingerprint'), 'CANDIDATE_CHANGED')
                 message, source = manual_reviews.revision(t, *manual_request)
             staged = checkpoints.current(t) is not None
-            delta = (checkpoints.revision_delta(t, message, scope) if staged
-                     else revision_scope.assess(t, message, scope))
+            delta = self._revision_scope(t, message, scope)
             self._revision_budget(t, delta['additional_requests'])
             t.pop('review_input', None)
             if any(delta[k] for k in ('read_paths', 'allowed_paths', 'allowed_commands', 'additional_requests')):
@@ -811,11 +875,12 @@ class Service:
             verified = (verification.get('status') == 'PASSED' and
                 verification.get('approval_version') == version and verification.get('fingerprint') == fingerprint)
             delivery = bool(t.get('artifacts'))
-            open_items = [] if delivery and not t['changes'] else ['原始專案尚未套用；其他待決事項請核對執行器摘要。']
+            source_apply_required = bool(t['changes']) and t.get('workspace_mode') != 'general'
+            open_items = [] if delivery and not source_apply_required else ['原始專案尚未套用；其他待決事項請核對執行器摘要。']
             t['status'] = 'ACCEPTED'
             t['completion'] = {'changed_files': t['changes'], 'tests': copy.deepcopy(t['checks']),
                 **({'manual_reviews': signatures} if signatures else {}),
-                **({'artifacts': copy.deepcopy(t['artifacts']), 'source_apply_required': bool(t['changes'])} if delivery else {}),
+                **({'artifacts': copy.deepcopy(t['artifacts']), 'source_apply_required': source_apply_required} if delivery else {}),
                 'verification': copy.deepcopy(verification) if verified else None,
                 'execution_outcome': 'operator-verified-candidate' if verified else 'executor-completed',
                 'open_items': open_items,
@@ -845,22 +910,27 @@ class Service:
         return self.public(self.store.update(ident, cancel, session=session, version=version, event='cancel-requested'))
 
     def preview_apply(self, session, ident, version):
+        self._repo_required(self.store.load(ident, session))
         from .integration import preview
         return preview(self, session, ident, version)
 
     def preview_verify(self, session, ident, version):
+        self._repo_required(self.store.load(ident, session))
         from .verification import preview
         return preview(self, session, ident, version)
 
     def verify(self, session, ident, version, token, *, actor='human'):
+        self._repo_required(self.store.load(ident, session))
         from .verification import begin
         return begin(self, session, ident, version, token, actor)
 
     def apply(self, session, ident, version, token, *, actor='human'):
+        self._repo_required(self.store.load(ident, session))
         from .integration import apply
         return apply(self, session, ident, version, token, actor)
 
     def rollback(self, session, ident, version, apply_id, *, actor='human'):
+        self._repo_required(self.store.load(ident, session))
         from .integration import rollback
         return rollback(self, session, ident, version, apply_id, actor)
 

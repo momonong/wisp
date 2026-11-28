@@ -192,15 +192,20 @@ def run_task(service, ident, version, runtime, transport=None):
     if transport is None:
         transport = create_transport(task['provider'], task['model'], reasoning_effort=task.get('reasoning_effort'))
     require_support(runtime)
-    control = service.candidate(ident).parent / 'opencode'
-    control.mkdir(mode=0o700, exist_ok=True)
+    directory = service.task_workspace(task)
+    control = directory.parent / 'opencode'
+    if task.get('workspace_mode') == 'general':
+        from .integration import private_directory
+        private_directory(control)
+    else:
+        control.mkdir(mode=0o700, exist_ok=True)
     stopped = threading.Event()
     finished = threading.Event()
     check_child = [None]
     process_gate = threading.Lock()
     # SDK writes never receive a provider token. The child also scrubs ambient
     # credentials before importing OpenCode and prohibits direct network access.
-    child = subprocess.Popen([runtime['bun'], runtime['worker']], cwd=service.candidate(ident),
+    child = subprocess.Popen([runtime['bun'], runtime['worker']], cwd=directory,
         env={'PATH':os.environ.get('PATH','/usr/bin:/bin')}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         start_new_session=True)
     errors = bytearray()
@@ -253,7 +258,7 @@ def run_task(service, ident, version, runtime, transport=None):
                 service.store.update(ident, register, version=version, event='check-started')
                 return check_child[0]
         try:
-            result = execute_check(service.candidate(ident), request['argv'], current['deadline'] - time.time(),
+            result = execute_check(directory, request['argv'], current['deadline'] - time.time(),
                 cancelled=stopped.is_set, spawn=spawn)
         finally:
             check_child[0] = None
@@ -265,7 +270,7 @@ def run_task(service, ident, version, runtime, transport=None):
     terminal = None
     host_stop = None
     try:
-        send({'kind':'start','data':{'directory':str(service.candidate(ident)),'control_dir':str(control),'sdk_entry':runtime['sdk'],
+        send({'kind':'start','data':{'directory':str(directory),'control_dir':str(control),'sdk_entry':runtime['sdk'],
             'protocol':getattr(transport,'protocol',runtime.get('protocol','chat')),
             'model':task['model'],'budget':service.budget(ident,version),'native_session':task['native_session'],
             **worker_brief(task)}})

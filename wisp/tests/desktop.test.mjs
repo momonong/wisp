@@ -51,6 +51,7 @@ async function load({revealPane,viewport={width:1400,height:900,narrow:false},to
     return mountElement(inline?entry.data.render({attrs:id?{id}:{},sessionId:session}):entry.render());
   },mountOverview:ctx=>mountElement({type:module.namespace.SourceOverview,props:{ctx}}),
     mountCard:props=>mountElement({type:module.namespace.TaskCard,props}),
+    mountGeneralGoal:props=>mountElement({type:module.namespace.GeneralGoalForm,props}),
     mountMailCard:props=>mountElement({type:module.namespace.MailCard,props}),
     mountNotes:props=>mountElement({type:module.namespace.TaskNotes,props})};
 }
@@ -293,6 +294,55 @@ test('goal draft intercepts the slash command and preserves the full brief and a
   const failedPane=await load({revealPane:()=>{throw Error('Pane unavailable');}});
   const stillSafe=await composer(failedPane.api)({text:'/goal draft',attachments});
   assert.equal(stillSafe.text,'Wisp Goal 草稿（尚未開工）\n');
+});
+
+test('the daily slash command explicitly selects a no-repo draft',async()=>{
+  const revealed=[];
+  const {api}=await load({revealPane:id=>revealed.push(id)});
+  const submit=composer(api,()=>assert.fail('the composer must not launch a worker'));
+  const input={text:'/goal daily 整理耳機送修流程',attachments:[]};
+  const result=await submit(input);
+  assert.equal(result.text,'Wisp 日常 Goal 草稿（尚未開工）\n整理耳機送修流程');
+  assert.equal(result.attachments,input.attachments);
+  assert.deepEqual(revealed,['wisp-core:workflow']);
+});
+
+test('the Wisp pane creates a daily draft with two individual deliverables before approval',async()=>{
+  const {mount}=await load();
+  const {mountGeneralGoal}=await load();
+  const calls=[];
+  const draft={...baseTask,workspace_mode:'general',repo:null,status:'DRAFT'};
+  const workflow=mount({rest:async(path,body)=>{
+    calls.push([path,body]);
+    return path==='/general-goals'?draft:{tasks:[]};
+  }});
+  const empty=workflow.render();
+  await workflow.flush();
+  const formEntry=nodes(empty).find(node=>node.type?.name==='GeneralGoalForm');
+  assert.ok(formEntry);
+  const form=mountGeneralGoal(formEntry.props);
+  findButton(form.render(),'建立日常 Goal').props.onClick();
+  assert.equal(findButton(form.render(),'建立草稿').props.disabled,true);
+  findButton(form.render(),'新增交付物').props.onClick();
+  const byType=type=>nodes(form.render()).filter(node=>node.type===type);
+  byType('textarea')[0].props.onChange({target:{value:'整理耳機保固送修'}});
+  byType('input')[0].props.onChange({target:{value:'行動清單'}});
+  byType('textarea')[1].props.onChange({target:{value:'確認每項準備工作'}});
+  byType('input')[1].props.onChange({target:{value:'客服信草稿'}});
+  byType('textarea')[2].props.onChange({target:{value:'核對主旨與故障情形'}});
+  byType('select')[0].props.onChange({target:{value:'full_goal'}});
+  byType('select')[2].props.onChange({target:{value:'html'}});
+  assert.equal(findButton(form.render(),'建立草稿').props.disabled,false);
+  await byType('form')[0].props.onSubmit({preventDefault(){}});
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),['/general-goals',{method:'POST',body:{
+    session_id:'chat-a',mode:'full_goal',objective:'整理耳機保固送修',deliverables:[
+      {title:'行動清單',format:'markdown',expected:'確認每項準備工作'},
+      {title:'客服信草稿',format:'html',expected:'核對主旨與故障情形'}
+    ]
+  }}]);
+  assert.equal(card(workflow.render()).task.status,'DRAFT');
+  assert.equal(calls.some(([path])=>path==='/action'),false);
+  assert.ok(findButton(form.render(),'建立日常 Goal'));
 });
 
 test('composer awaits same-session review recording without changing the submitted draft',async()=>{

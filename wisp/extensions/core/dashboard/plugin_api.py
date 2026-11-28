@@ -190,6 +190,31 @@ def review_input(body: ReviewInput):
         raise HTTPException(status_code=409,detail=str(error)) from None
 
 
+class GeneralDeliverable(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    title: str = Field(min_length=1, max_length=120)
+    format: Literal['markdown', 'html']
+    expected: str = Field(min_length=1, max_length=2000)
+
+
+class GeneralGoalDraft(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    session_id: str = Field(min_length=1, max_length=256)
+    mode: Literal['focused_goal', 'full_goal']
+    objective: str = Field(min_length=1, max_length=8000)
+    deliverables: list[GeneralDeliverable] = Field(min_length=1, max_length=16)
+
+
+@router.post('/general-goals')
+def general_goal(body: GeneralGoalDraft):
+    try:
+        provider, model, effort = runtime.current_development_route()
+        return get_service().propose_general(body.session_id, body.mode, body.objective,
+            [item.model_dump() for item in body.deliverables], provider=provider, model=model, reasoning_effort=effort)
+    except (ValueError, OSError, sqlite3.Error) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+
+
 @router.get('/tasks')
 def tasks(session_id: str = Query(min_length=1,max_length=256)):
     return {'tasks':runtime.snapshots(get_service(),session_id)}

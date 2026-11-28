@@ -15,6 +15,14 @@ def stage_plan(task, spec):
     """Migrate complete older drafts without granting an invisible write stage."""
     if 'stages' in spec:
         return copy.deepcopy(spec['stages'])
+    if task.get('workspace_mode') == 'general':
+        return [
+            {'title': '確認交付計畫',
+             'instruction': '依核准的目標與交付物，簡述準備事項、各文件將包含的內容，以及需要使用者補充的資訊。到檢查點停下。',
+             'allowed_paths': [], 'command_ids': []},
+            {'title': '製作與交付文件', 'instruction': '依核准目標及逐項簽核條件完成所有交付物。',
+             'allowed_paths': list(task['allowed_paths']), 'command_ids': []},
+        ]
     goal = {'objective': task['objective'], 'fields': spec['fields'], 'acceptance': spec['acceptance']}
     return [
         {'title': '準備與影響核對',
@@ -56,7 +64,7 @@ def allowed_paths(task):
 
 def read_paths(task):
     if current(task) is None:
-        return task['read_paths']
+        return task['allowed_paths'] if task.get('workspace_mode') == 'general' else task['read_paths']
     visible = list(task['read_paths'])
     for index, stage in enumerate(task['locked_spec']['stages'][:task['stage_index'] + 1]):
         visible.extend(stage['allowed_paths'] + _granted(task, 'allowed_paths', index) + _granted(task, 'read_paths', index))
@@ -76,7 +84,10 @@ def worker_brief(task):
     common = {'read_paths': read_paths(task), 'allowed_paths': allowed_paths(task),
               'allowed_commands': allowed_commands(task)}
     locked = task.get('locked_spec') or {}
-    if locked.get('artifacts') and not intermediate(task):
+    if task.get('workspace_mode') == 'general':
+        common.update(workspace_mode='general', objective=task['objective'],
+                      artifacts=copy.deepcopy(locked['artifacts']), acceptance=copy.deepcopy(locked['acceptance']))
+    elif locked.get('artifacts') and not intermediate(task):
         common.update(artifacts=copy.deepcopy(locked['artifacts']), acceptance=copy.deepcopy(locked['acceptance']))
     feedback = task['feedback'][-1:]
     if not (feedback and feedback[0]['version'] == task['approval_version'] and feedback[0]['text']):
@@ -104,7 +115,8 @@ def receipt(task, version, fingerprint):
             'approval_version': version, 'summary': task['summary'], 'diff': task['stage_diff'],
             'checks': copy.deepcopy(task['checks']), 'seconds_used': task['seconds_used'],
             'checks_ready': set(ids).issubset(passed), 'command_ids': list(ids),
-            'decision_prompt': '確認階段成果與測試，選擇繼續、調整本階段或暫停保留。',
+            'decision_prompt': ('核對階段成果，選擇繼續、調整本階段或暫停保留。' if task.get('workspace_mode') == 'general'
+                                else '確認階段成果與測試，選擇繼續、調整本階段或暫停保留。'),
             'held': False, 'created_at': time.time(), 'candidate_fingerprint': fingerprint,
             'native_session': task['native_session']}
 
