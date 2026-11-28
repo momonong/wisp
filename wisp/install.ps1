@@ -108,7 +108,7 @@ try {
         $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
         try {
             $names = @($zip.Entries | ForEach-Object { $_.FullName })
-            $allowed = @('launcher.py','install.py','wisp.ps1','wisp.cmd','README.md','manifest.json')
+            $allowed = @('launcher.py','profile_migration.py','install.py','wisp.ps1','wisp.cmd','README.md','manifest.json')
             if (@($allowed | Where-Object { $_ -notin $names }).Count -or @($names | Select-Object -Unique).Count -ne $names.Count) { throw 'Unexpected archive entries.' }
             $allowed += 'smoke.py'
             foreach ($entry in $zip.Entries) { if ($entry.FullName -notin $allowed -or $entry.Length -gt 1048576) { throw 'Unexpected archive entry.' } }
@@ -120,7 +120,7 @@ try {
     Assert-Regular $manifestFile
     $manifest = Get-Content -LiteralPath $manifestFile -Raw -Encoding UTF8 | ConvertFrom-Json
     $names = @($manifest.files.PSObject.Properties.Name)
-    $expected = @('launcher.py','install.py','wisp.ps1','wisp.cmd','README.md')
+    $expected = @('launcher.py','profile_migration.py','install.py','wisp.ps1','wisp.cmd','README.md')
     if ($manifest.version -ne $releaseVersion -or @($expected | Where-Object { $_ -notin $names }).Count) { throw 'Unexpected release manifest.' }
     $expected += 'smoke.py'
     foreach ($name in $names) {

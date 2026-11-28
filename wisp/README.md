@@ -84,11 +84,18 @@ bash "$(cygpath -u "$LOCALAPPDATA")/Wisp/bin/wisp" doctor
 | `wisp status` | 查 gateway／Webapp 狀態；不啟動服務 |
 | `wisp doctor` | 查設定路徑及 Hermes 版本；不發送模型請求 |
 | `wisp smoke --offline` | Linux／WSL：用隔離範例檢查 Diff、測試、套回及新程序讀回 |
+| `wisp migrate-profile [--dry-run] [--destination <path>]` | Linux／WSL：搬移目前 Wisp profile，保留時間戳備份 |
 | `wisp prepare` | 準備獨立依賴與官方 Webapp；Linux 每個長步驟最長 20 分鐘 |
 | `wisp --no-open` | Linux：在私人終端顯示一次性登入連結 |
 | `wisp -NoOpen` | Windows：同上；不要分享或貼到聊天 |
 
 離線 smoke 使用已安裝的 wisp-core、OpenCode 與 Bun。每次建立新的 `/tmp/wisp-smoke-*`，將範例、任務資料庫及 `receipt.json` 留在這個目錄。它以固定回應驅動 OpenCode，用 Linux 隔離執行測試，套回範例後由新程序核對同一個任務的 Diff、測試與套回紀錄。通過會輸出 `WISP_SMOKE_OK` 和 `model_requests=0`。
+
+### 搬移現有 profile
+
+Linux／WSL 上先關閉使用這份 profile 的 Hermes gateway、Desktop 和資料庫連線，再執行 `wisp migrate-profile --dry-run` 核對來源與目的地。執行 `wisp migrate-profile` 後，啟動器改讀 `~/.local/share/wisp/profile`。要指定其他位置請使用 `--destination`，目的地須尚未存在。重新安裝時會沿用現有設定。
+
+命令將原 profile 與原設定留在舊位置同層的私人時間戳備份目錄。若程序中斷，重跑同一條遷移命令會先恢復或確認上次切換，再依目前設定處理。遷移完成後可執行 `wisp doctor` 檢查新路徑。
 
 ### Linux 桌面設定與版本對齊
 
@@ -116,7 +123,7 @@ Linux 入口會清除繼承的 `HERMES_DESKTOP_*` 環境變數，再套用 Wisp 
 
 ## 資料與現有登入
 
-預設資料在 Linux `~/.local/share/wisp/hermes`、Windows `%LOCALAPPDATA%\Wisp\hermes`；Wisp 設定在 Linux `~/.config/wisp/config.json`（遵循 XDG_CONFIG_HOME）、Windows `%LOCALAPPDATA%\Wisp\config.json`。原 Hermes home、登入與設定保留。這是設定與資料分離，**不是作業系統沙箱**；Hermes 執行工具仍有該使用者的權限。
+預設資料在 Linux `~/.local/share/wisp/profile`、Windows `%LOCALAPPDATA%\Wisp\hermes`；Wisp 設定在 Linux `~/.config/wisp/config.json`（遵循 XDG_CONFIG_HOME）、Windows `%LOCALAPPDATA%\Wisp\config.json`。原 Hermes home、登入與設定保留。這是設定與資料分離，**不是作業系統沙箱**；Hermes 執行工具仍有該使用者的權限。
 
 若要沿用已登入的獨立 profile，可在首次安裝時明確指定 `--hermes-home` / `-HermesHome`，不複製憑證。還可指定 `--hermes` / `-HermesCommand`、`--desktop-data` / `-DesktopData`、`--webapp-dist` / `-WebappDist`。**重裝會讀取並沿用既有設定，不必重填這些參數，也不呼叫 Hermes 或重建依賴。** 自訂安裝位置仍需指定原本的 `--prefix`／`--config`／`--bin-dir` 或 `-InstallRoot`。明確傳入不同設定時，安裝器停止並保留現況。新 profile 預設只綁定 `127.0.0.1:18767`，停用背景 review，單次 agent 上限 20 turns。沿用的 profile 保持原設定。
 

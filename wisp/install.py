@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 VERSION='0.1.4'
-PAYLOAD_FILES={'launcher.py','smoke.py','install.py','wisp.ps1','wisp.cmd','README.md'}
+PAYLOAD_FILES={'launcher.py','profile_migration.py','smoke.py','install.py','wisp.ps1','wisp.cmd','README.md'}
 
 
 def digest(data): return hashlib.sha256(data).hexdigest()
@@ -35,7 +35,7 @@ def payload(source):
     manifest=json.loads((source/'manifest.json').read_text(encoding='utf-8'))
     if manifest.get('version') != VERSION: raise ValueError('安裝包版本不符。')
     files=manifest.get('files')
-    if not isinstance(files,dict) or not {'launcher.py','install.py'}<=files.keys() or not files.keys()<=PAYLOAD_FILES:
+    if not isinstance(files,dict) or not {'launcher.py','profile_migration.py','install.py'}<=files.keys() or not files.keys()<=PAYLOAD_FILES:
         raise ValueError('安裝包檔案清單不符。')
     result={}
     for name,expected in files.items():
@@ -90,12 +90,15 @@ def main(argv=None):
         if not found: raise ValueError('先安裝官方 Hermes：https://hermes-agent.nousresearch.com/docs/getting-started/installation')
         engine=Path(found).expanduser().absolute()
         if not engine.is_file() or not os.access(engine,os.X_OK): raise ValueError('Hermes 執行檔不存在或不可執行。')
-        home=args.hermes_home.expanduser().absolute() if args.hermes_home else Path(existing['hermes_home']) if existing else prefix/'hermes'
+        home=args.hermes_home.expanduser().absolute() if args.hermes_home else Path(existing['hermes_home']) if existing else prefix/'profile'
         desktop=args.desktop_data.expanduser().absolute() if args.desktop_data else Path(existing['desktop_data']) if existing else prefix/'desktop'
         saved_dist=existing.get('webapp_dist') if existing else None
         dist=args.webapp_dist.expanduser().absolute() if args.webapp_dist else Path(saved_dist) if saved_dist else None
         if (args.hermes_home or existing) and not home.is_dir(): raise ValueError('指定沿用的 Hermes home 不存在。')
         create_profile=existing is None and not args.hermes_home
+        legacy_home = prefix/'hermes'
+        if create_profile and (legacy_home.is_symlink() or legacy_home.exists()):
+            raise ValueError('發現舊版 Hermes profile，請用 --hermes-home 明確沿用，再執行 wisp migrate-profile。')
         if create_profile and (home.is_symlink() or home.exists()):
             raise ValueError('預設 Wisp home 已存在且尚未由此設定管理；請明確指定 --hermes-home 沿用，或選擇新的 --prefix。')
         if dist and not (dist/'index.html').is_file(): raise ValueError('指定的 Webapp 成品不存在。')

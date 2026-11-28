@@ -20,7 +20,7 @@ class PowerShellTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(prefix='wisp ps 中文 '); self.addCleanup(self.tmp.cleanup)
         self.root=Path(self.tmp.name); self.source=self.root/'payload'; self.source.mkdir()
-        names=['launcher.py','smoke.py','install.py','wisp.ps1','wisp.cmd','README.md']
+        names=['launcher.py','profile_migration.py','smoke.py','install.py','wisp.ps1','wisp.cmd','README.md']
         for n in names:shutil.copyfile(ROOT/n,self.source/n)
         manifest={'version':'0.1.4','files':{n:hashlib.sha256((self.source/n).read_bytes()).hexdigest() for n in names}}
         (self.source/'manifest.json').write_text(json.dumps(manifest))

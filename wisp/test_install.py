@@ -20,7 +20,7 @@ class InstallTests(unittest.TestCase):
         self.prefix=self.root/'app'; self.bin=self.root/'bin'; self.config=self.root/'config.json'
         self.source=self.root/'source'; self.source.mkdir()
         self.env=dict(os.environ,PATH=os.defpath)
-        for name in ['launcher.py','install.py']:
+        for name in ['launcher.py','profile_migration.py','install.py']:
             if (ROOT/name).exists(): shutil.copyfile(ROOT/name,self.source/name)
         files={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in self.source.iterdir()}
         (self.source/'manifest.json').write_text(json.dumps({'version':'0.1.4','files':files}))
@@ -41,6 +41,26 @@ class InstallTests(unittest.TestCase):
         second=self.install(); self.assertEqual(second.returncode,0,second.stderr)
         self.assertEqual(before,(self.config.read_bytes(),(h/'config.yaml').read_bytes()))
         self.assertEqual((h/'auth.json').read_text(),'DO_NOT_COPY_OR_REPLACE')
+
+    def test_new_install_uses_profile_under_prefix(self):
+        result=self.install()
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(json.loads(self.config.read_text())['hermes_home'],str(self.prefix/'profile'))
+        self.assertTrue((self.prefix/'profile/config.yaml').is_file())
+        self.assertFalse((self.prefix/'hermes').exists())
+
+    def test_unmanaged_legacy_profile_requires_explicit_adoption(self):
+        legacy=self.prefix/'hermes'; legacy.mkdir(parents=True)
+        (legacy/'config.yaml').write_text('legacy fixture')
+        result=self.install()
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('--hermes-home',result.stderr)
+        self.assertFalse(self.config.exists())
+        self.assertFalse((self.prefix/'profile').exists())
+        self.assertEqual((legacy/'config.yaml').read_text(),'legacy fixture')
+        adopted=self.install('--hermes-home',str(legacy))
+        self.assertEqual(adopted.returncode,0,adopted.stderr)
+        self.assertEqual(json.loads(self.config.read_text())['hermes_home'],str(legacy))
 
     def test_foreign_wisp_command_is_never_overwritten(self):
         self.bin.mkdir(); target=self.bin/'wisp'; target.write_text('some other program')
@@ -90,15 +110,15 @@ class InstallTests(unittest.TestCase):
             '--prefix',str(self.prefix),'--bin-dir',str(self.bin),'--config',str(self.config)],env=self.env,capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(self.config.read_bytes(),before)
-        self.assertFalse((self.prefix/'hermes').exists())
+        self.assertFalse((self.prefix/'profile').exists())
 
     def test_reinstall_does_not_rebuild_an_existing_default_profile(self):
         self.assertEqual(self.install().returncode,0)
         self.engine.write_text('#!/bin/sh\nexit 73\n')
-        before=(self.config.read_bytes(),(self.prefix/'hermes/config.yaml').read_bytes())
+        before=(self.config.read_bytes(),(self.prefix/'profile/config.yaml').read_bytes())
         result=self.install()
         self.assertEqual(result.returncode,0,result.stderr)
-        self.assertEqual(before,(self.config.read_bytes(),(self.prefix/'hermes/config.yaml').read_bytes()))
+        self.assertEqual(before,(self.config.read_bytes(),(self.prefix/'profile/config.yaml').read_bytes()))
 
     def test_reinstall_preserves_optional_desktop_configuration(self):
         self.assertEqual(self.install().returncode,0)
