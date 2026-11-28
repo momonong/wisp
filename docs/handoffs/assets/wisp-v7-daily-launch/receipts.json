@@ -1,0 +1,192 @@
+{
+  "recorded_date": "2026-11-29 Asia/Taipei",
+  "stage1": {
+    "main_commit": "41d93d10aeb380f13348460a4232f398f773ea64",
+    "verified_remote": true,
+    "service": {
+      "unit": "enabled",
+      "active": "active",
+      "health_http": 200,
+      "anonymous_wisp_http": 401,
+      "public_sign_in_gate": false,
+      "listener": "127.0.0.1:18766",
+      "doctor": {
+        "engine": "ok",
+        "listener": "ok",
+        "frontend": "ok",
+        "runtime": "ok",
+        "env_permissions": "ok",
+        "database": "ok"
+      }
+    },
+    "systemd_linger": true,
+    "profile": "~/.local/share/wisp/profile",
+    "credential_mode": "0600",
+    "backup": "hermes-home.backup-20261128T182302Z-iwwnt1f7/profile",
+    "release": "0.1.4-4611ba4194a1accc",
+    "source": "openai-api",
+    "default_model": "gpt-6.2-sol",
+    "reasoning": "high",
+    "old_card_receipts_preserved": 6,
+    "original_calcifer_fingerprint_matches": true,
+    "reused_v6_acceptance": {
+      "offline_passed": 375,
+      "previous_responses": 28,
+      "previous_model_catalog_requests": 1,
+      "live_replay_requests_this_stage": 0,
+      "both_applied": true
+    },
+    "installed_offline_smoke": {
+      "synthetic_responses": 4,
+      "model_requests": 0,
+      "reopened": "APPLIED"
+    }
+  },
+  "stage2": {
+    "branch": "feat/wisp-v7-daily-launch",
+    "tested_candidate": "c5403f086e7bb423ba97b0c1d106a09fe36f51ac",
+    "production": "stage1_retained",
+    "v7_deployed": false,
+    "spec_bytes": 12309,
+    "spec_sha256": "628f4d57f1a3e24f5b8f4b70414b6c8cc7b7f05554a744b20877f73761487090",
+    "feature_commits": {
+      "model_ledger": "0a49326",
+      "life_admin": "3805a8d",
+      "preferences": "c5403f086e7bb423ba97b0c1d106a09fe36f51ac"
+    },
+    "regression": {
+      "core_python": {
+        "passed": 264,
+        "skipped": 0,
+        "failed": 0,
+        "exit_code": 0
+      },
+      "desktop_sdk_cli": {
+        "passed": 60,
+        "skipped": 0,
+        "failed": 0,
+        "exit_code": 0
+      },
+      "launcher": {
+        "passed": 74,
+        "skipped": 28,
+        "failed": 0,
+        "exit_code": 0
+      }
+    },
+    "total_passed": 398,
+    "installed_candidate_smoke": {
+      "exit_code": 0,
+      "entrypoint": "wisp smoke --offline via installed PATH",
+      "success_marker": true,
+      "synthetic_responses": 4,
+      "model_requests": 0,
+      "fixture_baseline_exit": 1,
+      "candidate_check_exit": 0,
+      "applied_check_exit": 0,
+      "integration_status": "APPLIED",
+      "reopened_in_distinct_process": true
+    },
+    "browser_preference_added": true,
+    "browser_routes_verified_before_dispatch": [
+      "openai-api / gpt-6.2-sol / high",
+      "openai-api / gpt-6.2-astra / xhigh",
+      "openai-api / gpt-6.2-sol / high"
+    ],
+    "daily_card": {
+      "state_at_stop": "DRAFT",
+      "workspace_mode": "general",
+      "repo": null,
+      "deliverables_planned": [
+        "deliverable-1.md",
+        "deliverable-2.md"
+      ],
+      "files_created": 0,
+      "card_model_requests": 0,
+      "card_limit": 16,
+      "signed_artifacts": 0
+    },
+    "live_dispatch": {
+      "attempts": 4,
+      "limit": 25,
+      "consecutive_transport_failures": 4,
+      "http_responses": 0,
+      "http_codes": [],
+      "reached_provider_unverified": true,
+      "wire_preference_on": 4,
+      "inferences_completed": 0,
+      "further_inference_disabled": true,
+      "rows": [
+        {
+          "id": 1,
+          "model": "gpt-6.2-sol",
+          "effort": "high",
+          "has_synthetic_preference": true,
+          "http_status": null,
+          "failed": true
+        },
+        {
+          "id": 2,
+          "model": "gpt-6.2-sol",
+          "effort": "high",
+          "has_synthetic_preference": true,
+          "http_status": null,
+          "failed": true
+        },
+        {
+          "id": 3,
+          "model": "gpt-6.2-sol",
+          "effort": "high",
+          "has_synthetic_preference": true,
+          "http_status": null,
+          "failed": true
+        },
+        {
+          "id": 4,
+          "model": "gpt-6.2-sol",
+          "effort": "high",
+          "has_synthetic_preference": true,
+          "http_status": null,
+          "failed": true
+        }
+      ],
+      "error": "EAI_AGAIN",
+      "linux_errno": -3,
+      "remote_billing_unknown": true,
+      "hermes_application_receipts": {
+        "unknown": 12
+      },
+      "product_e2e_completed": false,
+      "memory_removal_real_chat_completed": false,
+      "resolver_evidence": {
+        "system_resolver_present": true,
+        "system_resolver_link_type": "systemd-resolved stub",
+        "live_profile_observations": 1,
+        "live_resolver_target_missing": true,
+        "corrected_mount_file_readable_with_network_disabled": true
+      },
+      "test_listener_stopped": true,
+      "test_profile_credential_persisted": false
+    },
+    "privacy_scan_at_candidate": {
+      "commit": "c5403f086e7bb423ba97b0c1d106a09fe36f51ac",
+      "commits_including_root": 67,
+      "unique_blobs": 721,
+      "index_files": 407,
+      "branch_tips_checked": 22,
+      "synthetic_secret_candidates": 12,
+      "new_secret_findings": 0,
+      "images_reviewed": 7,
+      "git_objects_exact_key_checked": 1103,
+      "modified_profile_files_exact_checked": 49,
+      "exact_credential_matches": 0,
+      "isolated_files_exact_checked": 550
+    },
+    "screenshots_sha256": {
+      "stage1-health.png": "81481443d2bf9e69cff10e21721b147bdb3090519de9c47e57962fb67d204be0",
+      "v7-draft.png": "23a46e99b171555eaab2e82f2ed986182ca3f12d26993abbac99561cc1798c68",
+      "v7-memory.png": "d6507a85d2c6b2fbc9b8763006d514c2faf399e40939f39cad7a952752460a36",
+      "v7-model-switch.png": "9cbd6ba64fde172159dac855c28cbaf5a98e9d7f181ccd65dd7fbd8be04da309"
+    }
+  }
+}
