@@ -125,16 +125,20 @@ def journal_path(config):
 
 
 @contextmanager
-def launch_guard(config, load_config):
+def launch_guard(config, load_config, *, inherit_home_lock=False):
     with directory_lock(config.parent, fcntl.LOCK_SH), ExitStack() as locks:
         if exists(journal_path(config)):
             raise ValueError('Profile 遷移尚待恢復，請先執行 wisp migrate-profile。')
         selected = load_config(config)
         home = Path(selected['hermes_home']).resolve()
         try:
-            locks.enter_context(directory_lock(home, fcntl.LOCK_SH | fcntl.LOCK_NB))
+            home_fd = locks.enter_context(directory_lock(home, fcntl.LOCK_SH | fcntl.LOCK_NB))
         except BlockingIOError:
             raise ValueError('此 profile 正在遷移中，請結束後再試。') from None
+        if inherit_home_lock:
+            # A foreground systemd service replaces itself with Hermes. Keep the
+            # profile busy across exec, but leave the configuration directory free.
+            os.set_inheritable(home_fd, True)
         yield selected
 
 

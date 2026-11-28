@@ -1,0 +1,20 @@
+[Unit]
+Description=Wisp foreground Hermes gateway
+StartLimitIntervalSec=60s
+StartLimitBurst=5
+
+[Service]
+Type=exec
+EnvironmentFile=%E/wisp/native-gateway.env
+UnsetEnvironment=PYTHONPATH PYTHONHOME
+ExecStart=/usr/bin/env "${WISP_HERMES_PYTHON}" -IB "${WISP_GATEWAY_ENTRYPOINT}" "${WISP_CONFIG}" "${WISP_PUBLIC_ORIGIN}" "${WISP_WEBAPP_PORT}"
+Restart=on-failure
+RestartSec=5s
+RestartForceExitStatus=75
+RestartPreventExitStatus=78
+KillMode=mixed
+TimeoutStopSec=120s
+UMask=0077
+
+[Install]
+WantedBy=default.target

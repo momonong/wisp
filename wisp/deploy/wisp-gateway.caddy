@@ -1,0 +1,52 @@
+http://{$WISP_PUBLIC_HOST}:{$WISP_CADDY_LISTEN_PORT} {
+	bind 127.0.0.1
+	route {
+		# An OAuth callback query can carry a credential.
+		log_skip
+
+		# The HP listener accepts cloudflared traffic on loopback. Its proto header
+		# must describe the browser connection before Basic credentials are accepted.
+		@wrong_peer not remote_ip 127.0.0.1 ::1
+		respond @wrong_peer 403
+		@wrong_host not host {$WISP_PUBLIC_HOST}
+		respond @wrong_host 403
+		@wrong_scheme expression `{http.request.header.X-Forwarded-Proto} != "https"`
+		respond @wrong_scheme 403
+
+		basic_auth bcrypt "Wisp" {
+			import {$WISP_CADDY_AUTH_FILE}
+		}
+
+		@wrong_origin expression `header({'Origin': '*'}) && {http.request.header.Origin} != 'https://{$WISP_PUBLIC_HOST}'`
+		respond @wrong_origin 403
+		@socket_without_origin {
+			header_regexp Upgrade (?i)(^|,\s*)websocket($|,)
+			not header Origin *
+		}
+		respond @socket_without_origin 403
+
+		request_header -X-Forwarded-*
+		header {
+			Cache-Control "private, no-store"
+			defer
+		}
+		reverse_proxy http://127.0.0.1:{$WISP_RELAY_PORT:0} {
+			header_up -Authorization
+			header_up -Proxy-Authorization
+			header_up -Forwarded
+			header_up -X-Forwarded-For
+			header_up -X-Real-IP
+			header_up -True-Client-IP
+			header_up -CF-*
+			header_up -Remote-User
+			header_up -X-Remote-User
+			header_up -X-Auth-*
+			header_up -X-Original-*
+			header_up -X-Rewrite-*
+			header_up Host {$WISP_PUBLIC_HOST}
+			header_up X-Forwarded-Host {$WISP_PUBLIC_HOST}
+			header_up X-Forwarded-Proto https
+			header_up X-Forwarded-Port 443
+		}
+	}
+}

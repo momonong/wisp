@@ -1,0 +1,27 @@
+# Wisp 原生 Gateway 與 HP 反代
+
+這份候選配置讓 Ubuntu 的使用者層 systemd 監管前景 Hermes gateway，並由 HP Caddy 在每個 Wisp 請求轉送前驗證身分。拓樸沿用瀏覽器 HTTPS → Cloudflare Tunnel → HP Caddy。HP 到 Ubuntu 另外使用受限制的加密轉送，兩端的 HTTP 都留在各自的 loopback。`wisp.momonong.me` 是建議子網域，以下配置先以隔離環境驗證。
+
+Wisp Webapp 的首頁、靜態資源、API、OAuth 回呼、unknown path 與 `/api/ws` 升級共用同一個 Caddy Basic Auth 閘門。Caddy 只接受來自 loopback 的 HTTPS Tunnel 流量，核對 Host，拒絕其他 Origin，並要求 WebSocket 帶精確 Origin。Caddy 移除 Basic Authorization 與外來代理／身分標頭，重建 `Host`、`X-Forwarded-Host`、`X-Forwarded-Proto: https` 與 `X-Forwarded-Port: 443`，保留原始路徑、查詢、Cookie 與升級協定。Hermes 層仍驗證自己的瀏覽器 session。Caddy 帳密限此站使用。
+
+## 上線前在 Ubuntu 核對
+
+1. 核對固定版 Hermes、已準備的 Webapp，以及 Wisp 安裝器的 `config.json` 指向專用 profile。核對既有 gateway、任務與監聽埠。若同一 profile 已有程序，等執行中的工作安全結束後，再依允許的切換程序處理。模板不使用 `--replace`。
+2. 在該 profile 的 `config.yaml` 讓 `webapp.enabled` 為 `true`、`webapp.host` 為 `127.0.0.1`，並選擇核准的專用 `webapp.port`。在 Hermes 的 Web Access 用自訂 URL 登記精確的 HTTPS origin 及其 `/auth/callback`。可沿用 Wisp 的 `private_access.py configure` 登記回呼，命令需要同一個 Wisp 安裝的 `WISP_CONFIG` 和 Hermes Python。確認沒有為該 profile 啟用額外的 Webhook、API server 或其他對外監聽的 connector。
+3. 把 `native-gateway.env.example` 的值改成實際絕對路徑、專用埠與確定的 HTTPS origin，放在 `%E/wisp/native-gateway.env`，一般是 `~/.config/wisp/native-gateway.env`。這份環境檔只放位置、origin 與埠。`WISP_GATEWAY_ENTRYPOINT` 指向受控 checkout 或安裝位置，需保留旁邊的 `launcher.py` 與 `private_access.py`。模板用相同的 Hermes runtime 檢查實際 Webapp 設定，錯誤則以 78 停止，避免持續重啟。
+4. 先以 `systemd-analyze --user verify <unit-path>` 核對模板。獲准啟用後才把它裝進原生使用者設定目錄的 `systemd/user/`，執行 `systemctl --user daemon-reload`、`systemctl --user enable --now wisp-gateway.service`。若需登出或重開機後仍服務，先核對該帳號的 user manager 與 linger 狀態，再按實際政策處理。
+5. 先查 `systemctl --user is-active wisp-gateway.service` 與 `ss -ltn`，確認專用埠只有 `127.0.0.1` 監聽，本機 Webapp `/api/health` 報告 `auth_required`，匿名 Wisp API 回 `401` 或 `403`。若有同一服務的額外 listener、匿名存取成功，或原本使用中的程序受影響，先停止切流。
+
+## 上線前在 HP 核對
+
+1. 唯讀比對目前 Cloudflare Tunnel、Caddy listener、host routing 與轉送相關設定，先核准 Wisp 的獨立 hostname 和權限。確認此 hostname 所有流量都經 HTTPS 到既有 cloudflared，Tunnel 保留 Wisp Host 並設定外部的 HTTPS 協定標頭。明文 edge 請求須在要求輸入帳密前升級或拒絕。為 Wisp host 整站停用 Cloudflare 快取，避免公開快取已登入的資源。
+2. 建立或核對專用的私有轉送端點。可沿用受限 SSH reverse forward，把 HP 的 `127.0.0.1:<relay-port>` 連至 Ubuntu `127.0.0.1:<wisp-webapp-port>`。分別核對兩端無對外 listener、SSH host key 與作用域，以及中斷時轉送會失效。使用正式核准的帳號、連線政策及唯一的 relay 埠。
+3. 在服務管理的私有設定中指定 `WISP_PUBLIC_HOST`（例如 `wisp.momonong.me`）、`WISP_CADDY_LISTEN_PORT`（現有 HP cloudflared 所用的 Caddy loopback HTTP 埠）、`WISP_RELAY_PORT`（上一步的 HP 端 loopback 埠）與 `WISP_CADDY_AUTH_FILE`（僅管理者可寫、Caddy 可讀的絕對檔案路徑）。帳號檔每行為「使用者名稱、空格、Caddy bcrypt 雜湊」，用 `caddy hash-password --algorithm bcrypt` 從本機私密輸入取得。密碼、帳號檔及完整解析後的設定不得寫入版本庫或輸出到日誌。
+4. HP 唯讀狀態回報的主檔與共用 include 摘要，均和 `selfhost-servers` 的 `45d9657` 不同。以上線當時的 HP 現場備份為基線，只在 Caddyfile 最外層匯入此 Wisp site，保留其他路由和 include。用 **HP 實際運行版本**與正式服務相同的變數執行 `caddy validate`。現行受限路由操作只涵蓋已管理的路由，查閱正式差異和新增此站均需各自取得適用授權。確認 Caddy 的管理與 reload 流程後再載入，驗證成功才切換此 hostname 的 Tunnel route。
+5. 以外部 HTTPS 驗證首頁、JS/CSS、manifest、service worker、Wisp API、OAuth callback 與 WebSocket 的匿名 `401`／`403`，確認偽造身分標頭無效。再用授權瀏覽器完成 Basic Auth 與 Hermes 登入，核對正確的登入回呼、資源、API、同一對話的 WebSocket 更新與重載。另查公開首頁和相鄰服務。若出現匿名 `2xx`、錯來源被轉送、公開首頁回歸或頁面功能失效，停用新增的 Wisp hostname 路由，並用備份還原 Caddy 設定。
+
+前景 gateway 持有該 profile 的共用鎖。若有未完成的遷移，先用 `wisp migrate-profile` 恢復該交易，再啟動服務。設定了公開 origin 的 Hermes Webapp 也需要它自己可用的登入方式，上線前須實際完成第二層登入。
+
+## 本機驗證
+
+在 repo 根目錄執行 `python -B -m unittest discover -s wisp -p test_native_gateway.py -v`。測試系統需有 `systemd-analyze`、Caddy，並能建立隔離 loopback socket。它會離線驗證使用者層 unit，以臨時 profile 模擬前景引擎的啟動／拒絕，並實際跑 Caddy、共用首頁、合成帳號及測試上游，檢查 HTTP 和 WebSocket 傳輸。真實 HP 設定載入、跨主機轉送、Cloudflare HTTPS、Nous 登入與實體瀏覽器操作屬上線驗收。
