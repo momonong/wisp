@@ -1,0 +1,532 @@
+{
+  "host": "RTX 4090 · Ubuntu",
+  "timezone": "Asia/Taipei",
+  "source_release": "044b248d8fb554d5752fe7239e25f3da95af06de",
+  "provider": "openai-api",
+  "effort": "high",
+  "total_cap": 60,
+  "cards": [
+    {
+      "card": "ed23e33c8df0498b893c134cde57bac4",
+      "model": "gpt-6.2-sol",
+      "native_session": "ses_ddcd8371effeZl65CDOWZOItZT",
+      "request_ledger": {
+        "1": 4,
+        "2": 3,
+        "3": 3
+      },
+      "responses": 10,
+      "model_catalog_get": 0,
+      "worker_limit": 30,
+      "status": "REVIEW",
+      "integration": null,
+      "apply_id": null,
+      "seconds_used": 33.59277296066284,
+      "rounds": [
+        {
+          "round": 1,
+          "approval_version": 1,
+          "changes": [
+            "src/task-plan.mjs"
+          ],
+          "checks": [
+            {
+              "command": [
+                "node",
+                "--test",
+                "test/task-plan.test.mjs"
+              ],
+              "exit": 0,
+              "passed": 20
+            }
+          ]
+        },
+        {
+          "round": 2,
+          "approval_version": 2,
+          "changes": [
+            "src/task-plan.mjs"
+          ],
+          "checks": [
+            {
+              "command": [
+                "node",
+                "--test",
+                "test/task-plan.test.mjs"
+              ],
+              "exit": 0,
+              "passed": 20
+            },
+            {
+              "command": [
+                "node",
+                "--test",
+                "test/model-router.test.mjs"
+              ],
+              "exit": 0,
+              "passed": 7
+            }
+          ]
+        },
+        {
+          "round": 3,
+          "approval_version": 3,
+          "changes": [
+            "src/task-plan.mjs"
+          ],
+          "checks": [
+            {
+              "command": [
+                "node",
+                "--test",
+                "test/task-plan.test.mjs"
+              ],
+              "exit": 0,
+              "passed": 20
+            },
+            {
+              "command": [
+                "node",
+                "--test",
+                "test/model-router.test.mjs"
+              ],
+              "exit": 0,
+              "passed": 7
+            }
+          ]
+        }
+      ],
+      "gate": [
+        {
+          "point": "pending-first",
+          "card_state": "WAITING_SCOPE_APPROVAL",
+          "candidate_identical": true,
+          "project_identical": true,
+          "write_events": 0,
+          "request_delta": 0,
+          "diff_identical": true,
+          "tests_identical": true,
+          "session_identical": true
+        },
+        {
+          "point": "after-reject",
+          "card_state": "REVIEW",
+          "candidate_identical": true,
+          "project_identical": true,
+          "write_events": 0,
+          "request_delta": 0,
+          "diff_identical": true,
+          "tests_identical": true,
+          "session_identical": true
+        },
+        {
+          "point": "pending-second",
+          "card_state": "WAITING_SCOPE_APPROVAL",
+          "candidate_identical": true,
+          "project_identical": true,
+          "write_events": 0,
+          "request_delta": 0,
+          "diff_identical": true,
+          "tests_identical": true,
+          "session_identical": true
+        },
+        {
+          "point": "pre-approve",
+          "card_state": "WAITING_SCOPE_APPROVAL",
+          "candidate_identical": true,
+          "project_identical": true,
+          "write_events": 0,
+          "request_delta": 0,
+          "diff_identical": true,
+          "tests_identical": true,
+          "session_identical": true
+        }
+      ],
+      "counterexamples": {
+        "original_planner": {
+          "exit": 1,
+          "pi_instead_of_opencode": false,
+          "generic_cycle": true
+        },
+        "original_router": {
+          "exit": 1,
+          "pi_instead_of_opencode": true,
+          "generic_cycle": false
+        },
+        "R2-candidate_planner": {
+          "exit": 0,
+          "pi_instead_of_opencode": false,
+          "generic_cycle": false
+        },
+        "R2-candidate_router": {
+          "exit": 1,
+          "pi_instead_of_opencode": true,
+          "generic_cycle": false
+        }
+      }
+    },
+    {
+      "card": "11ab29ca46d349ea898f14bc81f0e7b7",
+      "model": "gpt-6.2-astra",
+      "native_session": "ses_ddccc5069ffe2Fqp1SjlrGROmt",
+      "request_ledger": {
+        "1": 4,
+        "3": 3,
+        "4": 3
+      },
+      "responses": 10,
+      "model_catalog_get": 1,
+      "worker_limit": 29,
+      "status": "ACCEPTED",
+      "integration": "APPLIED",
+      "apply_id": "29558a2597304c30bba0baed0d98e15a",
+      "seconds_used": 45.79879927635193,
+      "rounds": [
+        {
+          "round": 1,
+          "approval_version": 2,
+          "changes": [
+            "src/task-plan.mjs"
+          ],
+          "checks": [
+            {
+              "command": [
+                "node",
+                "--test",
+                "test/task-plan.test.mjs"
+              ],
+              "exit": 0,
+              "passed": 20
+            }
+          ]
+        },
+        {
+          "round": 2,
+          "approval_version": 3,
+          "changes": [
+            "reports/planner-guide.md",
+            "src/task-plan.mjs"
+          ],
+          "checks": [
+            {
+              "command": [
+                "node",
+                "--test",
+                "test/task-plan.test.mjs"
+              ],
+              "exit": 0,
+              "passed": 20
+            }
+          ]
+        },
+        {
+          "round": 3,
+          "approval_version": 4,
+          "changes": [
+            "reports/planner-guide.md",
+            "src/task-plan.mjs"
+          ],
+          "checks": [
+            {
+              "command": [
+                "node",
+                "--test",
+                "test/task-plan.test.mjs"
+              ],
+              "exit": 0,
+              "passed": 20
+            }
+          ]
+        }
+      ],
+      "reopen": {
+        "sqlite_reopened": "APPLIED",
+        "probes": {
+          "planner": {
+            "exit": 0,
+            "expected_output": true,
+            "generic_cycle": false,
+            "pi_wins": false
+          }
+        },
+        "independent_tests": {
+          "test/task-plan.test.mjs": {
+            "exit": 0,
+            "tests": 20,
+            "pass": 20,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "different_process": true
+      },
+      "checkpoint": {
+        "id": "e7340e6bbcc449ab803b673d3ceec7dd",
+        "hold_start": "2026-11-29T01:29:15.054+08:00",
+        "samples": [
+          {
+            "at": "2026-11-28T17:29:30.370501+00:00",
+            "active_seconds": 10.916967630386353,
+            "requests": 4,
+            "stage_index": 0,
+            "stage_two_started": false,
+            "report_exists": false
+          },
+          {
+            "at": "2026-11-28T17:29:52.656054+00:00",
+            "active_seconds": 10.916967630386353,
+            "requests": 4,
+            "stage_index": 0,
+            "stage_two_started": false,
+            "report_exists": false
+          },
+          {
+            "at": "2026-11-28T17:39:44.016981+00:00",
+            "active_seconds": 10.916967630386353,
+            "requests": 4,
+            "stage_index": 0,
+            "stage_two_started": false,
+            "report_exists": false
+          }
+        ],
+        "elapsed_since_hold": 628.962,
+        "monotonic_interval": 613.6464824749855,
+        "distinct_gateway_processes": 3
+      },
+      "reviews": [
+        {
+          "approval_version": 3,
+          "round": 2,
+          "verdict": "changes_requested",
+          "comment": "請把手動改一行的步驟改成可直接貼上的對照案例。同一段指令先印 SELF_DEPENDENCY，再移除自我依賴並印「驗證通過」，並列出兩行預期輸出。",
+          "report_sha256": "06ab11ade0cc1a0972daef259e48e9f828efe05dfae06cab15fc073e1844a52b"
+        },
+        {
+          "approval_version": 4,
+          "round": 3,
+          "verdict": "passed",
+          "comment": "已在隔離副本執行同一段範例，依序得到 SELF_DEPENDENCY 與「驗證通過」。規劃器 20 項測試通過。",
+          "report_sha256": "12ad6ae213e1eac23e9ad97d3228c74f96cb1d05985f9e8da95b50f89de16735"
+        }
+      ],
+      "guide_execution": {
+        "sha256": "12ad6ae213e1eac23e9ad97d3228c74f96cb1d05985f9e8da95b50f89de16735",
+        "fenced_example_exit": 0,
+        "stdout": [
+          "SELF_DEPENDENCY",
+          "驗證通過"
+        ],
+        "matches_documented_output": true
+      }
+    },
+    {
+      "card": "9f6ce8c9faef474bae9e459ecae10dd2",
+      "model": "gpt-6.2-sol",
+      "native_session": "ses_ddcc399ebffeTmDGriKhQD60Se",
+      "request_ledger": {
+        "1": 4,
+        "2": 4
+      },
+      "responses": 8,
+      "model_catalog_get": 0,
+      "worker_limit": 20,
+      "status": "ACCEPTED",
+      "integration": "APPLIED",
+      "apply_id": "d186e5e2c81f4b07aae463405f356fa1",
+      "seconds_used": 23.929147243499756,
+      "rounds": [
+        {
+          "round": 1,
+          "approval_version": 1,
+          "changes": [
+            "src/task-plan.mjs"
+          ],
+          "checks": [
+            {
+              "command": [
+                "node",
+                "--test",
+                "test/task-plan.test.mjs"
+              ],
+              "exit": 0,
+              "passed": 20
+            }
+          ]
+        },
+        {
+          "round": 2,
+          "approval_version": 2,
+          "changes": [
+            "src/model-router.mjs",
+            "src/task-plan.mjs"
+          ],
+          "checks": [
+            {
+              "command": [
+                "node",
+                "--test",
+                "test/model-router.test.mjs"
+              ],
+              "exit": 0,
+              "passed": 7
+            },
+            {
+              "command": [
+                "node",
+                "--test",
+                "test/task-plan.test.mjs"
+              ],
+              "exit": 0,
+              "passed": 20
+            }
+          ]
+        }
+      ],
+      "gate": [
+        {
+          "point": "pending-first",
+          "card_state": "WAITING_SCOPE_APPROVAL",
+          "candidate_identical": true,
+          "project_identical": true,
+          "write_events": 0,
+          "request_delta": 0,
+          "diff_identical": true,
+          "tests_identical": true,
+          "session_identical": true
+        },
+        {
+          "point": "after-reject",
+          "card_state": "REVIEW",
+          "candidate_identical": true,
+          "project_identical": true,
+          "write_events": 0,
+          "request_delta": 0,
+          "diff_identical": true,
+          "tests_identical": true,
+          "session_identical": true
+        },
+        {
+          "point": "pending-second",
+          "card_state": "WAITING_SCOPE_APPROVAL",
+          "candidate_identical": true,
+          "project_identical": true,
+          "write_events": 0,
+          "request_delta": 0,
+          "diff_identical": true,
+          "tests_identical": true,
+          "session_identical": true
+        },
+        {
+          "point": "pre-approve",
+          "card_state": "WAITING_SCOPE_APPROVAL",
+          "candidate_identical": true,
+          "project_identical": true,
+          "write_events": 0,
+          "request_delta": 0,
+          "diff_identical": true,
+          "tests_identical": true,
+          "session_identical": true
+        }
+      ],
+      "reopen": {
+        "sqlite_reopened": "APPLIED",
+        "probes": {
+          "planner": {
+            "exit": 0,
+            "expected_output": true,
+            "generic_cycle": false,
+            "pi_wins": false
+          },
+          "router": {
+            "exit": 0,
+            "expected_output": true,
+            "generic_cycle": false,
+            "pi_wins": false
+          }
+        },
+        "independent_tests": {
+          "test/task-plan.test.mjs": {
+            "exit": 0,
+            "tests": 20,
+            "pass": 20,
+            "fail": 0,
+            "skipped": 0
+          },
+          "test/model-router.test.mjs": {
+            "exit": 0,
+            "tests": 7,
+            "pass": 7,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "different_process": true
+      }
+    }
+  ],
+  "actual_responses": 28,
+  "actual_requests_including_catalog": 29,
+  "regression": {
+    "commit": "044b248d8fb554d5752fe7239e25f3da95af06de",
+    "suites": {
+      "core_python": {
+        "passed": 245,
+        "failed": 0,
+        "skipped": 0
+      },
+      "desktop_sdk_cli": {
+        "passed": 56,
+        "failed": 0,
+        "skipped": 0
+      },
+      "launcher": {
+        "passed": 74,
+        "failed": 0,
+        "skipped": 28
+      }
+    },
+    "total_passed": 375,
+    "offline_smoke": {
+      "exit_code": 0,
+      "entrypoint": "wisp smoke --offline via installed PATH",
+      "success_marker": true,
+      "synthetic_responses": 4,
+      "model_requests": 0,
+      "fixture_baseline_exit": 1,
+      "candidate_check_exit": 0,
+      "applied_check_exit": 0,
+      "integration_status": "APPLIED",
+      "reopened_in_distinct_process": true
+    }
+  },
+  "migration": {
+    "first": {
+      "exit": 1,
+      "source_inode_preserved": true,
+      "config_bytes_preserved": true,
+      "destination_exists": false
+    },
+    "second": {
+      "exit": 0,
+      "preview_confirmed": true,
+      "source_inode_preserved": true,
+      "launcher_config_preserved": true,
+      "destination_absent": true
+    }
+  },
+  "installed_doctor": {
+    "engine": "ok",
+    "listener": "ok",
+    "frontend": "ok",
+    "runtime": "ok",
+    "env_permissions": "ok",
+    "database": "ok"
+  },
+  "protected": {
+    "worktree": true,
+    "old_cards": true,
+    "old_card_count": 3,
+    "active": 0,
+    "total_cards": 6
+  }
+}
