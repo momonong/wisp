@@ -78,12 +78,12 @@ def worker_brief(task):
     locked = task.get('locked_spec') or {}
     if locked.get('artifacts') and not intermediate(task):
         common.update(artifacts=copy.deepcopy(locked['artifacts']), acceptance=copy.deepcopy(locked['acceptance']))
-    if stage is None:
-        return {**common, 'objective': task['objective'], 'locked_spec': task.get('locked_spec'),
-                'feedback': task['feedback']}
     feedback = task['feedback'][-1:]
     if not (feedback and feedback[0]['version'] == task['approval_version'] and feedback[0]['text']):
         feedback = []
+    if stage is None:
+        return {**common, 'objective': task['objective'], 'locked_spec': task.get('locked_spec'),
+                'feedback': feedback}
     return {**common, 'stage': {'stage_index': task['stage_index'], 'title': stage['title'],
                               'instruction': stage['instruction']}, 'feedback': feedback}
 

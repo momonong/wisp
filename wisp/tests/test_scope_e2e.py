@@ -210,6 +210,7 @@ class ScopeApprovalE2E(unittest.TestCase):
             None,
         ]
         dispatches = []
+        issued_objectives = {}
         launches = []
         threads = []
         next_steps = round_one_steps
@@ -221,6 +222,12 @@ class ScopeApprovalE2E(unittest.TestCase):
 
             def transport(data, _timeout):
                 self.assertEqual(data['url'], 'https://wisp.invalid/v1/responses')
+                if version not in issued_objectives:
+                    message = next(item for item in reversed(data['body']['input']) if item.get('role') == 'user')
+                    parts = message['content']
+                    prompt = parts if isinstance(parts, str) else next(part['text'] for part in parts if part['type'] == 'input_text')
+                    brief = json.loads(prompt.rsplit('\n', 1)[-1])
+                    issued_objectives[version] = brief['objective']
                 dispatches.append(version)
                 return response(len(dispatches), next(planned_steps))
 
@@ -344,6 +351,7 @@ class ScopeApprovalE2E(unittest.TestCase):
             threads[-1].join(5)
             self.assertFalse(threads[-1].is_alive())
             self.assertEqual(launches, [1, 2])
+            self.assertEqual(issued_objectives, {1: SYMPTOM, 2: FEEDBACK})
             self.assertEqual(dispatches, [1] * 4 + [2] * 6)
             self.assertEqual(second['requests_used'], len(dispatches))
             self.assertEqual(second['limits']['max_requests'], 10)
