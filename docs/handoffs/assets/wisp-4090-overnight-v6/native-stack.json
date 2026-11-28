@@ -1,0 +1,145 @@
+{
+  "schema": 1,
+  "utc": "2026-11-28T05:19:55.259499+00:00",
+  "candidate_commit": "a5f43601abc2e56e4bd5395065c66666ee7d5fc9",
+  "scope": {
+    "isolated_network_namespace": "loopback_only",
+    "private_home": true,
+    "host_profiles_mounted": false,
+    "model_requests": 0,
+    "systemd_live_enabled": false,
+    "external_route_verified": false,
+    "oauth_login_verified": false,
+    "synthetic_hermes_auth_provider": true,
+    "receipt_screenshot": "sanitized_local_browser_receipt",
+    "webapp_login_screenshot": "live_native_hermes_webapp_sign_in"
+  },
+  "install": {
+    "source": "candidate_checkout",
+    "core_installed": true,
+    "renderer": "installed_official_webapp_bundle",
+    "bun_platform_archive_matches_lock_and_installed_binary": true
+  },
+  "migration": {
+    "dry_run_source_and_config_unchanged": true,
+    "timestamped_private_backup": true,
+    "managed_paths_rebased": true,
+    "database_bytes_and_rows_preserved": true,
+    "empty_env_mode": "0600",
+    "rerun_idempotent": true,
+    "live_gateway_inherited_lock": true,
+    "live_migration_refused_until_shutdown": true
+  },
+  "gateway": {
+    "health_status": 200,
+    "auth_required": true,
+    "root_html_status": 200,
+    "anonymous_task_api_status": 401,
+    "wrong_host_status": 400,
+    "anonymous_html_redirect": 302,
+    "login_html_status": 200,
+    "synthetic_sign_in_status": 200,
+    "authenticated_task_api_status": 200,
+    "authenticated_migrated_task_readback": true,
+    "foreground_graceful_stop": true
+  },
+  "doctor_before": {
+    "schema": 1,
+    "ready": false,
+    "checks": {
+      "engine": {
+        "status": "ok",
+        "detail": "0.23.3"
+      },
+      "listener": {
+        "status": "missing",
+        "detail": "not_listening"
+      },
+      "frontend": {
+        "status": "ok",
+        "detail": "byte_identical"
+      },
+      "runtime": {
+        "status": "ok",
+        "detail": "pinned_versions",
+        "bun": "1.4.4",
+        "opencode": "2.1.4"
+      },
+      "env_permissions": {
+        "status": "ok",
+        "detail": "owner_regular_0600"
+      },
+      "database": {
+        "status": "ok",
+        "detail": "sqlite_integrity",
+        "count": 2
+      }
+    }
+  },
+  "doctor_live": {
+    "schema": 1,
+    "ready": true,
+    "checks": {
+      "engine": {
+        "status": "ok",
+        "detail": "0.23.3"
+      },
+      "listener": {
+        "status": "ok",
+        "detail": "gateway_loopback_only"
+      },
+      "frontend": {
+        "status": "ok",
+        "detail": "byte_identical"
+      },
+      "runtime": {
+        "status": "ok",
+        "detail": "pinned_versions",
+        "bun": "1.4.4",
+        "opencode": "2.1.4"
+      },
+      "env_permissions": {
+        "status": "ok",
+        "detail": "owner_regular_0600"
+      },
+      "database": {
+        "status": "ok",
+        "detail": "sqlite_integrity",
+        "count": 3
+      }
+    }
+  },
+  "doctor_after": {
+    "schema": 1,
+    "ready": false,
+    "checks": {
+      "engine": {
+        "status": "ok",
+        "detail": "0.23.3"
+      },
+      "listener": {
+        "status": "missing",
+        "detail": "not_listening"
+      },
+      "frontend": {
+        "status": "ok",
+        "detail": "byte_identical"
+      },
+      "runtime": {
+        "status": "ok",
+        "detail": "pinned_versions",
+        "bun": "1.4.4",
+        "opencode": "2.1.4"
+      },
+      "env_permissions": {
+        "status": "ok",
+        "detail": "owner_regular_0600"
+      },
+      "database": {
+        "status": "ok",
+        "detail": "sqlite_integrity",
+        "count": 3
+      }
+    }
+  }
+}

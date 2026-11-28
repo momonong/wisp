@@ -1,0 +1,67 @@
+{
+  "core_postcheck": {
+    "exception_in_thread_occurrences": 0,
+    "legacy_receipt_rollback_after_two_migrations": true,
+    "traceback_occurrences": 0
+  },
+  "host_readonly_comparison": {
+    "live_profile_env_absent": true,
+    "original_state_counts_preserved": true,
+    "original_worktree_diff_preserved": true,
+    "original_worktree_status_preserved": true,
+    "same_gateway_owns_only_loopback_on_18766": true,
+    "same_gateway_pid_marker": true,
+    "unknown_task_body_preserved": true
+  },
+  "isolated_native_gateway_regression": {
+    "test_anonymous_browser_routes_do_not_reach_upstream": {
+      "group": "CaddyGatewayTest",
+      "passed": true
+    },
+    "test_authenticated_wrong_host_origin_or_insecure_scheme_is_denied": {
+      "group": "CaddyGatewayTest",
+      "passed": true
+    },
+    "test_foreground_entrypoint_refuses_an_unfinished_profile_migration": {
+      "group": "NativeGatewayTest",
+      "passed": true
+    },
+    "test_identity_headers_and_invalid_credentials_do_not_grant_access": {
+      "group": "CaddyGatewayTest",
+      "passed": true
+    },
+    "test_missing_account_file_prevents_caddy_configuration_load": {
+      "group": "CaddyGatewayTest",
+      "passed": true
+    },
+    "test_refuses_misconfigured_listener_before_executing_hermes": {
+      "group": "NativeGatewayTest",
+      "passed": true
+    },
+    "test_running_engine_keeps_the_home_lock_after_exec": {
+      "group": "NativeGatewayTest",
+      "passed": true
+    },
+    "test_shared_homepage_remains_anonymous_on_another_host": {
+      "group": "CaddyGatewayTest",
+      "passed": true
+    },
+    "test_systemd_user_unit_verifies": {
+      "group": "NativeGatewayTest",
+      "passed": true
+    },
+    "test_uses_only_wisp_profile_and_execs_the_foreground_gateway": {
+      "group": "NativeGatewayTest",
+      "passed": true
+    },
+    "test_valid_access_preserves_path_and_cookie_and_rebuilds_proxy_headers": {
+      "group": "CaddyGatewayTest",
+      "passed": true
+    },
+    "test_websocket_requires_access_and_trusted_origin_then_transfers_frames": {
+      "group": "CaddyGatewayTest",
+      "passed": true
+    }
+  },
+  "source_commit": "a5f43601abc2e56e4bd5395065c66666ee7d5fc9"
+}

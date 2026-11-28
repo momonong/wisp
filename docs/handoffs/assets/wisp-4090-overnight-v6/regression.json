@@ -1,0 +1,118 @@
+{
+  "source_commit": "a5f43601abc2e56e4bd5395065c66666ee7d5fc9",
+  "source_tree": "5ed7f1beee7ce9a1e6e2b6328863ff919c7bffc8",
+  "runtime_lock_sha256": "a75c0cd55b834f18cc177a887b7554dc89d1720cd308cb0b84d07b695875ece2",
+  "arch": "x86_64",
+  "node": "v22.22.2",
+  "python_core": "Python 3.11.18",
+  "python_launcher": "Python 3.12.3",
+  "bun": "1.4.4",
+  "opencode_sdk": "2.1.4",
+  "loopback_and_nested_bubblewrap": [
+    "loopback=available",
+    "loopback_only=true",
+    "separate_pid_namespace=true",
+    "nested_bubblewrap=available"
+  ],
+  "suites": {
+    "core_python": {
+      "total": 245,
+      "passed": 245,
+      "failed": 0,
+      "skipped": 0,
+      "skip_reasons": {},
+      "elapsed_seconds": 33.164,
+      "exit_code": 0
+    },
+    "desktop_sdk_cli": {
+      "total": 56,
+      "passed": 56,
+      "failed": 0,
+      "skipped": 0,
+      "cancelled": 0,
+      "exit_code": 0
+    },
+    "launcher": {
+      "total": 100,
+      "passed": 72,
+      "failed": 0,
+      "skipped": 28,
+      "skip_reasons": {
+        "Set WISP_TEST_PWSH for portable PowerShell checks": 21,
+        "Portable PowerShell is required": 7
+      },
+      "elapsed_seconds": 6.542,
+      "exit_code": 0
+    }
+  },
+  "added_component_counts": {
+    "core_installer": {
+      "detected": 14,
+      "passed": 14,
+      "failed": [],
+      "skipped_or_incomplete": []
+    },
+    "profile_migration": {
+      "detected": 15,
+      "passed": 15,
+      "failed": [],
+      "skipped_or_incomplete": []
+    },
+    "native_doctor": {
+      "detected": 9,
+      "passed": 9,
+      "failed": [],
+      "skipped_or_incomplete": []
+    },
+    "caddy": {
+      "detected": 7,
+      "passed": 7,
+      "failed": [],
+      "skipped_or_incomplete": []
+    },
+    "systemd": {
+      "detected": 1,
+      "passed": 1,
+      "failed": [],
+      "skipped_or_incomplete": []
+    }
+  },
+  "installed_launcher": {
+    "exit_code": 0,
+    "version_exit_code": 0,
+    "installed_payload_matches_checkout": {
+      "launcher.py": true,
+      "smoke.py": true,
+      "install.py": true,
+      "host_doctor.py": true,
+      "profile_migration.py": true,
+      "platform_support.py": true
+    },
+    "install_receipt_matches_executable_and_manifest": true,
+    "points_to_isolated_profile": true,
+    "version": "Wisp 0.1.4"
+  },
+  "total_passed": 373,
+  "install": {
+    "exit_code": 0,
+    "source_files_compared": 26,
+    "matches_source_and_install_manifest": true,
+    "config_modified": false,
+    "activation_changed": false,
+    "model_requests": 0,
+    "frontend_matches_installed_backend": true,
+    "hermes_marker_matches_installed_backend": true
+  },
+  "smoke": {
+    "exit_code": 0,
+    "entrypoint": "wisp smoke --offline via installed PATH",
+    "success_marker": true,
+    "synthetic_responses": 4,
+    "model_requests": 0,
+    "fixture_baseline_exit": 1,
+    "candidate_check_exit": 0,
+    "applied_check_exit": 0,
+    "integration_status": "APPLIED",
+    "reopened_in_distinct_process": true
+  }
+}
