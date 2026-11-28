@@ -103,6 +103,8 @@ Linux／WSL 上先關閉使用這份 profile 的 Hermes gateway、Desktop 和資
 
 命令將原 profile 與原設定留在舊位置同層的私人時間戳備份目錄。若程序中斷，重跑同一條遷移命令會先恢復或確認上次切換，再依目前設定處理。遷移完成後可執行 `wisp doctor` 檢查新路徑。
 
+對 Hermes 套件管理器建立的可搬移 Python 環境，遷移器會將直譯器綁定到 profile 內同一版本與建置的工具。該工具須已存在。pnpm 指向外部 checkout 的專案索引由 pnpm 重建，其他外部連結會使乾跑與遷移停止。
+
 ### Linux 桌面設定與版本對齊
 
 在既有 Wisp `config.json` 加入下列 `desktop` 物件。各路徑須換成當前主機已準備、已驗證的完整路徑；不改 `hermes_home` 或 `desktop_data`。本版不自動下載桌面或自動追蹤最新版。

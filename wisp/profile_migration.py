@@ -24,6 +24,9 @@ INTEGRATION_BACKUPS = Path('plugin-data/wisp-core/integrations')
 BACKUP_BINDING = '.wisp-migrated-backup.json'
 # Same bound as integration.read_manifest, for the original v5 manifest bytes.
 MAX_INTEGRATION_MANIFEST = 24 * 1024 * 1024 + 65536
+PM_INSTALL = r'installs/[0-9a-f]{16}'
+PM_VENV = re.compile(PM_INSTALL + r'/(?:environments/[0-9a-f]{32}/venv|pm-runtime/generations/[0-9a-f]{32})')
+PNPM_PROJECT = re.compile(r'cache/pnpm/store/v[0-9]+/projects/[0-9a-f]{32}')
 
 
 def digest(data):
@@ -234,14 +237,64 @@ def lock_database(name, parent_fd, info, files):
     return fd
 
 
+def managed_python(source, venv, config):
+    fields = dict(line.split(' = ', 1) for line in config.decode().splitlines() if ' = ' in line)
+    home = Path(fields.get('home', ''))
+    version = fields.get('version_info', '')
+    if (fields.get('hermes-pm-built') != 'true' or fields.get('relocatable') != 'true'
+            or fields.get('implementation') != 'CPython' or not re.fullmatch(r'3\.\d+\.\d+', version)
+            or not re.fullmatch(r'python-' + re.escape(version) + r'\+\d{8}-linux-[a-z0-9_-]+', home.parent.name)):
+        return None
+    pin = Path('tools') / home.parent.name / 'bin'
+    if home not in (source / pin, Path.home() / '.hermes' / pin):
+        return None
+    binary = pin / ('python' + version.rsplit('.', 1)[0])
+    # Never open or copy the machine interpreter. Bind to this profile's own pinned tool.
+    local = safe_path(source / binary)
+    if not local.is_file() or not os.access(local, os.X_OK):
+        raise ValueError(f'Profile 缺少對應的受管 Python：{venv}')
+    return home, binary
+
+
+def portable_python_link(source, relative, raw):
+    venv = relative.parent.parent
+    if (relative.parent.name != 'bin' or not re.fullmatch(r'python(?:3(?:\.\d+)?)?', relative.name)
+            or not PM_VENV.fullmatch(venv.as_posix())):
+        return None
+    # uv's secondary names point to the primary link. Validate its lexical target too.
+    if raw == 'python' and relative.name != 'python':
+        primary = source / relative.parent / 'python'
+        if not primary.is_symlink():
+            return None
+        raw = os.readlink(primary)
+    if not Path(raw).is_absolute():
+        return None
+    cfg = source / venv / 'pyvenv.cfg'
+    binding = managed_python(source, venv, read_small(safe_path(cfg))) if exists(cfg) else None
+    if binding:
+        home, binary = binding
+        names = ('python', 'python3', binary.name)
+        if relative.name in names and Path(raw).parent == home and Path(raw).name in names:
+            return os.path.relpath(binary, relative.parent)
+    return None
+
+
 def validate_link(source, relative, raw):
     link = source / relative
     target = Path(raw) if os.path.isabs(raw) else link.parent / raw
+    normalized = Path(os.path.abspath(target))
+    if (PNPM_PROJECT.fullmatch(relative.as_posix()) and not normalized.is_relative_to(source)
+            and relative.name == digest(os.fsencode(normalized))[:32]):
+        # pnpm recreates this checkout index. Do not read or reproduce its external link.
+        return None
+    portable = portable_python_link(source, relative, raw)
+    if portable is not None:
+        return portable
     try:
         resolved = target.resolve()
     except (RuntimeError, OSError):
         raise ValueError(f'無法解析 profile symlink：{relative}') from None
-    if (relative.name == '.env' or not Path(os.path.abspath(target)).is_relative_to(source)
+    if (relative.name == '.env' or not normalized.is_relative_to(source)
             or not resolved.is_relative_to(source)):
         raise ValueError(f'不安全的 profile symlink：{relative}')
     if os.path.isabs(raw):
@@ -300,7 +353,7 @@ def scan(source, source_fd, files, stage=None, *, verify_only=False):
             if stat.S_ISLNK(info.st_mode):
                 raw = os.readlink(name, dir_fd=parent_fd)
                 target = validate_link(source, relative, raw)
-                if stage:
+                if stage and target is not None:
                     (stage / relative).symlink_to(target)
                 continue
             if not stat.S_ISREG(info.st_mode):
@@ -350,7 +403,39 @@ def migrated_config(config, source, destination):
     return json_bytes(new)
 
 
+def relocate_hermes_environments(source, stage, destination):
+    installs = source / 'installs'
+    if not installs.is_dir():
+        return
+    for install in safe_path(installs).iterdir():
+        if not re.fullmatch(r'[0-9a-f]{16}', install.name) or install.is_symlink() or not install.is_dir():
+            continue
+        facts_path = install / 'facts.json'
+        if exists(facts_path):
+            facts = read_object(facts_path)
+            packages = facts.get('packages')
+            venv = packages.get('venv') if isinstance(packages, dict) else None
+            environment = venv.get('environment') if isinstance(venv, dict) else None
+            if isinstance(environment, str) and Path(environment).is_relative_to(install / 'environments'):
+                relative = Path(environment).relative_to(source)
+                if PM_VENV.fullmatch(relative.as_posix()) and stage:
+                    venv['environment'] = str(destination / relative)
+                    atomic_metadata(stage / facts_path.relative_to(source), json_bytes(facts))
+        for pattern in ('environments/*/venv/pyvenv.cfg', 'pm-runtime/generations/*/pyvenv.cfg'):
+            for cfg in install.glob(pattern):
+                relative = cfg.relative_to(source)
+                if not PM_VENV.fullmatch(relative.parent.as_posix()):
+                    continue
+                data = read_small(safe_path(cfg))
+                binding = managed_python(source, relative.parent, data)
+                if binding and stage:
+                    new_home = os.fsencode(destination / binding[1].parent)
+                    updated = re.sub(rb'(?m)^home = [^\r\n]+', lambda _: b'home = ' + new_home, data)
+                    atomic_metadata(stage / relative, updated)
+
+
 def relocate_managed_files(original, stage, source, destination):
+    relocate_hermes_environments(source, stage, destination)
     if exists(original / DESKTOP_PACKAGE):
         marker = read_object(original / DESKTOP_PACKAGE)
         if rebase_fields(marker, ('source',), source, destination) and stage:

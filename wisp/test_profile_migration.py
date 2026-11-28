@@ -230,6 +230,74 @@ raise SystemExit(subprocess.call([sys.executable, '-B', sys.argv[2], 'migrate-pr
             self.assertEqual(self.config.read_bytes(), self.original_config)
         self.assertEqual(self.cli('migrate-profile').returncode, 0)
 
+    def make_managed_python(self):
+        package = Path('tools/python-3.14.9+20261021-linux-x64/bin')
+        local_python = self.source / package / 'python3.14'
+        local_python.parent.mkdir(parents=True)
+        local_python.write_text('#!/bin/sh\necho profile-runtime\n')
+        local_python.chmod(0o755)
+        host_bin = self.home / '.hermes' / package
+        install = self.source / 'installs' / ('a' * 16)
+        venv = install / 'environments' / ('b' * 32) / 'venv'
+        pm = install / 'pm-runtime/generations' / ('c' * 32)
+        for path in (venv, pm):
+            (path / 'bin').mkdir(parents=True)
+            (path / 'pyvenv.cfg').write_text(
+                f'home = {host_bin}\nimplementation = CPython\nversion_info = 3.14.9\n'
+                'relocatable = true\nhermes-pm-built = true\n')
+            (path / 'bin/python').symlink_to(host_bin / 'python3')
+            (path / 'bin/python3').symlink_to('python')
+        (install / 'facts.json').write_text(json.dumps({'packages': {'venv': {'environment': str(venv)}}}))
+        return package, install, venv, pm
+
+    def test_managed_python_is_rebound_inside_profile_and_external_pnpm_index_is_rebuilt(self):
+        package, install, venv, pm = self.make_managed_python()
+        project = self.root / 'checkout'
+        key = hashlib.sha256(os.fsencode(project)).hexdigest()[:32]
+        index = self.source / 'cache/pnpm/store/v11/projects' / key
+        index.parent.mkdir(parents=True)
+        index.symlink_to(os.path.relpath(project, index.parent))
+        result = self.cli('migrate-profile', '--dry-run')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.destination.exists())
+        self.assertTrue(index.is_symlink())
+        result = self.cli('migrate-profile')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        backup = self.backup_home()
+        self.assertTrue((backup / index.relative_to(self.source)).is_symlink())
+        self.assertFalse((self.destination / index.relative_to(self.source)).is_symlink())
+        for original in (venv, pm):
+            moved = self.destination / original.relative_to(self.source)
+            self.assertIn(f'home = {self.destination / package}\n', (moved / 'pyvenv.cfg').read_text())
+            for name in ('python', 'python3'):
+                self.assertEqual((moved / 'bin' / name).resolve(strict=True), self.destination / package / 'python3.14')
+            self.assertEqual(subprocess.check_output([moved / 'bin/python3'], text=True), 'profile-runtime\n')
+        facts = json.loads((self.destination / install.relative_to(self.source) / 'facts.json').read_bytes())
+        self.assertEqual(facts['packages']['venv']['environment'], str(self.destination / venv.relative_to(self.source)))
+
+    def test_managed_paths_still_refuse_an_untrusted_interpreter_mirror_or_unrecognized_index(self):
+        package, _, venv, _ = self.make_managed_python()
+        interpreter = venv / 'bin/python'
+        original = os.readlink(interpreter)
+        interpreter.unlink()
+        interpreter.symlink_to(self.root / 'other-python')
+        self.assertNotEqual(self.cli('migrate-profile', '--dry-run').returncode, 0)
+        interpreter.unlink()
+        interpreter.symlink_to(original)
+        mirror = self.source / package / 'python3.14'
+        mirror.unlink()
+        mirror.symlink_to(self.root / 'other-python')
+        self.assertNotEqual(self.cli('migrate-profile', '--dry-run').returncode, 0)
+        mirror.unlink()
+        mirror.write_text('fixture')
+        mirror.chmod(0o755)
+        index = self.source / 'cache/pnpm/store/v11/projects' / ('d' * 32)
+        index.parent.mkdir(parents=True)
+        index.symlink_to(self.root / 'checkout')
+        self.assertNotEqual(self.cli('migrate-profile', '--dry-run').returncode, 0)
+        self.assertFalse(self.destination.exists())
+        self.assertEqual(self.config.read_bytes(), self.original_config)
+
     def test_external_symlink_and_linked_destination_parent_are_refused(self):
         external = self.root / 'external'
         external.mkdir()
