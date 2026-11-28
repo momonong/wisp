@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import tempfile
@@ -19,6 +20,10 @@ from uuid import uuid4
 STALE_GATEWAY_FILES = {Path('gateway.pid'), Path('gateway_state.json')}
 CORE = Path('plugins/wisp-core')
 DESKTOP_PACKAGE = Path('desktop-plugins/wisp-core/.hermes-package.json')
+INTEGRATION_BACKUPS = Path('plugin-data/wisp-core/integrations')
+BACKUP_BINDING = '.wisp-migrated-backup.json'
+# Same bound as integration.read_manifest, for the original v5 manifest bytes.
+MAX_INTEGRATION_MANIFEST = 24 * 1024 * 1024 + 65536
 
 
 def digest(data):
@@ -90,6 +95,7 @@ def atomic_metadata(path, data):
     temporary = Path(name)
     try:
         with os.fdopen(fd, 'wb') as handle:
+            os.fchmod(handle.fileno(), 0o600)
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
@@ -369,6 +375,47 @@ def relocate_managed_files(original, stage, source, destination):
         atomic_metadata(stage / receipt_path, json_bytes(receipt))
 
 
+def relocate_integration_backups(source, stage, destination):
+    # Only the staged copy gets new bindings. Neither SQLite nor the existing
+    # manifest is opened for writing. Absolute legacy paths are hashed as text.
+    integrations = (stage or source) / INTEGRATION_BACKUPS
+    if not exists(integrations):
+        return
+    safe_path(integrations)
+    for directory in integrations.iterdir():
+        if not re.fullmatch(r'[0-9a-f]{32}', directory.name) or directory.is_symlink() or not directory.is_dir():
+            continue
+        path = directory / 'manifest.json'
+        if path.is_symlink() or not path.is_file():
+            continue
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as handle:
+            raw = handle.read(MAX_INTEGRATION_MANIFEST + 1)
+        if len(raw) > MAX_INTEGRATION_MANIFEST:
+            raise ValueError('Integration 備份 manifest 超過大小限制。')
+        manifest_sha = digest(raw)
+        source_directory = source / INTEGRATION_BACKUPS / directory.name
+        old_location = digest(os.fsencode(source_directory))
+        binding = directory / BACKUP_BINDING
+        prior = []
+        if exists(binding):
+            source_binding = safe_path(source_directory / BACKUP_BINDING)
+            info = source_binding.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+                raise ValueError('Integration 備份遷移記錄權限或類型無效。')
+            record = read_object(binding)
+            prior = record.get('prior_paths_sha256')
+            if (record.get('schema') != 1 or record.get('current_path_sha256') != old_location
+                    or record.get('manifest_sha256') != manifest_sha or not isinstance(prior, list)
+                    or not all(isinstance(item, str) and re.fullmatch(r'[0-9a-f]{64}', item) for item in prior)):
+                raise ValueError('Integration 備份遷移記錄校驗不符。')
+        if stage:
+            updated = {'schema': 1, 'manifest_sha256': manifest_sha,
+                       'current_path_sha256': digest(os.fsencode(destination / INTEGRATION_BACKUPS / directory.name)),
+                       'prior_paths_sha256': sorted(set(prior) | {old_location})}
+            atomic_metadata(binding, json_bytes(updated))
+
+
 def remove_private_tree(path):
     # A staged profile preserves source modes. Restore write access only in
     # the disposable transaction tree, leaving the original profile intact.
@@ -457,6 +504,7 @@ def migrate(config_path, load_config, *, destination=None, dry_run=False):
             if dry_run:
                 scan(source, source_fd, files)
                 relocate_managed_files(source, None, source, destination)
+                relocate_integration_backups(source, None, destination)
                 print(f'預覽：{source} → {destination}\n原 profile 將移入同層的時間戳備份。')
                 return 0
             create_parents(destination.parent)
@@ -479,6 +527,7 @@ def migrate(config_path, load_config, *, destination=None, dry_run=False):
                     atomic_metadata(journal, json_bytes(record))
                     snapshot = scan(source, source_fd, files, stage)
                     relocate_managed_files(source, stage, source, destination)
+                    relocate_integration_backups(source, stage, destination)
                     private_write(backup / 'config.json', original)
                     sync_directory(backup)
                     sync_directory(stage)

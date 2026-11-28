@@ -1,5 +1,10 @@
+import hashlib
+import json
 import os
 from pathlib import Path
+import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -220,3 +225,155 @@ class ApplyTests(unittest.TestCase):
         for directory in (backup.parent, backup, self.repo / 'new'):
             position = events.index(('mkdir', str(directory)))
             self.assertIn(('sync', str(directory.parent)), events[position+1:], str(directory))
+
+
+@unittest.skipUnless(sys.platform == 'linux', 'Profile migration uses Linux process and file locks')
+class MigratedReceiptTests(unittest.TestCase):
+    accepted = ApplyTests.accepted
+    apply = ApplyTests.apply
+
+    def setUp(self):
+        ApplyTests.setUp(self)
+        self.wisp = Path(__file__).resolve().parents[1]
+        self.source = self.root / 'original profile'
+        self.data_path = Path('plugin-data/wisp-core')
+        self.service = self.Service(self.source / self.data_path, launch=lambda task: None)
+        self.engine = self.root / 'fixture-hermes'
+        self.engine.write_text('#!/bin/sh\nexit 0\n')
+        self.engine.chmod(0o700)
+        self.config = self.root / 'wisp-config.json'
+        self.config.write_text(json.dumps({'schema_version': 1, 'hermes': str(self.engine),
+            'hermes_home': str(self.source), 'desktop_data': str(self.root / 'desktop'), 'webapp_dist': None}))
+        self.env = {'HOME': str(self.root), 'WISP_CONFIG': str(self.config), 'PATH': os.defpath}
+        subprocess.run(['git', 'init', '-q', str(self.repo)], env=self.env, check=True, capture_output=True, timeout=10)
+        self.ident = self.accepted()
+        self.receipt = self.apply(self.ident)['integration']
+        self.assertEqual(self.receipt['status'], 'APPLIED')
+        self.manifest = Path(self.receipt['backup']) / 'manifest.json'
+        self.manifest_before = self.manifest.read_bytes()
+        self.db_before = self.service.store.db.read_bytes()
+        self.destination = self.root / 'next profile'
+
+    def migrate(self, destination):
+        result = subprocess.run([sys.executable, '-B', str(self.wisp / 'launcher.py'),
+            'migrate-profile', '--destination', str(destination)], env=self.env,
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        installed = destination / self.data_path
+        self.assertEqual((installed / 'tasks.sqlite3').read_bytes(), self.db_before)
+        backup = installed / 'integrations' / self.receipt['id']
+        self.assertEqual((backup / 'manifest.json').read_bytes(), self.manifest_before)
+        return backup
+
+    def rollback(self, destination, *, apply_id=None):
+        script = """
+from pathlib import Path
+import sys
+sys.path.insert(0, sys.argv[1])
+from test_core import load_core
+service = load_core()(Path(sys.argv[2]))
+ident, apply_id = sys.argv[3:]
+task = service.snapshot('chat-a', ident)
+print(task['integration']['status'])
+try:
+    restored = service.rollback('chat-a', ident, 1, apply_id)
+except (ValueError, OSError) as error:
+    print(error)
+    raise SystemExit(2)
+print(restored['integration']['status'])
+"""
+        return subprocess.run([sys.executable, '-B', '-c', script, str(self.wisp / 'tests'),
+            str(destination / self.data_path), self.ident, apply_id or self.receipt['id']],
+            env=self.env, capture_output=True, text=True, timeout=20)
+
+    def test_legacy_receipt_rolls_back_after_two_migrations_without_using_old_path(self):
+        self.migrate(self.destination)
+        final = self.root / 'third profile'
+        backup = self.migrate(final)
+        self.assertFalse(self.source.exists())
+        self.assertFalse(self.destination.exists())
+        self.manifest.parent.mkdir(parents=True)
+        self.manifest.write_bytes(b'external location decoy')
+        reopened = self.Service(final / self.data_path)
+        self.assertEqual(reopened.snapshot('chat-a', self.ident)['integration'], self.receipt)
+        result = self.rollback(final)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ['APPLIED', 'ROLLED_BACK'])
+        self.assertEqual((backup / 'manifest.json').read_bytes(), self.manifest_before)
+        self.assertEqual(self.manifest.read_bytes(), b'external location decoy')
+        self.assertEqual((self.repo / 'app.py').read_bytes(), b'answer = 1\r\n')
+        self.assertEqual(stat.S_IMODE((self.repo / 'app.py').stat().st_mode), 0o755)
+        self.assertFalse((self.repo / 'new/note.md').exists())
+
+    def test_unrelated_absolute_backup_and_modified_manifest_fail_closed(self):
+        backup = self.migrate(self.destination)
+        service = self.Service(self.destination / self.data_path)
+        fake = self.root / 'unrelated workspace' / self.receipt['id']
+        fake.mkdir(parents=True)
+        (fake / 'manifest.json').write_bytes(self.manifest_before)
+        service.store.update(self.ident, lambda t: t['integration'].update(backup=str(fake)))
+        result = self.rollback(self.destination)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('BACKUP_PATH_CONFLICT', result.stdout)
+
+        changed = json.loads(self.manifest_before)
+        changed['files']['app.py']['before'] = 'unapproved change'
+        changed = json.dumps(changed).encode()
+        (backup / 'manifest.json').write_bytes(changed)
+        service.store.update(self.ident, lambda t: t['integration'].update(
+            backup=self.receipt['backup'], manifest_sha256=hashlib.sha256(changed).hexdigest()))
+        result = self.rollback(self.destination)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('BACKUP_PATH_CONFLICT', result.stdout)
+        service.store.update(self.ident, lambda t: t['integration'].update(backup=str(backup)))
+        result = self.rollback(self.destination)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('BACKUP_PATH_CONFLICT', result.stdout)
+        self.assertEqual((self.repo / 'app.py').read_bytes(), b'answer = 2\r\n')
+        self.assertTrue((self.repo / 'new/note.md').exists())
+
+    def test_traversal_id_is_rejected_even_with_matching_receipt_and_real_manifest(self):
+        backup = self.migrate(self.destination)
+        service = self.Service(self.destination / self.data_path)
+        forged_id = '../outside'
+        forged = backup.parent / forged_id
+        forged.mkdir()
+        (forged / 'manifest.json').write_bytes(self.manifest_before)
+        service.store.update(self.ident, lambda t: t['integration'].update(id=forged_id, backup=str(forged)))
+        result = self.rollback(self.destination, apply_id=forged_id)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('BACKUP_ID_INVALID', result.stdout)
+        self.assertEqual((self.repo / 'app.py').read_bytes(), b'answer = 2\r\n')
+
+
+    def test_linked_binding_or_manifest_is_refused_even_with_identical_bytes(self):
+        backup = self.migrate(self.destination)
+        binding = backup / '.wisp-migrated-backup.json'
+        self.assertEqual(stat.S_IMODE(binding.stat().st_mode), 0o600)
+        for path, expected in ((binding, 'BACKUP_PATH_CONFLICT'), (backup / 'manifest.json', 'manifest.json')):
+            with self.subTest(path=path.name):
+                outside = self.root / ('copied-' + path.name)
+                path.rename(outside)
+                path.symlink_to(outside)
+                try:
+                    result = self.rollback(self.destination)
+                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                    self.assertIn(expected, result.stdout)
+                finally:
+                    path.unlink()
+                    outside.rename(path)
+                self.assertEqual((self.repo / 'app.py').read_bytes(), b'answer = 2\r\n')
+
+    def test_matching_digest_and_location_still_require_original_manifest_task(self):
+        forged = json.loads(self.manifest_before)
+        forged['task_id'] = 'other-fixture-task'
+        self.manifest_before = json.dumps(forged).encode()
+        self.manifest.write_bytes(self.manifest_before)
+        self.service.store.update(self.ident, lambda t: t['integration'].update(
+            manifest_sha256=hashlib.sha256(self.manifest_before).hexdigest()))
+        self.db_before = self.service.store.db.read_bytes()
+        self.migrate(self.destination)
+        result = self.rollback(self.destination)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('BACKUP_TASK_CONFLICT', result.stdout)
+        self.assertEqual((self.repo / 'app.py').read_bytes(), b'answer = 2\r\n')

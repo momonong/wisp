@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import tempfile
 import time
@@ -17,6 +18,9 @@ import uuid
 
 from . import collaboration
 from . import workspace as ws
+
+
+BACKUP_BINDING = '.wisp-migrated-backup.json'
 
 
 def require(value, code):
@@ -124,17 +128,54 @@ def write_manifest(directory, data):
     return hashlib.sha256(raw).hexdigest()
 
 
+def matches_migrated_backup(fd, directory, receipt):
+    saved_path = receipt.get('backup')
+    if not isinstance(saved_path, str):
+        return False
+    try:
+        with os.fdopen(os.open(BACKUP_BINDING, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                              dir_fd=fd), 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
+                    or info.st_size > 1024 * 1024):
+                return False
+            data = json.loads(stream.read(1024 * 1024 + 1))
+        prior = data.get('prior_paths_sha256') if isinstance(data, dict) else None
+        return (isinstance(prior, list) and data.get('schema') == 1
+                and data.get('manifest_sha256') == receipt.get('manifest_sha256')
+                and data.get('current_path_sha256') == hashlib.sha256(os.fsencode(directory)).hexdigest()
+                and (saved_path == str(directory) or hashlib.sha256(os.fsencode(saved_path)).hexdigest() in prior))
+    except (OSError, ValueError):
+        return False
+
+
 def read_manifest(service, task):
     receipt = task['integration']
-    directory = service.root / 'integrations' / receipt['id']
-    require(str(directory) == receipt['backup'], 'BACKUP_PATH_CONFLICT')
+    ident = receipt.get('id')
+    require(isinstance(ident, str) and re.fullmatch(r'[0-9a-f]{32}', ident), 'BACKUP_ID_INVALID')
+    directory = service.root / 'integrations' / ident
     require(not any(p.is_symlink() for p in (directory, *directory.parents)), 'SYMLINK_REJECTED')
-    path = directory / 'manifest.json'
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as stream:
-        raw = stream.read(ws.MAX_TOTAL * 12 + 65536)
-    require(hashlib.sha256(raw).hexdigest() == receipt['manifest_sha256'], 'BACKUP_CHANGED')
+    directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            os.stat(BACKUP_BINDING, dir_fd=directory_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            require(str(directory) == receipt.get('backup'), 'BACKUP_PATH_CONFLICT')
+        else:
+            require(matches_migrated_backup(directory_fd, directory, receipt), 'BACKUP_PATH_CONFLICT')
+        limit = ws.MAX_TOTAL * 12 + 65536
+        with os.fdopen(os.open('manifest.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                              dir_fd=directory_fd), 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= limit, 'BACKUP_CHANGED')
+            raw = stream.read(limit + 1)
+    finally:
+        os.close(directory_fd)
+    require(len(raw) <= limit and hashlib.sha256(raw).hexdigest() == receipt['manifest_sha256'], 'BACKUP_CHANGED')
     value = json.loads(raw)
-    require(value['task_id'] == task['objective_id'] and value['repo'] == task['repo'], 'BACKUP_TASK_CONFLICT')
+    require(isinstance(value, dict) and value.get('task_id') == task['objective_id']
+            and value.get('repo') == task['repo'], 'BACKUP_TASK_CONFLICT')
     return value
 
 
