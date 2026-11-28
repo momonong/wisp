@@ -151,5 +151,6 @@ class TaskNotesTests(unittest.TestCase):
         class Context:
             def register_tool(self,**kw):tools.append(kw['name'])
             def register_hook(self,*a):pass
+            def register_middleware(self,*a):pass
             def register_system_prompt_section(self,*a):pass
         wisp_test_core.register(Context());self.assertEqual(tools,['wisp_propose','wisp_status','wisp_gmail','wisp_agy_handoff'])

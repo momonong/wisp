@@ -129,6 +129,8 @@ Ubuntu Webapp 有操作者協助的任務交付與重開接續驗證。5090 的 
 
 「模型來源與用量」是手動更新的本地唯讀畫面；讀取時間可見，不會自動呼叫供應商。統計包含取消前已占用的名額，不當作實際扣款。模型工具亦可用 `wisp_status` 的 `overview=true` 取得同一份資料。已批准任務的 provider 綁定傳輸接點；未知來源在 owner 啟動前拒絕，不默認改投 Codex。Broker 尚未接入。agy 的人工交接只產生文件。
 
+在右側面板開啟「記憶管理」，以已儲存的對話手動新增偏好或決策。個人記憶適用於同一 profile 的對話。專案記憶從原對話的任務卡綁定專案，只供同一專案使用。可在清單中編輯、停用或刪除，之後的模型請求會讀取目前啟用的資料。Goal 草稿可查看規劃偏好，已批准的工作可使用語言與交付格式偏好。當輪明示要求、已批准的規格及執行額度優先。
+
 ```bash
 # 使用已具備 FastAPI/httpx 的 Hermes Python；須容許本機子程序及 user namespaces。
 WISP_OFFLINE_INTEGRATION=1 python3 -B -m unittest discover -s wisp/tests -p 'test_*.py' -v

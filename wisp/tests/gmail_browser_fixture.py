@@ -143,6 +143,9 @@ class ModelTools:
         if name == 'pre_tool_call':
             self.hooks.append(hook)
 
+    def register_middleware(self, name, callback):
+        pass
+
     def register_system_prompt_section(self, *args, **kwargs):
         pass
 

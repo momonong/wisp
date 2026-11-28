@@ -85,6 +85,23 @@ class GeneralGoalTests(unittest.TestCase):
         return self.action(card, 'manual_review', status, review_id=row['id'], review_token=row['review_token'],
                            verdict=verdict, comment=comment)
 
+    def test_new_daily_draft_shows_current_preferences_without_copying_them_into_its_spec(self):
+        content = '清單採用繁體中文檢核方塊'
+        saved = self.client.post('/memories', json={
+            'session_id': 'earlier-chat', 'scope': 'personal', 'category': 'format', 'content': content,
+        })
+        self.assertEqual(saved.status_code, 201)
+        self.assertEqual(self.launches, [])
+        card = self.create('focused_goal')
+        self.assertEqual([row['content'] for row in card['user_preferences']], [content])
+        self.assertNotIn(content, json.dumps(card['spec'], ensure_ascii=False))
+        entry = saved.json()
+        deleted = self.client.request('DELETE', '/memories', json={'id': entry['id'], 'version': entry['version']})
+        self.assertEqual(deleted.status_code, 200)
+        reopened = self.client.get('/tasks/' + card['objective_id'], params={'session_id': SESSION})
+        self.assertEqual(reopened.json()['user_preferences'], [])
+        self.assertEqual(self.launches, [])
+
     def test_daily_goal_pauses_revises_and_reopens_with_individual_manual_signoffs(self):
         draft = self.create()
         ident = draft['objective_id']

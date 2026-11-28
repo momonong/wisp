@@ -20,6 +20,8 @@ if name not in sys.modules:
 runtime = importlib.import_module(name + '.runtime')
 model_ledger = importlib.import_module(name + '.model_ledger')
 get_service = runtime.get_service
+memory_api = importlib.import_module(name + '.memory_api')
+memory_context = importlib.import_module(name + '.memory_context')
 
 
 def private_response(response: Response):
@@ -27,6 +29,7 @@ def private_response(response: Response):
 
 
 router = APIRouter(dependencies=[Depends(private_response)])
+memory_api.mount(router, lambda: get_service())
 
 
 @router.get('/overview')
@@ -209,21 +212,25 @@ class GeneralGoalDraft(BaseModel):
 def general_goal(body: GeneralGoalDraft):
     try:
         provider, model, effort = runtime.current_development_route()
-        return get_service().propose_general(body.session_id, body.mode, body.objective,
+        service = get_service()
+        draft = service.propose_general(body.session_id, body.mode, body.objective,
             [item.model_dump() for item in body.deliverables], provider=provider, model=model, reasoning_effort=effort)
+        return memory_context.for_card(service.store, draft)
     except (ValueError, OSError, sqlite3.Error) as error:
         raise HTTPException(status_code=409, detail=str(error)) from None
 
 
 @router.get('/tasks')
 def tasks(session_id: str = Query(min_length=1,max_length=256)):
-    return {'tasks':runtime.snapshots(get_service(),session_id)}
+    service = get_service()
+    return {'tasks':[memory_context.for_card(service.store, row) for row in runtime.snapshots(service, session_id)]}
 
 
 @router.get('/tasks/{task_id}')
 def task(task_id: str, session_id: str = Query(min_length=1,max_length=256)):
     try:
-        return runtime.snapshots(get_service(),session_id,task_id)
+        service = get_service()
+        return memory_context.for_card(service.store, runtime.snapshots(service, session_id, task_id))
     except ValueError as error:
         raise HTTPException(status_code=409,detail=str(error)) from None
 

@@ -788,6 +788,7 @@ export function TaskCard({task,act,busy,copyPatch,loadArtifact,docked=false,befo
         !docked&&h('div',{style:actionsRow},checkpointActions)):
         h('p',{role:'alert'},'這個檢查點目前無法核對，請重新整理任務。')),
     fields&&goalSpecification(task,fields,renderManual,renderArtifact),
+    h(TaskMemoryHints,{task}),
     details('工作範圍與上限',h('div',{style:wrap},
       general?h('p',null,'只能製作這張卡所列的交付物。'):h('div',null,
         h('p',null,'來源：',task.repo),h('p',null,'可修改：',task.allowed_paths.join('、')),
@@ -1278,6 +1279,128 @@ function GmailWorkflow({ctx,draftId,sessionId,configurationOnly=false}){
     ...(permitted?(drafts??[]):[]).map(draft=>renderCard(draft,false)));
 }
 
+const memoryCategories={format:'語言與交付格式',preference:'個人偏好',decision:'已確認的決策'};
+const blankMemory={scope:'personal',category:'format',content:'',task_id:''};
+const memoryFields={
+  MEMORY_SENSITIVE_CONTENT:'內容疑似包含憑證或敏感號碼。請移除後再儲存。',
+  MEMORY_PROJECT_REQUIRED:'請選擇目前對話中的專案任務。',
+  MEMORY_SOURCE_UNAVAILABLE:'目前無法使用所選的來源任務。',
+  MEMORY_VERSION_CONFLICT:'這條記憶已被修改。請重新整理後再操作。',
+  MEMORY_NOT_FOUND:'這條記憶已刪除。請重新整理。'
+};
+
+function TaskMemoryHints({task}){
+  const rows=task.user_preferences??[];
+  if(!rows.length)return null;
+  return details(task.status==='DRAFT'?'規劃參考偏好':'交付格式偏好',
+    h('ul',null,...rows.map((row,index)=>h('li',{key:index,style:wrap},row.content))));
+}
+
+function MemoryManager({ctx}){
+  useValue(host.state.focusedStoredSessionId);useValue(host.state.profile);useValue(host.state.focusedSessionProfile);
+  useGatewayActivationEpoch();
+  const scope=currentScope();
+  const [snapshot,setSnapshot]=useState(null),[editing,setEditing]=useState(null),[projects,setProjects]=useState(null);
+  const [confirm,setConfirm]=useState(null),[error,setError]=useState(null),[pending,setPending]=useState(null);
+  const operation=useRef(null);
+  const rows=snapshot?.key===scope.key?snapshot.rows:null;
+  const draft=editing?.key===scope.key?editing.value:null;
+  const busy=pending?.key===scope.key;
+  const problem=error?.key===scope.key?error.message:null;
+  const showError=failure=>{
+    const code=Object.keys(memoryFields).find(value=>String(failure?.message??'').includes(value));
+    setError({key:scope.key,message:memoryFields[code]??'無法更新記憶。請確認連線後再試。'});
+  };
+  const run=async operationBody=>{
+    if(!sameScope(scope)||operation.current?.key===scope.key)return;
+    const current={key:scope.key};
+    operation.current=current;setPending(current);setError(null);
+    try{
+      await operationBody();
+    }catch(failure){if(sameScope(scope))showError(failure);}
+    finally{
+      if(operation.current===current)operation.current=null;
+      setPending(value=>value===current?null:value);
+    }
+  };
+  const refresh=()=>run(async()=>{
+    const response=await ctx.rest('/memories');
+    if(sameScope(scope))setSnapshot({key:scope.key,rows:response.memories});
+  });
+  useEffect(()=>{void refresh();},[scope.key]);
+  const edit=value=>{
+    setEditing({key:scope.key,value});
+    setConfirm(null);
+  };
+  const change=patch=>edit({...draft,...patch});
+  const chooseScope=kind=>{
+    change({scope:kind,task_id:''});
+    if(kind==='project'&&projects?.key!==scope.key)void run(async()=>{
+      const response=await ctx.rest(`/tasks?session_id=${encodeURIComponent(scope.session)}`);
+      if(sameScope(scope))setProjects({key:scope.key,tasks:response.tasks.filter(task=>
+        task.session_id===scope.session&&task.workspace_mode!=='general'&&task.repo)});
+    });
+  };
+  const mutate=(method,body)=>run(async()=>{
+    const result=await ctx.rest('/memories',{method,body});
+    if(!sameScope(scope))return;
+    let next;
+    if(method==='POST')next=[result,...rows];
+    else if(method==='PATCH')next=rows.map(row=>row.id===result.id?result:row);
+    else next=rows.filter(row=>row.id!==body.id);
+    setSnapshot({key:scope.key,rows:next});setEditing(null);setConfirm(null);
+  });
+  const identity=row=>({id:row.id,version:row.version});
+  const save=()=>{
+    const data={category:draft.category,content:draft.content};
+    if(draft.id)return mutate('PATCH',{...identity(draft),...data});
+    return mutate('POST',{session_id:scope.session,scope:draft.scope,...data,
+      ...(draft.scope==='project'?{task_id:draft.task_id}:{})});
+  };
+  if(!sameScope(scope))return h('p',{style:box},'請在目前的 profile 打開一個已儲存的對話，作為記憶來源。');
+  const projectTasks=projects?.key===scope.key?projects.tasks:null;
+  return h('div',{style:{height:'100%',overflow:'auto',...workflowStyle}},
+    h('header',{style:box},
+      h('h2',{style:{margin:0,fontSize:'16px'}},'記憶管理'),
+      h('p',{style:muted},'啟用的記憶會用於對話和 Goal 規劃。語言與交付格式也會用於已批准的工作。'),
+      h('div',{style:actionsRow},control('新增記憶',()=>edit(blankMemory),{primary:true,disabled:busy||!rows}),
+        control('重新整理',refresh,{disabled:busy}))),
+    problem&&h('p',{role:'alert',style:box},problem),
+    !rows&&!problem&&h('p',{role:'status',style:box},'讀取記憶中…'),
+    draft&&h('section',{'aria-label':draft.id?'編輯記憶':'新增記憶',style:box},
+      h('label',{style:{display:'block'}},'類別',
+        h('select',{style:selectStyle,value:draft.category,disabled:busy,onChange:e=>change({category:e.target.value})},
+          ...Object.entries(memoryCategories).map(([id,label])=>h('option',{key:id,value:id},label)))),
+      !draft.id&&h('label',{style:{display:'block'}},'適用範圍',
+        h('select',{style:selectStyle,value:draft.scope,disabled:busy,onChange:e=>chooseScope(e.target.value)},
+          h('option',{value:'personal'},'本 profile 的個人偏好'),h('option',{value:'project'},'同一專案'))),
+      !draft.id&&draft.scope==='project'&&h('label',{style:{display:'block'}},'來源任務',
+        h('select',{style:selectStyle,value:draft.task_id,disabled:busy,onChange:e=>change({task_id:e.target.value})},
+          h('option',{value:''},'選擇目前對話的專案任務'),
+          ...(projectTasks??[]).map(task=>h('option',{key:task.objective_id,value:task.objective_id},
+            objectivePreview(task.objective)))),
+        projectTasks?.length===0&&h('p',{style:muted},'這個對話尚無可綁定的專案任務。')),
+      h('label',{style:{display:'block'}},'內容',
+        h(Textarea,{value:draft.content,rows:4,maxLength:1000,disabled:busy,
+          onChange:e=>change({content:e.target.value}),style:{width:'100%',fontSize:'16px'}})),
+      h('div',{style:actionsRow},control('儲存記憶',save,{primary:true,disabled:busy||!draft.content.trim()||
+          (!draft.id&&draft.scope==='project'&&!draft.task_id)}),
+        control('取消',()=>setEditing(null),{disabled:busy}))),
+    rows?.length===0&&!draft&&h('p',{style:box},'這個 profile 還沒有記憶。'),
+    ...(rows??[]).map(row=>h('article',{key:row.id,style:{...box,...wrap}},
+      h('strong',null,`${memoryCategories[row.category]} · ${row.scope==='personal'?'個人':'專案'}`),
+      h('p',{style:{whiteSpace:'pre-wrap',margin:'6px 0'}},row.content),
+      row.project&&h('p',{style:muted},row.project),
+      h('small',{style:muted},`${row.enabled?'已啟用':'已停用'} · 來源對話 ${row.source_session_id}`,
+        row.source_task_id&&` · 任務 ${row.source_task_id}`,` · 更新於 ${new Date(row.updated_at*1000).toLocaleString()}`),
+      confirm?.key===scope.key&&confirm.id===row.id?
+        h('div',{style:actionsRow},control('確認刪除',()=>mutate('DELETE',identity(row)),{disabled:busy}),
+          control('保留',()=>setConfirm(null),{disabled:busy})):
+        h('div',{style:actionsRow},control('編輯',()=>edit(row),{disabled:busy}),
+          control(row.enabled?'停用':'啟用',()=>mutate('PATCH',{...identity(row),enabled:!row.enabled}),{disabled:busy}),
+          control('刪除',()=>{setConfirm({key:scope.key,id:row.id});setEditing(null);},{disabled:busy})))));
+}
+
 export default {
   id:'wisp-core',name:'Wisp 開發流程',defaultEnabled:false,
   register(ctx){
@@ -1286,6 +1409,7 @@ export default {
       /^[a-f0-9]{32}$/.test(attrs.id??'')?h(Workflow,{ctx,taskId:attrs.id,sessionId}):null}});
     ctx.register({id:'composer-draft',area:'composer.middleware',order:0,data:{handler:draft=>composerDraft(ctx,draft)}});
     ctx.register({id:'gmail',area:'panes',title:'Wisp Gmail',data:{placement:'right',width:'380px'},render:()=>h(GmailWorkflow,{ctx})});
+    ctx.register({id:'memories',area:'panes',title:'記憶管理',data:{placement:'right',width:'380px'},render:()=>h(MemoryManager,{ctx})});
     ctx.register({id:'mail-card',area:TRANSCRIPT_DIRECTIVE_AREA,data:{name:'wisp-mail',render:({attrs,sessionId})=>{
       if(attrs.id===undefined)return h(GmailWorkflow,{ctx,sessionId,configurationOnly:true});
       return /^[a-f0-9]{32}$/.test(attrs.id)?h(GmailWorkflow,{ctx,draftId:attrs.id,sessionId}):null;

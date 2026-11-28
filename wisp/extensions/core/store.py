@@ -6,6 +6,8 @@ from pathlib import Path
 import sqlite3
 import time
 
+from . import memories
+
 
 class Store:
     def __init__(self, root):
@@ -28,6 +30,7 @@ class Store:
                          'broker_request_id TEXT, broker_project_id TEXT, broker_usage_id TEXT)')
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS chat_model_inflight ON chat_model_requests(request_key) "
                          "WHERE status='inflight'")
+            conn.execute(memories.SCHEMA)
             if conn.execute('PRAGMA user_version').fetchone()[0] == 0:
                 self._upgrade_waiting_clocks(conn)
                 conn.execute('PRAGMA user_version=1')

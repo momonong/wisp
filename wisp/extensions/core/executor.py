@@ -188,6 +188,8 @@ def _launch_owner(service, task, runtime, *, hermes_home):
 
 
 def run_task(service, ident, version, runtime, transport=None):
+    from .memory_context import worker_request
+
     task = service._active(ident, version)
     if transport is None:
         transport = create_transport(task['provider'], task['model'], reasoning_effort=task.get('reasoning_effort'))
@@ -289,10 +291,11 @@ def run_task(service, ident, version, runtime, transport=None):
             try:
                 service._active(ident, version)
                 if message['kind']=='model':
+                    wire = worker_request(service.store, task, message['data'])
                     service.reserve_request(ident, version, message['id'])
                     committed=service.commit_request(ident, version, message['id'])
                     try:
-                        result=transport(message['data'], committed['deadline']-time.time())
+                        result=transport(wire, committed['deadline']-time.time())
                     except Exception:
                         service.finish_request(ident, version, message['id'], 'unknown')
                         raise ValueError('PROVIDER_RESULT_UNKNOWN') from None

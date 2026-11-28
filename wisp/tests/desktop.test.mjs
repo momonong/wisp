@@ -49,6 +49,9 @@ async function load({revealPane,viewport={width:1400,height:900,narrow:false},to
     const inline=id!==undefined;
     const entry=contributions.find(c=>c.id===(inline?'mail-card':'gmail'));
     return mountElement(inline?entry.data.render({attrs:id?{id}:{},sessionId:session}):entry.render());
+  },mountMemories:ctx=>{
+    const contributions=[];module.namespace.default.register({...ctx,register:c=>contributions.push(c)});
+    return mountElement(contributions.find(c=>c.id==='memories').render());
   },mountOverview:ctx=>mountElement({type:module.namespace.SourceOverview,props:{ctx}}),
     mountCard:props=>mountElement({type:module.namespace.TaskCard,props}),
     mountGeneralGoal:props=>mountElement({type:module.namespace.GeneralGoalForm,props}),
@@ -251,16 +254,17 @@ test('unknown and failed checks never enable acceptance',async()=>{
     {...task,requests:[{status:'unknown'}]}])assert.equal(api.canAccept(changed),false);
 });
 
-test('desktop registers development and Gmail panes, transcript directives and composer middleware',async()=>{
+test('desktop registers development, Gmail and memory panes with chat contributions',async()=>{
   const {api}=await load();const contributions=[];
   api.default.register({register:c=>contributions.push(c)});
-  assert.deepEqual(Array.from(contributions,c=>c.area),['panes','transcript.directives','composer.middleware','panes','transcript.directives']);
+  assert.deepEqual(Array.from(contributions,c=>c.area),['panes','transcript.directives','composer.middleware','panes','panes','transcript.directives']);
   assert.equal(contributions[0].title,'Wisp 任務');
   assert.equal(contributions[1].data.name,'wisp-task');
   assert.equal(typeof contributions[2].data.handler,'function');
   assert.equal(contributions[3].title,'Wisp Gmail');
-  assert.equal(contributions[4].data.name,'wisp-mail');
-  assert.equal(contributions[4].data.render({attrs:{id:'invalid'},sessionId:'chat-a'}),null);
+  assert.equal(contributions[4].title,'記憶管理');
+  assert.equal(contributions[5].data.name,'wisp-mail');
+  assert.equal(contributions[5].data.render({attrs:{id:'invalid'},sessionId:'chat-a'}),null);
 });
 
 function composer(api,rest){
@@ -1176,4 +1180,37 @@ test('model setup applies the provider-bound profile selection and displays ledg
   assert.match(text,/1 筆未回報/);
   assert.match(text,/2026-11-29/);
   assert.match(text,/task-a/);
+});
+
+test('memory manager requires explicit save, supports disable and delete, and hides data after a scope change',async()=>{
+  const {mountMemories,switchSession}=await load();
+  const record={id:'a'.repeat(32),version:1,scope:'personal',category:'format',enabled:true,
+    content:'附上檢核方塊',source_session_id:'chat-a',updated_at:1760000000};
+  const calls=[];
+  const flow=mountMemories({rest:async(path,{method='GET',body}={})=>{
+    calls.push({path,method,body});
+    if(method==='GET')return {memories:[]};
+    if(method==='POST')return record;
+    if(method==='PATCH')return {...record,version:2,enabled:false};
+    if(method==='DELETE')return {deleted:true};
+  }});
+  const button=label=>nodes(flow.render()).find(node=>node.type==='button'&&content(node)===label);
+  flow.render();await flow.flush();
+  button('新增記憶').props.onClick();
+  nodes(flow.render()).find(node=>node.type==='textarea').props.onChange({target:{value:record.content}});
+  assert.deepEqual(calls.map(call=>call.method),['GET']);
+  await button('儲存記憶').props.onClick();
+  const submitted=calls.find(call=>call.method==='POST');
+  assert.equal(submitted.path,'/memories');
+  assert.equal(submitted.body.session_id,'chat-a');
+  assert.equal(submitted.body.content,record.content);
+  assert.match(content(flow.render()),/附上檢核方塊/);
+  await button('停用').props.onClick();
+  assert.match(content(flow.render()),/已停用/);
+  button('刪除').props.onClick();
+  assert.equal(calls.some(call=>call.method==='DELETE'),false);
+  await button('確認刪除').props.onClick();
+  assert.equal(calls.find(call=>call.method==='DELETE').body.version,2);
+  assert.doesNotMatch(content(flow.render()),/附上檢核方塊/);
+  switchSession();assert.doesNotMatch(content(flow.render()),/附上檢核方塊/);
 });

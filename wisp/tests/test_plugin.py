@@ -29,6 +29,7 @@ class PluginTests(unittest.TestCase):
             tools=[]
             def register_tool(self,**kw): self.tools.append(kw)
             def register_hook(self,*a,**kw): pass
+            def register_middleware(self,*a,**kw): pass
             def register_system_prompt_section(self,*a,**kw): pass
         ctx=Context(); wisp_test_core.register(ctx)
         self.assertEqual({t['name'] for t in ctx.tools},{'wisp_propose','wisp_status','wisp_gmail','wisp_agy_handoff'})
@@ -46,7 +47,8 @@ class PluginTests(unittest.TestCase):
             return str(path)
         tools = {}
         ctx = SimpleNamespace(register_tool=lambda **tool: tools.update({tool['name']: tool}),
-                              register_hook=lambda *args: None, register_system_prompt_section=lambda *args: None)
+                              register_hook=lambda *args: None, register_middleware=lambda *args: None,
+                              register_system_prompt_section=lambda *args: None)
         core.register(ctx)
         args = {'title':'搜尋結果', 'goal':'保留篩選條件', 'context':'已有清單頁',
                 'scope':'只調整清單', 'tasks':[{'task':'重現操作','deliverable':'失敗案例'},

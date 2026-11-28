@@ -320,4 +320,7 @@ def register(ctx):
     ctx.register_hook('pre_api_request', model_ledger.begin_chat_request)
     ctx.register_hook('post_api_request', model_ledger.finish_chat_request)
     ctx.register_hook('api_request_error', model_ledger.error_chat_request)
+    from . import memory_context
+    ctx.register_hook('pre_llm_call', memory_context.start_turn)
+    ctx.register_middleware('llm_request', memory_context.planning_request)
     ctx.register_system_prompt_section('wisp-workflow', POLICY)
