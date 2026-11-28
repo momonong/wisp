@@ -7,12 +7,12 @@ import time
 import uuid
 
 from .store import Store
-from . import artifacts, checkpoints, manual_reviews
+from . import artifacts, checkpoints, manual_reviews, model_ledger
 from . import collaboration as collab
 from . import workspace as ws
 from . import scope_approval
 from . import execution_clock
-from .provider import OPENAI_REASONING_EFFORTS, OpenAIAPITransport, supports_provider
+from .provider import OPENAI_REASONING_EFFORTS, supports_provider
 from .platform_support import assess, require_ready
 
 ACTIVE = {'RUNNING', 'WAITING_APPROVAL'}
@@ -115,7 +115,7 @@ class Service:
         require(isinstance(model, str) and model and len(model) <= 128 and all(c.isalnum() or c in '-._' for c in model), 'MODEL_REQUIRED')
         effort = brief.get('reasoning_effort')
         if effort is not None:
-            require(provider == OpenAIAPITransport.provider_id and effort in OPENAI_REASONING_EFFORTS,
+            require(effort in OPENAI_REASONING_EFFORTS,
                     'OPENAI_REASONING_EFFORT_INVALID')
         task = {'objective_id': uuid.uuid4().hex, 'approval_version': 1, 'session_id': session_id,
             'objective': objective.strip(), 'repo': str(repo), 'read_paths': list(read_paths), 'allowed_paths': list(allowed_paths),
@@ -481,15 +481,19 @@ class Service:
             require(t['status'] == 'RUNNING' and time.time() < t['deadline'], 'NOT_RUNNING')
             record = next((r for r in t['requests'] if r['id'] == request_id and r['version'] == version), None)
             require(record is not None and record['status'] == 'reserved', 'REQUEST_NOT_RESERVED')
-            record.update(status='inflight', committed_at=time.time())
+            record.update(status='inflight', committed_at=time.time(),
+                          broker_request_id=None, broker_project_id=None, broker_usage_id=None)
         return self.store.update(ident, commit, version=version, event='model-dispatch-committed')
 
-    def finish_request(self, ident, version, request_id, status):
+    def finish_request(self, ident, version, request_id, status, *, usage=None):
         require(status in ('completed', 'failed', 'unknown'), 'INVALID_REQUEST_STATUS')
+        reported = model_ledger.token_usage(usage)
         def finish(t):
             record = next((r for r in t['requests'] if r['id'] == request_id and r['version'] == version), None)
             require(record is not None and record['status'] == 'inflight', 'REQUEST_NOT_INFLIGHT')
             record['status'] = status
+            if reported is not None:
+                record['usage'] = reported
         self.store.update(ident, finish, version=version, event='model-settled')
 
     def budget(self, ident, version):

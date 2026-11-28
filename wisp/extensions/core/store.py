@@ -23,6 +23,11 @@ class Store:
             conn.execute('CREATE TABLE IF NOT EXISTS project_sharing (repo TEXT PRIMARY KEY, body TEXT NOT NULL)')
             conn.execute('CREATE TABLE IF NOT EXISTS task_notes (task TEXT NOT NULL, note_id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(task,note_id))')
             conn.execute('CREATE TABLE IF NOT EXISTS worker_pulse (task TEXT PRIMARY KEY, version INTEGER NOT NULL, pid INTEGER NOT NULL, observed REAL NOT NULL)')
+            conn.execute('CREATE TABLE IF NOT EXISTS chat_model_requests (request_key TEXT NOT NULL, session TEXT NOT NULL, '
+                         'provider TEXT NOT NULL, committed_at REAL, status TEXT NOT NULL, usage TEXT, '
+                         'broker_request_id TEXT, broker_project_id TEXT, broker_usage_id TEXT)')
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS chat_model_inflight ON chat_model_requests(request_key) "
+                         "WHERE status='inflight'")
             if conn.execute('PRAGMA user_version').fetchone()[0] == 0:
                 self._upgrade_waiting_clocks(conn)
                 conn.execute('PRAGMA user_version=1')
@@ -50,12 +55,12 @@ class Store:
             conn.execute('UPDATE tasks SET body=? WHERE id=?', (json.dumps(task), ident))
 
     @contextmanager
-    def connection(self):
+    def connection(self, *, immediate=True):
         conn = sqlite3.connect(self.db, timeout=10, isolation_level=None)
         try:
             conn.execute('PRAGMA busy_timeout=10000')
             conn.execute('PRAGMA synchronous=FULL')
-            conn.execute('BEGIN IMMEDIATE')
+            conn.execute('BEGIN IMMEDIATE' if immediate else 'BEGIN')
             yield conn
             conn.commit()
         except BaseException:

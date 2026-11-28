@@ -1095,3 +1095,35 @@ test('a carried artifact is identified by its prior approved version',async()=>{
   task.artifacts=[{...carried,available:false}];
   assert.doesNotMatch(content(flow.render()),/沿用版本 1 的交付物/);
 });
+
+test('model setup applies the provider-bound profile selection and displays ledger coverage',async()=>{
+  const {mountOverview}=await load();
+  const selection={current:{provider:'hermes-openai-api',label:'OpenAI API',model:'gpt-6.2-sol',reasoning_effort:'high'},
+    models:['gpt-6.2-sol','gpt-6.2-astra'],reasoning_efforts:['low','medium','high','xhigh','max']};
+  const count={requests:2,chat_requests:1,worker_requests:1,openai_api_requests:2,subscription_requests:0,
+    requests_with_total_tokens:1,legacy_unattributed_slots:0,tokens:{input_tokens:0,output_tokens:0,total_tokens:0}};
+  const payload={...overviewFixture,sources:{...overviewFixture.sources,model_selection:selection},
+    ledger:{totals:count,current_session:count,date_timezone:'UTC',
+      by_date:[{date:'2026-11-29',...count}],by_task:[{task_id:'task-a',...count}]}};
+  const calls=[];
+  const flow=mountOverview({rest:async(...args)=>{
+    calls.push(args);
+    return args[0]==='/model-selection'?{...selection,current:{...selection.current,...args[1].body}}:payload;
+  }});
+  await nodes(flow.render()).find(n=>n.type==='button').props.onClick();
+  let tree=flow.render();
+  assert.match(content(tree),/OpenAI API.*gpt-6\.2-sol.*high/);
+  nodes(tree).find(n=>n.type==='select'&&n.props['aria-label']==='模型').props.onChange({target:{value:'gpt-6.2-astra'}});
+  tree=flow.render();
+  nodes(tree).find(n=>n.type==='select'&&n.props['aria-label']==='推理強度').props.onChange({target:{value:'xhigh'}});
+  await nodes(flow.render()).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[1])),['/model-selection',{method:'PUT',
+    body:{provider:'hermes-openai-api',model:'gpt-6.2-astra',reasoning_effort:'xhigh'}}]);
+  const text=content(flow.render());
+  assert.match(text,/OpenAI API.*gpt-6\.2-astra.*xhigh/);
+  assert.match(text,/已儲存/);
+  assert.match(text,/0 tokens/);
+  assert.match(text,/1 筆未回報/);
+  assert.match(text,/2026-11-29/);
+  assert.match(text,/task-a/);
+});

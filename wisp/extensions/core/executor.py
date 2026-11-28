@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 
+from .model_ledger import response_usage
 from .provider import MAX_WIRE, OpenAIAPITransport, create_transport, read_openai_api_key, supports_provider
 from .service import ACTIVE, Service, require
 from .platform_support import require_support
@@ -290,7 +291,8 @@ def run_task(service, ident, version, runtime, transport=None):
                     except Exception:
                         service.finish_request(ident, version, message['id'], 'unknown')
                         raise ValueError('PROVIDER_RESULT_UNKNOWN') from None
-                    service.finish_request(ident, version, message['id'], 'completed' if result['status']==200 else 'failed')
+                    status = 'completed' if result['status'] == 200 else 'failed'
+                    service.finish_request(ident, version, message['id'], status, usage=response_usage(result))
                     if result['status'] != 200:
                         code = 'PROVIDER_REFUSED_' + str(result['status'])
                         if result['status'] in (400, 401, 403, 404, 422, 429):

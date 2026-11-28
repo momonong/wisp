@@ -218,29 +218,98 @@ function capabilityMessage(value){
   return value.issues?.map(issue=>issue.message).join(' ')||'目前無法執行，請重新整理並核對執行環境。';
 }
 
+function ledgerCounts(row){
+  const tokens=row.tokens.total_tokens;
+  const missing=row.requests-row.requests_with_total_tokens;
+  const tokenText=tokens===null?'tokens 未回報':`${tokens.toLocaleString()} tokens`;
+  return `OpenAI API ${row.openai_api_requests} 次 · 訂閱 ${row.subscription_requests} 次 · ${tokenText}${missing?`（${missing} 筆未回報）`:''}`;
+}
+
+function ledgerView(ledger){
+  return h('section',{'aria-label':'請求帳本',style:{marginTop:'16px'}},
+    h('strong',null,'請求帳本'),
+    h('p',null,`Profile 累計 · ${ledgerCounts(ledger.totals)}`),
+    h('p',null,`這個對話 · ${ledgerCounts(ledger.current_session)}`),
+    h('p',{style:muted},`這個對話有 ${ledger.current_session.chat_requests} 次聊天嘗試及 ${ledger.current_session.worker_requests} 次任務派送。`),
+    ledger.totals.legacy_unattributed_slots>0&&h('p',{style:muted},
+      `${ledger.totals.legacy_unattributed_slots} 筆舊名額缺少逐筆紀錄，派送狀態未知。`),
+    details(`依日期 · ${ledger.date_timezone}`, ledger.by_date.length?
+      h('ul',null,...ledger.by_date.map(row=>h('li',{key:row.date??'unknown'},
+        h('strong',null,row.date??'日期未知'),h('p',null,ledgerCounts(row))))):
+      h('p',{style:muted},'目前沒有已記錄的請求。')),
+    details('依這個對話的任務',ledger.by_task.length?
+      h('ul',null,...ledger.by_task.map(row=>h('li',{key:row.task_id},
+        h('strong',{title:row.task_id},`任務 ${row.task_id.slice(0,12)}`),h('p',null,ledgerCounts(row))))):
+      h('p',{style:muted},'這個對話沒有已派送的任務請求。')),
+    h('p',{style:muted},'統計使用本機收據。供應商帳戶餘額、費用及底層傳輸重試未查詢。'));
+}
+
 export function SourceOverview({ctx}){
   useValue(host.state.focusedStoredSessionId);useValue(host.state.profile);useValue(host.state.focusedSessionProfile);useGatewayActivationEpoch();
   const scope=currentScope();
   const [data,setData]=useState(null),[pending,setPending]=useState(null),[error,setError]=useState(null);
+  const [edit,setEdit]=useState(null),[notice,setNotice]=useState(null);
   const busy=pending?.key===scope.key;
   const read=async()=>{
     if(!sameScope(scope)||busy)return;
-    const operation={key:scope.key};setPending(operation);setError(null);
+    const operation={key:scope.key};setPending(operation);setError(null);setNotice(null);
     try{
       const value=await ctx.rest(`/overview?session_id=${encodeURIComponent(scope.session)}`);
-      if(sameScope(scope))setData({key:scope.key,value,at:new Date().toLocaleTimeString()});
+      if(sameScope(scope)){
+        setData({key:scope.key,value,at:new Date().toLocaleTimeString()});
+        setEdit(null);
+      }
     }catch(e){if(sameScope(scope))setError({key:scope.key,message:String(e.message??e).slice(0,1000)});}
     finally{setPending(current=>current===operation?null:current);}
   };
   const value=data?.key===scope.key?data.value:null;
   const sources=value?.sources,usage=value?.usage;
+  const selection=sources?.model_selection,current=selection?.current;
+  const fields=edit?.key===scope.key?edit:{key:scope.key,model:current?.model??'',effort:current?.reasoning_effort??''};
+  const saveable=selection?.models.includes(fields.model)&&selection?.reasoning_efforts.includes(fields.effort)&&
+    (fields.model!==current.model||fields.effort!==current.reasoning_effort);
+  const save=async event=>{
+    event.preventDefault();
+    if(!sameScope(scope)||busy||!saveable)return;
+    const operation={key:scope.key};setPending(operation);setError(null);setNotice(null);
+    try{
+      const updated=await ctx.rest('/model-selection',{method:'PUT',body:{
+        provider:current.provider,model:fields.model,reasoning_effort:fields.effort}});
+      if(sameScope(scope)){
+        setData(previous=>({...previous,value:{...previous.value,sources:{...previous.value.sources,
+          model_selection:updated,hermes_default:{...previous.value.sources.hermes_default,model:updated.current.model}}}}));
+        setEdit(null);
+        setNotice({key:scope.key,text:'已儲存模型設定。'});
+      }
+    }catch(e){
+      if(sameScope(scope))setError({key:scope.key,message:'無法確認模型設定。請重新整理來源與用量後再試'});
+    }finally{setPending(previous=>previous===operation?null:previous);}
+  };
   if(!sameScope(scope))return h('p',{style:muted},'請先開啟已儲存的對話，再查看來源與用量。');
   return h('section',{'aria-label':'模型來源與用量',style:{...wrap,paddingTop:'8px'}},
-    h('p',{style:muted},'只讀本機設定與這個對話的 Wisp 帳本，不呼叫模型。'),
+    h('p',{style:muted},'設定新對話與任務使用的模型，並查看本機請求紀錄。'),
     control(busy?'讀取中…':value?'重新整理來源與用量':'讀取來源與用量',read,{disabled:busy}),
     error?.key===scope.key&&h('p',{role:'alert'},`無法更新：${error.message}。若已有數值，仍是上次讀取結果。`),
     value&&h('div',null,
       h('p',{style:muted},`讀取時間：${data.at}`),
+      current&&h('section',{'aria-label':'模型設定'},
+        h('strong',null,`${current.label} · ${current.model??sources.hermes_default.model??'未選擇模型'} · ${current.reasoning_effort??'預設推理強度'}`),
+        h('form',{onSubmit:save},
+          h('label',{style:{display:'block',marginTop:'8px'}},'模型',
+            h('select',{'aria-label':'模型',value:fields.model,style:{...selectStyle,minHeight:'44px'},disabled:busy,
+              onChange:e=>setEdit({...fields,model:e.target.value})},
+              h('option',{value:'',disabled:true},'選擇模型'),
+              ...selection.models.map(option=>h('option',{key:option,value:option},option)))),
+          h('label',{style:{display:'block',marginTop:'8px'}},'推理強度',
+            h('select',{'aria-label':'推理強度',value:fields.effort,style:{...selectStyle,minHeight:'44px'},disabled:busy,
+              onChange:e=>setEdit({...fields,effort:e.target.value})},
+              h('option',{value:'',disabled:true},'選擇推理強度'),
+              ...selection.reasoning_efforts.map(option=>h('option',{key:option,value:option},option)))),
+          h('div',{style:actionsRow},control('儲存模型設定',undefined,{disabled:busy||!saveable,type:'submit'}))),
+        notice?.key===scope.key&&h('p',{role:'status'},notice.text),
+        h('p',{style:muted},'模型與推理強度會用於新對話和新任務。既有任務依卡片上的紀錄執行。')),
+      sources.model_selection&&!current&&h('p',{style:muted},'請先在 Hermes 選用官方 OpenAI API 或 ChatGPT／Codex 訂閱來源。'),
+      value.ledger&&ledgerView(value.ledger),
       h('strong',null,'來源接點'),
       h('p',null,`Hermes 預設：${sources.hermes_default.provider??'未讀到來源'} / ${sources.hermes_default.model??'未讀到模型'}`),
       h('p',{style:muted},'這是 profile 預設設定；個別聊天可另選模型。開發任務以批准卡上的來源為準。'),
@@ -259,7 +328,7 @@ export function SourceOverview({ctx}){
       ...usage.by_model.map(row=>h('div',{key:JSON.stringify([row.provider,row.model]),style:{borderTop:'1px solid var(--ui-stroke-secondary)',padding:'8px 0'}},
         h('strong',null,row.model),h('p',{style:muted},sourceLabel(row.provider)),h('p',null,`${row.task_count} 個任務 · ${row.requests_used} 次名額 · ${row.dispatch_committed} 次進入派送`))),
       h('p',{style:muted},'這是本對話 Wisp 工作者的本地紀錄，不是供應商帳戶剩餘額度。保留／取消仍計入原任務上限；已進入派送不代表實際計費。'),
-      h('p',{style:muted},'帳戶餘額、到期時間、tokens 與費用：未查詢。未包含 Hermes 日常聊天或其他工具的模型用量。')));
+      h('p',{style:muted},'帳戶餘額、到期時間與費用未查詢。')));
 }
 
 export function TaskNotes({task,act,busy}){

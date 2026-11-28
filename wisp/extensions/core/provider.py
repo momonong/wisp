@@ -5,10 +5,11 @@ from pathlib import Path
 MAX_WIRE = 8 * 1024 * 1024
 WORKER_RESPONSES_URL = 'https://wisp.invalid/v1/responses'
 OPENAI_API_BASE_URL = 'https://api.openai.com/v1'
+CODEX_BASE_URL = 'https://chatgpt.com/backend-api/codex'
 OPENAI_REASONING_EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 
 
-def responses_body(data, model):
+def responses_body(data, model, *, reasoning_effort=None):
     if data.get('url') != WORKER_RESPONSES_URL:
         raise ValueError('PROVIDER_ENDPOINT_MISMATCH')
     body = data.get('body')
@@ -16,6 +17,14 @@ def responses_body(data, model):
         raise ValueError('PROVIDER_REQUEST_INVALID')
     body = dict(body, store=False, stream=True)
     body.setdefault('instructions', 'Complete the approved Wisp development goal using the provided scoped tools.')
+    if reasoning_effort is not None:
+        reasoning = body.get('reasoning') or {}
+        if not isinstance(reasoning, dict):
+            raise ValueError('PROVIDER_REQUEST_INVALID')
+        body['reasoning'] = dict(reasoning, effort=reasoning_effort)
+        if reasoning_effort != 'none':
+            body.pop('temperature', None)
+            body.pop('top_p', None)
     return body
 
 
@@ -29,12 +38,13 @@ class CodexTransport:
     label = 'ChatGPT／Codex 訂閱'
     protocol = 'responses'
 
-    def __init__(self, model, request=None):
+    def __init__(self, model, request=None, *, reasoning_effort=None):
         self.model = model
         self.request = request
+        self.reasoning_effort = reasoning_effort
 
     def __call__(self, data, timeout):
-        body = responses_body(data, self.model)
+        body = responses_body(data, self.model, reasoning_effort=self.reasoning_effort)
         for key in ('max_output_tokens', 'max_tokens', 'temperature', 'top_p'):
             body.pop(key, None)
         # No URLs, credentials, headers or retries are selected by the model.
@@ -42,7 +52,7 @@ class CodexTransport:
         if request is None:
             from hermes_cli.plugin_provider_requests import credentialed_provider_request
             request = credentialed_provider_request
-        response = request('openai-codex', 'POST', 'https://chatgpt.com/backend-api/codex/responses',
+        response = request('openai-codex', 'POST', f'{CODEX_BASE_URL}/responses',
             json=body, headers={'User-Agent':'Wisp/0.1.4 HermesPlugin', 'originator':'hermes-agent'}, timeout=max(1, min(timeout, 120)))
         if len(response.body) > MAX_WIRE:
             raise ValueError('PROVIDER_RESPONSE_LIMIT')
@@ -80,15 +90,7 @@ class OpenAIAPITransport:
     def __call__(self, data, timeout):
         import httpx
 
-        body = responses_body(data, self.model)
-        if self.reasoning_effort is not None:
-            reasoning = body.get('reasoning') or {}
-            if not isinstance(reasoning, dict):
-                raise ValueError('PROVIDER_REQUEST_INVALID')
-            body['reasoning'] = dict(reasoning, effort=self.reasoning_effort)
-            if self.reasoning_effort != 'none':
-                body.pop('temperature', None)
-                body.pop('top_p', None)
+        body = responses_body(data, self.model, reasoning_effort=self.reasoning_effort)
         include = body.get('include') or []
         if not isinstance(include, list):
             raise ValueError('PROVIDER_REQUEST_INVALID')
@@ -131,4 +133,4 @@ def create_transport(provider, model, *, hermes_home=None, reasoning_effort=None
             from hermes_constants import get_hermes_home
             hermes_home = get_hermes_home()
         return OpenAIAPITransport(model, read_openai_api_key(hermes_home), reasoning_effort=reasoning_effort)
-    return TRANSPORTS[provider](model)
+    return TRANSPORTS[provider](model, reasoning_effort=reasoning_effort)

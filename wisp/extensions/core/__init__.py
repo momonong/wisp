@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 import sqlite3
 
-from . import collaboration, handoff, revision_scope, runtime, workspace
+from . import collaboration, handoff, model_ledger, revision_scope, runtime, workspace
 
 from .runtime import get_service, current_session, current_development_route, current_project, snapshots, overview
 
@@ -301,4 +301,7 @@ def register(ctx):
     ctx.register_tool(name='wisp_agy_handoff', toolset='wisp', schema=handoff.SCHEMA, handler=handoff.prepare)
     ctx.register_hook('pre_llm_call', recall)
     ctx.register_hook('pre_tool_call', protect_draft)
+    ctx.register_hook('pre_api_request', model_ledger.begin_chat_request)
+    ctx.register_hook('post_api_request', model_ledger.finish_chat_request)
+    ctx.register_hook('api_request_error', model_ledger.error_chat_request)
     ctx.register_system_prompt_section('wisp-workflow', POLICY)

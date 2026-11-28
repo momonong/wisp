@@ -18,6 +18,7 @@ if name not in sys.modules:
     spec = importlib.util.spec_from_file_location(name, root/'__init__.py', submodule_search_locations=[str(root)])
     package = importlib.util.module_from_spec(spec); sys.modules[name] = package; spec.loader.exec_module(package)
 runtime = importlib.import_module(name + '.runtime')
+model_ledger = importlib.import_module(name + '.model_ledger')
 get_service = runtime.get_service
 
 
@@ -31,9 +32,28 @@ router = APIRouter(dependencies=[Depends(private_response)])
 @router.get('/overview')
 def overview(session_id: str = Query(min_length=1,max_length=256)):
     try:
-        return runtime.overview(get_service(),session_id)
+        service = get_service()
+        return {**runtime.overview(service, session_id), 'ledger': model_ledger.summary(service.store, session_id)}
     except (ValueError,OSError) as error:
         raise HTTPException(status_code=409,detail=str(error)) from None
+
+
+class ModelSelection(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    provider: Literal['hermes-openai-api', 'hermes-openai-codex']
+    model: Literal['gpt-6.2-sol', 'gpt-6.2-astra']
+    reasoning_effort: Literal['low', 'medium', 'high', 'xhigh', 'max']
+
+
+@router.put('/model-selection')
+def set_model_selection(body: ModelSelection):
+    try:
+        return runtime.save_model_selection(body.provider, body.model, body.reasoning_effort)
+    except ValueError as error:
+        code = str(error)
+        safe = ('MODEL_SOURCE_CHANGED', 'MODEL_SELECTION_INVALID', 'MODEL_CONFIG_INVALID',
+                'MODEL_CONFIG_WRITE_FAILED', 'MODEL_SELECTION_NOT_EFFECTIVE', 'OFFICIAL_MODEL_ENDPOINT_REQUIRED')
+        raise HTTPException(status_code=409, detail=code if code in safe else 'MODEL_CONFIG_UNAVAILABLE') from None
 
 
 class ScopeCommand(BaseModel):

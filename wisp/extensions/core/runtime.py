@@ -3,9 +3,10 @@ import json
 import re
 from pathlib import Path
 
+from . import model_selection
 from .service import Service
 from .executor import launch_worker, launch_verifier, reconcile
-from .provider import HERMES_PROVIDERS, OPENAI_API_BASE_URL, OpenAIAPITransport, available_sources, direct_api_base_allowed
+from .provider import HERMES_PROVIDERS, available_sources, direct_api_base_allowed
 from .platform_support import assess
 
 RUNTIME_FILE = Path(__file__).with_name('runtime.json')
@@ -58,27 +59,22 @@ def current_session():
 def current_development_route(requested_model=None):
     from hermes_cli.config import load_config_readonly
     config = load_config_readonly() or {}
-    model = config.get('model', {})
-    provider = model.get('provider') if isinstance(model, dict) else None
-    if not isinstance(provider, str) or provider not in HERMES_PROVIDERS:
-        raise ValueError('請在 Hermes 明確選用 ChatGPT／Codex 訂閱或 OpenAI API。')
+    provider, model = model_selection.source(config)
     route = HERMES_PROVIDERS[provider]
-    selected = requested_model or model.get('default') or model.get('name') or ''
+    if provider == 'openai-api' and not direct_api_base_allowed(model.get('base_url') or ''):
+        raise ValueError('OPENAI_API_BASE_URL_REFUSED')
+    configured = model.get('default') or model.get('name') or ''
+    selected = requested_model or configured
     if not isinstance(selected, str):
         raise ValueError('MODEL_REQUIRED')
-    effort = None
-    if route == OpenAIAPITransport.provider_id:
-        if not direct_api_base_allowed(model.get('base_url') or ''):
-            raise ValueError('OPENAI_API_BASE_URL_REFUSED')
-        from hermes_constants import resolve_reasoning_config
-        reasoning = resolve_reasoning_config(config, selected)
-        if reasoning is not None:
-            # Use the same model-specific wire vocabulary as Hermes' Responses transport.
-            from agent.transports.codex import _resolve_reasoning
-            effort, _ = _resolve_reasoning(selected, {
-                'reasoning_config': reasoning, 'provider': provider, 'base_url': OPENAI_API_BASE_URL,
-            })
+    if configured in model_selection.MODELS and selected not in model_selection.MODELS:
+        raise ValueError('MODEL_SELECTION_INVALID')
+    effort = model_selection.resolve_effort(config, provider, selected) if (
+        provider == 'openai-api' or selected in model_selection.MODELS) else None
     return route, selected, effort
+
+
+save_model_selection = model_selection.save
 
 
 def current_project():
@@ -88,20 +84,21 @@ def current_project():
 
 def source_status():
     """Configuration is not an authentication or account-quota probe."""
-    provider=model=None;config_status='read'
+    provider=model=None;config_status='read';selection=None
     try:
         from hermes_cli.config import load_config_readonly
         config=load_config_readonly()
         value=config.get('model',{}) if isinstance(config,dict) else None
         if isinstance(value,dict):
             provider=value.get('provider');model=value.get('default') or value.get('name')
+            selection=model_selection.selection(config)
         else:config_status='unavailable'
     except (ImportError,ValueError,OSError):
         config_status='unavailable'
     def identifier(value):
         return value if isinstance(value,str) and re.fullmatch(r'[A-Za-z0-9._/-]{1,128}',value) else None
     return {'hermes_default':{'provider':identifier(provider),'model':identifier(model)},
-        'config_status':config_status,'development_sources':available_sources(),
+        'config_status':config_status,'development_sources':available_sources(),'model_selection':selection,
         'authentication_checked':False,'automatic_fallback':False}
 
 
