@@ -1,0 +1,270 @@
+{
+  "code_commit": "bb0589c27002966d6009bea916890fcf1199c492",
+  "host": "Ubuntu-RTX4090",
+  "source_plugin_sha256": "c2e2aee936ca5fe711c1b70e8c2d4a446b0138b68dbbaee0dfe8dda40ab47bd3",
+  "gateway_generations": 2,
+  "network": {
+    "interfaces": [
+      "lo"
+    ],
+    "external_model_requests": 0,
+    "local_fixture_requests": {
+      "chat": 3,
+      "worker": 6,
+      "auxiliary": 1
+    }
+  },
+  "versions": {
+    "arch": "x86_64",
+    "bun": "1.4.4",
+    "opencode_sdk": "2.1.4",
+    "node": "v22.22.2",
+    "python_core": "Python 3.11.18",
+    "python_launcher": "Python 3.12.3",
+    "hermes_webapp": "0.23.3"
+  },
+  "browser": {
+    "versions_before_and_after_restart": [
+      "158.0.8127.88",
+      "158.0.8127.88"
+    ],
+    "actions": [
+      {
+        "action": "lock_goal"
+      },
+      {
+        "action": "manual_review",
+        "review_id": "sheet",
+        "verdict": "passed"
+      },
+      {
+        "action": "manual_review",
+        "review_id": "checklist",
+        "verdict": "passed"
+      },
+      {
+        "action": "manual_review",
+        "review_id": "copy",
+        "verdict": "changes_requested"
+      },
+      {
+        "action": "revise_manual",
+        "review_id": "copy"
+      },
+      {
+        "action": "manual_review",
+        "review_id": "copy",
+        "verdict": "passed"
+      },
+      {
+        "action": "accept"
+      }
+    ],
+    "layout_observations": 23,
+    "wisp_and_files_closed_each_time": true,
+    "max_right_gap_css_px": 0,
+    "viewports_css_px": [
+      1480
+    ],
+    "main_area_previews": [
+      {
+        "document": "費用估算試算表",
+        "groupWidth": 1220,
+        "groupRight": 1480,
+        "tab": true,
+        "viewportWidth": 1480,
+        "documentRight": 1480
+      },
+      {
+        "document": "轉讓流程清單",
+        "groupWidth": 1220,
+        "groupRight": 1480,
+        "tab": true,
+        "viewportWidth": 1480,
+        "documentRight": 1480
+      },
+      {
+        "document": "詢問客服文案",
+        "groupWidth": 1220,
+        "groupRight": 1480,
+        "tab": true,
+        "viewportWidth": 1480,
+        "documentRight": 1480
+      },
+      {
+        "document": "轉讓流程清單",
+        "groupWidth": 1220,
+        "groupRight": 1480,
+        "tab": true,
+        "viewportWidth": 1480,
+        "documentRight": 1480
+      },
+      {
+        "document": "詢問客服文案",
+        "groupWidth": 1220,
+        "groupRight": 1480,
+        "tab": true,
+        "viewportWidth": 1480,
+        "documentRight": 1480
+      },
+      {
+        "document": "詢問客服文案",
+        "groupWidth": 1220,
+        "groupRight": 1480,
+        "tab": true,
+        "viewportWidth": 1480,
+        "documentRight": 1480
+      }
+    ]
+  },
+  "session": {
+    "original_chat_sha256": "d431d66acd35608834e1bf840f604a572b2457694b1ec18b600c4ef4bd6baa2d",
+    "task_sha256": "2e6e4e65243d0419b6aabe18060c1ddcc90175f7d5107ff732d8cebd6170433f",
+    "native_worker_session_sha256": "b9204aa1efab047c475a7402514d8ec896b277f575361972be0e76dac4aecf95",
+    "same_chat_task_and_worker_after_restart": true,
+    "persisted_directives": 1,
+    "model_printed_directive": false
+  },
+  "draft": {
+    "scope": "費用估算試算表、轉讓流程清單、詢問客服文案",
+    "pending_inputs": [
+      "月費與剩餘期數待補，先提供可填試算表。"
+    ],
+    "worker_requests_before_approval": 0
+  },
+  "revision": {
+    "comment": "幫我改口語一點，像傳訊息問櫃檯。問最近哪天方便，我會先確認轉讓費。",
+    "allowed_paths": [
+      "customer-service.md"
+    ],
+    "worker_requests_first_delivery": 4,
+    "worker_requests_revision": 2,
+    "round_diff": "--- a/customer-service.md\n+++ b/customer-service.md\n@@ -2,4 +2,4 @@\n \n 您好，我想了解現有會籍是否可以轉讓。請問申請時，雙方需要出示哪些資料，是否需要本人一起到場？\n \n-再請提供下一步辦理方式，謝謝。\n+最近哪天方便辦轉讓？我先問清楚轉讓費，再跟對方約時間，謝謝！\n"
+  },
+  "documents": [
+    {
+      "path": "transfer-estimate.html",
+      "sha256_before_revision": "606c92d6fa8f9e80241998190191472663e927eba566c99dd84b0933a6613f00",
+      "sha256_after_restart": "606c92d6fa8f9e80241998190191472663e927eba566c99dd84b0933a6613f00",
+      "final_signoff_version": 1,
+      "original_signoff_receipt_sha256": "949b2d0edcfde2b0df093e23178d6b6fc1f53f1fad64052eecad4bee5deb70c5",
+      "persisted_signoff_receipt_sha256": "949b2d0edcfde2b0df093e23178d6b6fc1f53f1fad64052eecad4bee5deb70c5"
+    },
+    {
+      "path": "transfer-checklist.md",
+      "sha256_before_revision": "484f7eadf37ae0ed7d6ded7c06548a18c8f972b016233769873a1bd97df43661",
+      "sha256_after_restart": "484f7eadf37ae0ed7d6ded7c06548a18c8f972b016233769873a1bd97df43661",
+      "final_signoff_version": 1,
+      "original_signoff_receipt_sha256": "0d13ebf368b527192e995b839e67ce926d0ce582df6b75e80bf7c5d3fe3d4762",
+      "persisted_signoff_receipt_sha256": "0d13ebf368b527192e995b839e67ce926d0ce582df6b75e80bf7c5d3fe3d4762"
+    },
+    {
+      "path": "customer-service.md",
+      "sha256_before_revision": "c939b3ea8c3f109f97b7345e47bd87438e0e4e50f2c2f6ff79642a577dc7477b",
+      "sha256_after_restart": "9f88775f448875b2869f5eefeb02d0b6790b556216f7b032f17972b411ec2593",
+      "final_signoff_version": 2,
+      "original_signoff_receipt_sha256": null,
+      "persisted_signoff_receipt_sha256": "1100452dbe175562b2609e6dd0262fed4ee09bc8cf9c6ea1f7105f2e76161c25"
+    }
+  ],
+  "restart": {
+    "status": "ACCEPTED",
+    "integration": "APPLIED",
+    "all_receipts_and_artifact_snapshots_identical": true
+  },
+  "tests": {
+    "core_python": {
+      "total": 308,
+      "passed": 308,
+      "skipped": 0,
+      "failed": 0
+    },
+    "desktop_sdk_cli": {
+      "total": 80,
+      "passed": 80,
+      "skipped": 0,
+      "failed": 0
+    },
+    "launcher": {
+      "total": 111,
+      "passed": 83,
+      "skipped": 28,
+      "failed": 0
+    }
+  },
+  "installed_smoke": {
+    "success_marker": true,
+    "synthetic_responses": 4,
+    "model_requests": 0,
+    "candidate_check_exit": 0,
+    "applied_check_exit": 0,
+    "integration_status": "APPLIED",
+    "reopened_in_distinct_process": true
+  },
+  "screenshots": [
+    {
+      "path": "00-chat-default.png",
+      "dimensions": [
+        1480,
+        1060
+      ],
+      "sha256": "654fdb317d5f2723257ff5660bdf8064fc9ab723884bba34cd865b02fe819064"
+    },
+    {
+      "path": "01-draft.png",
+      "dimensions": [
+        1480,
+        1060
+      ],
+      "sha256": "50b89f8c912aaab31717af59a8848cf020a3fb7ab79599e7b9c3617c2382e8f9"
+    },
+    {
+      "path": "02-three-deliveries.png",
+      "dimensions": [
+        1480,
+        1060
+      ],
+      "sha256": "58c6d5bff55d14f4655b28a395216bb23f48178eae8055f7ef0afccf3248e907"
+    },
+    {
+      "path": "03-estimate-main-preview.png",
+      "dimensions": [
+        1480,
+        1060
+      ],
+      "sha256": "47707abd180ba8bd0db293128b7058ffe0d72c48c96e065a4103bd1d74b7ca98"
+    },
+    {
+      "path": "04-copy-return-from-preview.png",
+      "dimensions": [
+        1480,
+        1060
+      ],
+      "sha256": "94ff35ffe5bdd5a998167a0ca2fdb153480322464e0a8bf1edebf8fbfcda8634"
+    },
+    {
+      "path": "05-only-copy-v2-diff.png",
+      "dimensions": [
+        1480,
+        1060
+      ],
+      "sha256": "61eb792cec33b785b68e332d72343e7e2386d60b5ad9215e031f36b26a4af197"
+    },
+    {
+      "path": "06-saved.png",
+      "dimensions": [
+        1480,
+        1060
+      ],
+      "sha256": "e52c0b0924e0fc2f75bfdbab12c95190f06eb372e480d610672fee14ddf6be55"
+    },
+    {
+      "path": "07-reopened-original-chat.png",
+      "dimensions": [
+        1480,
+        1060
+      ],
+      "sha256": "57c248ae7f933b2221562eb9d1b66f63836adab3fb82a357ad56cfe64d64822f"
+    }
+  ]
+}
