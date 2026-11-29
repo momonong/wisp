@@ -14,14 +14,47 @@ from .provider import MAX_WIRE, OpenAIAPITransport, create_transport, read_opena
 from .service import ACTIVE, Service, require
 from .platform_support import require_support
 from .checkpoints import worker_brief
+from . import workspace_context
+
+
+def _isolation():
+    # The outer namespace is fresh and has no configured interface. Share
+    # that namespace with bwrap so it never has to raise its loopback link.
+    return ['/usr/bin/unshare', '--user', '--map-root-user', '--net', '--fork', '--kill-child=KILL', '/usr/bin/bwrap',
+            '--unshare-user', '--unshare-all', '--share-net', '--die-with-parent', '--new-session', '--cap-drop', 'ALL',
+            '--disable-userns', '--assert-userns-disabled', '--clearenv']
+
+
+def worker_invocation(runtime, candidate, control):
+    """Mount only the pinned SDK, Bun, libc, the candidate and this task's database."""
+    sdk = Path(runtime['sdk']).resolve()
+    modules = sdk.parents[3]
+    require(modules.name == 'node_modules' and sdk.relative_to(modules).parts[:2] == ('@opencode', 'sdk'),
+            'PINNED_SDK_LAYOUT_REQUIRED')
+    internal_sdk = '/sdk/node_modules/' + sdk.relative_to(modules).as_posix()
+    argv = [*_isolation(), '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--dir', '/sdk',
+        '--ro-bind', str(Path(runtime['bun']).resolve()), '/bun',
+        '--ro-bind', str(Path(runtime['worker']).resolve()), '/wisp-worker.mjs',
+        '--ro-bind', str(modules), '/sdk/node_modules',
+        '--ro-bind', str(candidate), '/workspace', '--chdir', '/workspace',
+        '--bind', str(control), '/control', '--setenv', 'HOME', '/control/home']
+    loader = Path('/lib64/ld-linux-x86-64.so.2')
+    require(loader.is_file(), 'WORKER_RUNTIME_LIBRARIES_UNAVAILABLE')
+    argv += ['--ro-bind', str(loader.resolve()), str(loader)]
+    for name in ('libc.so.6', 'libpthread.so.0', 'libdl.so.2', 'libm.so.6'):
+        choices = [directory / name for directory in map(Path, ('/lib/x86_64-linux-gnu', '/lib64', '/lib'))]
+        library = next((path for path in choices if path.is_file()), None)
+        require(library is not None, 'WORKER_RUNTIME_LIBRARIES_UNAVAILABLE')
+        argv += ['--ro-bind', str(library.resolve()), str(library)]
+    return [*argv, '--remount-ro', '/', '--', '/bun', '/wisp-worker.mjs'], {
+        'directory': '/workspace', 'control_dir': '/control', 'sdk_entry': internal_sdk,
+    }
 
 
 def check_argv(candidate, argv, seconds):
     require_support(require_runtime=False)
     args = ['/usr/bin/timeout', '--signal=TERM', '--kill-after=1s', f'{max(1, min(seconds, 120))}s',
-        '/usr/bin/unshare', '--user', '--map-root-user', '--net', '--fork', '--kill-child=KILL', '/usr/bin/bwrap',
-        '--unshare-user', '--unshare-all', '--die-with-parent', '--new-session', '--cap-drop', 'ALL',
-        '--disable-userns', '--assert-userns-disabled', '--clearenv', '--ro-bind', '/usr', '/usr',
+        *_isolation(), '--ro-bind', '/usr', '/usr',
         '--ro-bind', '/lib', '/lib', '--ro-bind', '/lib64', '/lib64', '--symlink', 'usr/bin', '/bin',
         '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--dir', '/runtime',
         '--ro-bind', str(candidate), '/workspace', '--chdir', '/workspace',
@@ -196,20 +229,16 @@ def run_task(service, ident, version, runtime, transport=None):
     require_support(runtime)
     directory = service.task_workspace(task)
     control = directory.parent / 'opencode'
-    if task.get('workspace_mode') == 'general':
-        from .integration import private_directory
-        private_directory(control)
-    else:
-        control.mkdir(mode=0o700, exist_ok=True)
+    from .integration import private_directory
+    private_directory(control)
+    argv, locations = worker_invocation(runtime, directory, control)
     stopped = threading.Event()
     finished = threading.Event()
     check_child = [None]
     process_gate = threading.Lock()
-    # SDK writes never receive a provider token. The child also scrubs ambient
-    # credentials before importing OpenCode and prohibits direct network access.
-    child = subprocess.Popen([runtime['bun'], runtime['worker']], cwd=directory,
-        env={'PATH':os.environ.get('PATH','/usr/bin:/bin')}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        start_new_session=True)
+    # The child receives no provider token, originals, or ambient environment.
+    child = subprocess.Popen(argv, cwd=directory, env={}, stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     errors = bytearray()
     def drain_errors():
         while data := child.stderr.read(4096):
@@ -272,7 +301,7 @@ def run_task(service, ident, version, runtime, transport=None):
     terminal = None
     host_stop = None
     try:
-        send({'kind':'start','data':{'directory':str(directory),'control_dir':str(control),'sdk_entry':runtime['sdk'],
+        send({'kind':'start','data':{**locations, 'references':workspace_context.worker_references(task),
             'protocol':getattr(transport,'protocol',runtime.get('protocol','chat')),
             'model':task['model'],'budget':service.budget(ident,version),'native_session':task['native_session'],
             **worker_brief(task)}})
@@ -307,9 +336,16 @@ def run_task(service, ident, version, runtime, transport=None):
                             host_stop = code
                         raise ValueError(code)
                 else:
-                    args=message['data']
-                    result=check(args.get('command_id')) if args.get('action')=='check' else service.tool(ident, version, args)
-                    result={**result,'budget':service.budget(ident,version)}
+                    args = message['data']
+                    require(isinstance(args, dict), 'INVALID_WORKSPACE_TOOL')
+                    if args.get('action') == 'check' and 'reference_id' not in args:
+                        workspace_context.reject_authority(args)
+                        workspace_context.check_targets(task, [args.get('command_id'), args.get('path')])
+                        require(set(args) == {'action', 'command_id'}, 'INVALID_CHECK_ARGUMENTS')
+                        result = check(args['command_id'])
+                    else:
+                        result = service.tool(ident, version, args)
+                    result = {**result, 'budget':service.budget(ident,version)}
             except Exception as exc:
                 # Codes only: no raw provider response, token or request traceback.
                 failure=str(exc) if isinstance(exc,ValueError) else 'HOST_OPERATION_FAILED'

@@ -10,7 +10,7 @@ from .store import Store
 from . import artifacts, checkpoints, general_goal, manual_reviews, model_ledger
 from . import collaboration as collab
 from . import workspace as ws
-from . import scope_approval
+from . import scope_approval, workspace_context
 from . import execution_clock
 from .provider import OPENAI_REASONING_EFFORTS, supports_provider
 from .platform_support import assess, require_ready
@@ -70,6 +70,8 @@ class Service:
     @staticmethod
     def _revision_scope(task, feedback, scope=None):
         from . import revision_scope
+        workspace_context.reject_authority(scope)
+        workspace_context.guard_primary(task, task['baseline'])
         if task.get('workspace_mode') == 'general':
             require(scope is None, 'GENERAL_GOAL_DOCUMENTS_ONLY')
             return {'read_paths': [], 'allowed_paths': [], 'allowed_commands': [], 'additional_requests': 0}
@@ -102,7 +104,7 @@ class Service:
         return {'round_diff': ws.diff(before, after),
                 'round_changes': [name for name, value in after.items() if before[name] != value]}
 
-    def _proposal(self, session_id, cwd, brief, source):
+    def _proposal(self, session_id, cwd, brief, source, selection=None, identities=None):
         require(isinstance(session_id, str) and 0 < len(session_id) <= 256, 'SESSION_REQUIRED')
         # Trusted operator callers can attribute an explicit user delegation.
         # This keyword is deliberately absent from the model tool / GUI payload.
@@ -114,9 +116,17 @@ class Service:
                 and all(isinstance(v, str) and 0 < len(v.strip()) <= 2000 for v in source.values()), 'INVALID_SOURCE')
         objective = brief.get('objective', '')
         require(isinstance(objective, str) and 0 < len(objective.strip()) <= 8000, 'INVALID_OBJECTIVE')
-        workspace_mode = brief.get('workspace_mode', 'repo')
+        default_workspace_mode = 'general' if selection is not None and selection['primary'] is None else 'repo'
+        workspace_mode = brief.get('workspace_mode', default_workspace_mode)
+        if selection is not None:
+            require(workspace_mode == default_workspace_mode, 'WORKSPACE_MODE_MISMATCH')
         require(workspace_mode in ('repo', 'general'), 'INVALID_WORKSPACE_MODE')
         general = workspace_mode == 'general'
+        commands = ws.commands(brief.get('allowed_commands', []))
+        scope = {}
+        if selection is not None:
+            scope.update(workspace_selection=selection, _workspace_identities=identities)
+            workspace_context.check_targets(scope, [value for cmd in commands for value in cmd['argv']])
         mode = brief.get('mode', 'focused_goal' if general else collab.QUICK)
         require(isinstance(mode, str) and (mode == collab.QUICK or mode in collab.FIELDS), 'INVALID_MODE')
         is_goal = mode in collab.FIELDS
@@ -128,15 +138,15 @@ class Service:
             before = dict.fromkeys(sorted(allowed_paths))
             baseline_modes = dict(before)
         else:
-            repo = Path(cwd).absolute()
+            repo = Path(selection['primary'] if selection is not None else cwd).absolute()
             require(repo.is_dir() and repo.resolve() == repo, 'CANONICAL_REPO_REQUIRED')
             read_paths = brief.get('read_paths', [])
             allowed_paths = brief.get('allowed_paths', [])
             require(isinstance(read_paths, list) and isinstance(allowed_paths, list) and (is_goal or allowed_paths), 'SCOPE_REQUIRED')
             paths = list(dict.fromkeys(read_paths + allowed_paths))
-            before = ws.snapshot(repo, paths) if paths else {}
+            workspace_context.check_targets(scope, paths)
+            before, baseline_modes = workspace_context.read_source({**scope, 'repo': str(repo)}, paths)
             require(all(before[name] is not None for name in read_paths), 'READ_FILE_MISSING')
-            baseline_modes = ws.file_modes(repo, before)
         limits = {'max_requests': 16 if general else 8, 'max_seconds': 600, **brief.get('limits', {})}
         require(set(limits) == {'max_requests', 'max_seconds'} and type(limits['max_requests']) is int and 1 <= limits['max_requests'] <= 32
                 and type(limits['max_seconds']) is int and 30 <= limits['max_seconds'] <= 1800, 'INVALID_LIMITS')
@@ -150,13 +160,13 @@ class Service:
                     'OPENAI_REASONING_EFFORT_INVALID')
         task = {'objective_id': uuid.uuid4().hex, 'approval_version': 1, 'session_id': session_id,
             'objective': objective.strip(), 'repo': str(repo) if repo is not None else None, 'read_paths': list(read_paths), 'allowed_paths': list(allowed_paths),
-            'allowed_commands': ws.commands(brief.get('allowed_commands', [])), 'limits': limits, 'provider': provider, 'model': model,
+            'allowed_commands': commands, 'limits': limits, 'provider': provider, 'model': model,
             'source': copy.deepcopy(source),
             'status': 'PROPOSED', 'baseline': before, 'baseline_modes': baseline_modes,
             'created_at': time.time(), 'updated_at': time.time(),
             'requests_used': 0, 'requests': [], 'seconds_used': 0, 'active_since': None, 'deadline': None, 'checks': [], 'permissions': [], 'completion': None,
             'native_session': None, 'feedback': [], 'diff': '', 'changes': [], 'process_status': None,
-            'route': {'executor': 'opencode', 'reason': '跨檔案開發：完整目標交接一次，Hermes 保留對話入口。'}}
+            'route': {'executor': 'opencode', 'reason': '跨檔案開發：完整目標交接一次，Hermes 保留對話入口。'}, **scope}
         if effort is not None:
             task['reasoning_effort'] = effort
         task.update(mode=mode, round=1, round_history=[], scope_history=[], scope_request=None,
@@ -174,22 +184,28 @@ class Service:
                 require(set(stages[-1]['allowed_paths']) == set(allowed_paths), 'GENERAL_GOAL_FINAL_DELIVERABLES_REQUIRED')
         return task
 
-    def propose(self, session_id, cwd, brief, *, source=None):
-        task = self._proposal(session_id, cwd, brief, source)
+    def propose(self, session_id, cwd, brief, *, source=None, workspace_selection=None):
+        workspace_context.reject_authority(brief)
+        selection, identities = (workspace_context.freeze(workspace_selection, self.root.absolute())
+                                 if workspace_selection is not None else (None, None))
+        task = self._proposal(session_id, cwd, brief, source, selection, identities)
         self.store.create(task)
         return self.public(task)
 
-    def propose_general(self, session, mode, objective, deliverables, *, provider, model, reasoning_effort=None):
+    def propose_general(self, session, mode, objective, deliverables, *, provider, model, reasoning_effort=None,
+                        workspace_selection=None):
         task = self.propose(session, None, {'workspace_mode': 'general', 'mode': mode, 'objective': objective,
             'provider': provider, 'model': model, 'reasoning_effort': reasoning_effort,
-            'spec': general_goal.draft_spec(mode, deliverables)})
+            'spec': general_goal.draft_spec(mode, deliverables)}, workspace_selection=workspace_selection)
         return self.snapshot(session, task['objective_id'])
 
     def edit_draft(self, session, cwd, ident, version, brief):
+        workspace_context.reject_authority(brief)
         current = self.store.load(ident, session)
+        selection = current.get('workspace_selection')
         workspace_mode = current.get('workspace_mode', 'repo')
         require(brief.get('workspace_mode', workspace_mode) == workspace_mode, 'WORKSPACE_MODE_IMMUTABLE')
-        if workspace_mode == 'repo':
+        if workspace_mode == 'repo' and selection is None:
             require(current['repo'] == str(Path(cwd).absolute()), 'PROJECT_MISMATCH')
         selected = brief.get('mode', current.get('mode'))
         require(selected in collab.FIELDS or selected == collab.QUICK, 'INVALID_MODE')
@@ -200,7 +216,7 @@ class Service:
             merged.pop('allowed_paths', None)
         if selected != current.get('mode') and 'spec' not in brief:
             merged['spec'] = {}
-        proposal = self._proposal(session, cwd, merged, None)
+        proposal = self._proposal(session, cwd, merged, None, selection, current.get('_workspace_identities'))
         def edit(task):
             require(task['status'] in ('DRAFT','PROPOSED') and not task.get('locked_spec'), 'STATE_CONFLICT')
             if task.get('manual_mode'):
@@ -278,7 +294,7 @@ class Service:
     @staticmethod
     def public(task):
         result = {key: copy.deepcopy(value) for key, value in task.items() if not key.startswith('_artifact_')
-                  and key not in ('baseline', 'baseline_modes', 'review_input', 'scope_seed', 'round_start_files')}
+                  and key not in ('baseline', 'baseline_modes', 'review_input', 'scope_seed', 'round_start_files', '_workspace_identities')}
         for key, default in (('scope_history', []), ('scope_request', None), ('checkpoint', None),
                              ('artifacts', []), ('manual_reviews', [])):
             result.setdefault(key, default)
@@ -460,10 +476,10 @@ class Service:
                 self.candidate_state(task)
             elif initial:
                 paths = list(task['baseline'])
-                if paths:
-                    require(ws.snapshot(task['repo'], paths) == task['baseline'], 'SOURCE_CHANGED')
+                contents, current_modes = workspace_context.read_source(task, paths)
+                require(contents == task['baseline'], 'SOURCE_CHANGED')
                 modes = self.source_modes(task)
-                require(ws.file_modes(task['repo'], task['baseline']) == modes, 'SOURCE_CHANGED')
+                require(current_modes == modes, 'SOURCE_CHANGED')
                 ws.materialize(self.candidate(ident), task['baseline'], modes)
             self._active(ident, version)
             require(self.launch is not None, 'EXECUTOR_NOT_CONFIGURED')
@@ -567,7 +583,12 @@ class Service:
     def tool(self, ident, version, args):
         task = self._active(ident, version)
         require(task['status'] == 'RUNNING', 'NOT_RUNNING')
+        require(isinstance(args, dict), 'INVALID_WORKSPACE_TOOL')
+        workspace_context.reject_authority(args)
+        if 'reference_id' in args:
+            return workspace_context.tool(task, args)
         action = args.get('action'); name = args.get('path')
+        workspace_context.check_targets(task, [name])
         directory = self.task_workspace(task)
         if action == 'read':
             readable = checkpoints.read_paths(task) if checkpoints.current(task) is not None else task['baseline']

@@ -18,6 +18,7 @@ import uuid
 
 from . import collaboration
 from . import workspace as ws
+from . import workspace_context
 
 
 BACKUP_BINDING = '.wisp-migrated-backup.json'
@@ -82,14 +83,19 @@ def validate_candidate(service, task, version):
 
 def preview(service, session, ident, version):
     task = service.store.load(ident, session)
+    with workspace_context.primary_source(task) as source:
+        return _preview(service, task, version, source)
+
+
+def _preview(service, task, version, source):
     after, changes = validate_candidate(service, task, version)
-    current = ws.snapshot(task['repo'], list(task['baseline']))
-    current_modes = ws.file_modes(task['repo'], current)
+    current, current_modes = workspace_context.source_snapshot(source, task['baseline'])
     expected_modes = service.source_modes(task)
     conflicts = [name for name in current if current[name] != task['baseline'][name]
                  or current_modes[name] != expected_modes[name]]
     integration = task.get('integration') or {}
     prior = integration.get('status')
+    ident = task['objective_id']
     token = ws.fingerprint({'source': current, 'modes': current_modes,
         'candidate': after, 'version': version, 'task': ident,
         'integration_generation': integration.get('id'), 'integration_status': prior})
@@ -180,16 +186,18 @@ def read_manifest(service, task):
 
 
 def current_file(repo, name):
+    if isinstance(repo, workspace_context.PrimaryWorkspace):
+        return repo.current(name)
     value = ws.snapshot(repo, [name])[name]
     mode = stat.S_IMODE(ws.file_path(repo, name).stat().st_mode) if value is not None else None
     return value, mode
 
 
-def recovery_conflicts(manifest, *, restored=False):
+def recovery_conflicts(manifest, source, *, restored=False):
     conflicts = []
     for name, item in manifest['files'].items():
         try:
-            current = current_file(manifest['repo'], name)
+            current = current_file(source, name)
             permitted = [(item['before'], item['before_mode'])]
             if not restored:
                 permitted.append((item['after'], item['after_mode']))
@@ -200,28 +208,30 @@ def recovery_conflicts(manifest, *, restored=False):
     return conflicts
 
 
-def restore_files(manifest):
-    conflicts = recovery_conflicts(manifest)
+def restore_files(manifest, source):
+    conflicts = recovery_conflicts(manifest, source)
     if conflicts:
         return conflicts
     for name, item in reversed(list(manifest['files'].items())):
         try:
-            current = current_file(manifest['repo'], name)
+            current = current_file(source, name)
             if current == (item['before'], item['before_mode']):
                 continue
             if current != (item['after'], item['after_mode']):
                 conflicts.append(name)
                 break
-            if item['before'] is None:
-                path = ws.file_path(manifest['repo'], name)
+            if isinstance(source, workspace_context.PrimaryWorkspace):
+                source.update(name, current, (item['before'], item['before_mode']))
+            elif item['before'] is None:
+                path = ws.file_path(source, name)
                 path.unlink()
                 sync_directory(path.parent)
             else:
-                replace_file(manifest['repo'], name, item['before'], item['before_mode'])
+                replace_file(source, name, item['before'], item['before_mode'])
         except (OSError, ValueError):
             conflicts.append(name)
             break
-    return sorted(set(conflicts + recovery_conflicts(manifest, restored=True)))
+    return sorted(set(conflicts + recovery_conflicts(manifest, source, restored=True)))
 
 
 def finish(service, task, state, *, conflicts=None, error=None, actor=None):
@@ -239,13 +249,13 @@ def apply(service, session, ident, version, token, actor):
     initial = service.store.load(ident, session)
     require(initial['approval_version'] == version, 'VERSION_CONFLICT')
     service._actor(initial, actor)
-    with repo_lock(service.root, initial['repo']):
+    with repo_lock(service.root, initial['repo']), workspace_context.primary_source(initial) as source:
         task = service.store.load(ident, session)
         prior = task.get('integration') or {}
         if prior.get('status') == 'APPLIED':
             require(token == prior['preview_token'], 'PREVIEW_STALE')
             return service.snapshot(session, ident)
-        plan = preview(service, session, ident, version)
+        plan = _preview(service, task, version, source)
         require(isinstance(token, str) and token == plan['token'], 'PREVIEW_STALE')
         require(not plan['conflicts'], 'SOURCE_CHANGED')
         require(plan['ready'], 'INTEGRATION_STATE_CONFLICT')
@@ -267,13 +277,18 @@ def apply(service, session, ident, version, token, actor):
         task = service.store.load(ident, session)
         try:
             for name, item in manifest['files'].items():
-                require(current_file(task['repo'], name) == (item['before'], item['before_mode']), 'SOURCE_CHANGED')
-                replace_file(task['repo'], name, item['after'], item['after_mode'])
-            require(ws.snapshot(task['repo'], list(task['baseline'])) == after, 'SOURCE_VERIFY_FAILED')
-            require(all(current_file(task['repo'], name) == (item['after'], item['after_mode'])
-                        for name, item in manifest['files'].items()), 'SOURCE_VERIFY_FAILED')
+                before = (item['before'], item['before_mode'])
+                result = (item['after'], item['after_mode'])
+                if isinstance(source, workspace_context.PrimaryWorkspace):
+                    source.update(name, before, result)
+                else:
+                    require(current_file(source, name) == before, 'SOURCE_CHANGED')
+                    replace_file(source, name, *result)
+            current, modes = workspace_context.source_snapshot(source, task['baseline'])
+            require(current == after, 'SOURCE_VERIFY_FAILED')
+            require(all(modes[name] == item['after_mode'] for name, item in manifest['files'].items()), 'SOURCE_VERIFY_FAILED')
         except (OSError, ValueError):
-            conflicts = restore_files(manifest)
+            conflicts = restore_files(manifest, source)
             finish(service, task, 'RECOVERY_REQUIRED' if conflicts else 'ROLLED_BACK',
                 conflicts=conflicts, error='APPLY_WRITE_FAILED')
         else:
@@ -285,7 +300,7 @@ def rollback(service, session, ident, version, apply_id, actor):
     task = service.store.load(ident, session)
     require(task['approval_version'] == version, 'VERSION_CONFLICT')
     service._actor(task, actor)
-    with repo_lock(service.root, task['repo']):
+    with repo_lock(service.root, task['repo']), workspace_context.primary_source(task) as source:
         task = service.store.load(ident, session)
         receipt = task.get('integration') or {}
         require(receipt.get('id') == apply_id, 'APPLY_ID_CONFLICT')
@@ -293,8 +308,10 @@ def rollback(service, session, ident, version, apply_id, actor):
             return service.snapshot(session, ident)
         require(receipt.get('status') in ('APPLIED', 'APPLYING', 'ROLLING_BACK', 'RECOVERY_REQUIRED'), 'INTEGRATION_STATE_CONFLICT')
         manifest = read_manifest(service, task)
+        if isinstance(source, workspace_context.PrimaryWorkspace):
+            source.guard(manifest['files'])
         service.store.update(ident, lambda t: t['integration'].update(status='ROLLING_BACK'),
             session=session, version=version, event='integration-rollback-started')
-        conflicts = restore_files(manifest)
+        conflicts = restore_files(manifest, source)
         finish(service, task, 'RECOVERY_REQUIRED' if conflicts else 'ROLLED_BACK', conflicts=conflicts, actor=actor)
         return service.snapshot(session, ident)

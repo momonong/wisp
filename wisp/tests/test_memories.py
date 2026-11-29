@@ -126,10 +126,9 @@ print(json.dumps(memories.list_all(service.store)))
                  {'session_id': 'another-new-chat', 'turn_id': 'turn-two', 'platform': 'desktop'}]
         row = memories.create(self.service.store, fixture_payload())
         fake_home = SimpleNamespace(get_hermes_home=lambda: self.root / 'selected')
-        cwd_api = SimpleNamespace(scoped_session_cwd=lambda: str(self.repo))
-        with patch.dict(sys.modules, {'hermes_constants': fake_home, 'agent.runtime_cwd': cwd_api}), \
+        with patch.dict(sys.modules, {'hermes_constants': fake_home}), \
              patch.object(core.runtime, 'get_service', return_value=self.service), \
-             patch.object(core.runtime, 'current_project', return_value=str(self.repo)):
+             patch.object(core.runtime, 'current_workspace', return_value={'primary':str(self.repo), 'references':[]}):
             for turn in turns:
                 hook = next(h for h in hooks['pre_llm_call'] if h is not core.recall)
                 self.assertIsNone(hook(**turn, user_message='幫我規劃交付', is_first_turn=True))
@@ -153,10 +152,9 @@ print(json.dumps(memories.list_all(service.store)))
         request = {'input': [{'role': 'user', 'content': '規劃'}]}
         fake_home = SimpleNamespace(get_hermes_home=lambda: self.root / 'selected')
         selected = str(self.repo)
-        cwd_api = SimpleNamespace(scoped_session_cwd=lambda: selected)
-        with patch.dict(sys.modules, {'hermes_constants': fake_home, 'agent.runtime_cwd': cwd_api}), \
+        with patch.dict(sys.modules, {'hermes_constants': fake_home}), \
              patch.object(core.runtime, 'get_service', return_value=self.service), \
-             patch.object(core.runtime, 'current_project', return_value=str(self.repo)):
+             patch.object(core.runtime, 'current_workspace', side_effect=lambda _: {'primary':selected, 'references':[]}):
             def context(turn, message, platform='desktop'):
                 scope = {'session_id': 'new-chat', 'turn_id': turn, 'platform': platform}
                 memory_context.start_turn(**scope, user_message=message)
@@ -168,7 +166,7 @@ print(json.dumps(memories.list_all(service.store)))
             self.assertIn(SAFE_FORMAT, daily)
             self.assertNotIn(PROJECT_DECISION, daily)
             self.assertNotIn(SAFE_FORMAT, context('bot-turn', '規劃', platform='slack'))
-            selected = str(self.root / 'missing')
+            selected = None
             self.assertNotIn(PROJECT_DECISION, context('no-local-workspace', '規劃'))
 
         card = memory_context.for_card(self.service.store, {**self.task, 'workspace_mode':'general', 'repo':None})
@@ -225,7 +223,8 @@ print(json.dumps({'kind':'settled','data':{'success':True,'text':'fixture'}}), f
             return {'status':200, 'body':'fixture'}
 
         service.approve('worker-chat', task['objective_id'], 1)
-        with patch('wisp_test_core.executor.require_support'):
+        with patch('wisp_test_core.executor.require_support'), patch('wisp_test_core.executor.worker_invocation',
+                return_value=([sys.executable, str(worker)], {})):
             run_task(service, task['objective_id'], 1,
                      {'bun':sys.executable, 'worker':str(worker), 'sdk':''}, transport=transport)
         self.assertEqual(len(seen), 2)

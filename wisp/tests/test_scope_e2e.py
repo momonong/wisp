@@ -125,7 +125,7 @@ class ScopeApprovalE2E(unittest.TestCase):
     def process(self, root, *args):
         env = {
             'PATH': os.environ.get('PATH', os.defpath), 'HOME': str(root), 'HERMES_HOME': str(root / 'profile'),
-            'TMPDIR': str(root), 'PYTHONPATH': str(REPO), 'LANG': 'C.UTF-8',
+            'HERMES_SESSION_ID': SESSION, 'TMPDIR': str(root), 'PYTHONPATH': str(REPO), 'LANG': 'C.UTF-8',
         }
         command = [sys.executable, '-B', str(Path(__file__).resolve()), *args, str(root)]
         result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=90)
@@ -155,17 +155,19 @@ class ScopeApprovalE2E(unittest.TestCase):
 
         Service = load_core()
         from wisp_test_core.executor import execute_check, run_task
+        from wisp_test_core.workspace_picker import WorkspacePicker
 
-        project = root / 'planner'
+        project = root / 'projects' / 'planner'
         for name in PROJECT_FILES:
             target = project / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(subprocess.check_output(['git', 'show', f'{BASE}:{name}'], cwd=REPO))
 
-        # Supply the isolated project as conversation context to the real Wisp
-        # tool. Its read-only discovery still does the selection.
+        # Use the persisted picker selection for planning and the approved task.
+        service = Service(root / 'state')
         core = sys.modules['wisp_test_core']
-        core.current_project = lambda: str(project)
+        core.get_service = lambda: service
+        WorkspacePicker(service.store).set_selection(SESSION, str(project), [])
 
         def discover(query):
             found = json.loads(core.status({'project_query': query}))
@@ -186,18 +188,18 @@ class ScopeApprovalE2E(unittest.TestCase):
         self.assertEqual(found['source_paths'][0], PLAN, found)
         self.assertEqual(found['test_paths'][0], PLAN_TEST, found)
         plan_check, = [c for c in found['allowed_commands'] if c['argv'] == ['node', '--test', PLAN_TEST]]
-        service = Service(root / 'state')
         runtime = {
             'bun': str(REPO / 'node_modules/.bin/bun'),
             'sdk': str(REPO / 'node_modules/@opencode/sdk/dist/index.js'),
             'worker': str(REPO / 'wisp/executors/opencode-worker.mjs'),
             'protocol': 'responses', 'bun_version': '1.4.4', 'opencode_version': '2.1.4',
         }
-        proposal = service.propose(SESSION, project, {
+        proposal = core.new_card(service, SESSION, {
             'objective': SYMPTOM, 'read_paths': [found['test_paths'][0]],
             'allowed_paths': [found['source_paths'][0]], 'allowed_commands': [plan_check],
             'limits': {'max_requests': 5}, 'provider': 'hermes-openai-api', 'model': 'test-model',
         })
+        self.assertEqual(proposal['workspace_selection'], {'primary': str(project), 'references': []})
         ident = proposal['objective_id']
         candidate = service.candidate(ident)
         round_one_steps = [

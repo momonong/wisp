@@ -126,7 +126,9 @@ class ExecutorTests(unittest.TestCase):
             args = check_argv(root, ['python3','-B','test.py'], 10)
             self.assertIn('--unshare-all', args)
             self.assertIn('--clearenv', args)
-            self.assertNotIn('--share-net', args[args.index('/usr/bin/bwrap'):])
+            bwrap = args.index('/usr/bin/bwrap')
+            self.assertIn('--net', args[:bwrap])
+            self.assertIn('--share-net', args[bwrap:])
             index=args.index(str(root))
             self.assertEqual(args[index-1], '--ro-bind')
             self.assertEqual(args[index+1], '/workspace')
@@ -229,7 +231,8 @@ class ExecutorTests(unittest.TestCase):
                     })
                     ident = task['objective_id']
                     service.approve('chat', ident, 1)
-                    with patch('wisp_test_core.executor.require_support'):
+                    with patch('wisp_test_core.executor.require_support'), patch('wisp_test_core.executor.worker_invocation',
+                            return_value=([sys.executable, str(worker)], {})):
                         run_task(service, ident, 1, {'bun': sys.executable, 'worker': str(worker), 'sdk': ''},
                                  transport=lambda request, timeout: {'status': status, 'body': 'private-error-fixture'})
                     task = service.store.load(ident)

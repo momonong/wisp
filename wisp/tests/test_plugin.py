@@ -70,9 +70,8 @@ class PluginTests(unittest.TestCase):
 
     def test_direct_agy_tools_redirect_to_the_document_but_discussing_agy_is_allowed(self):
         import wisp_test_core as core
-        with patch.object(core.runtime, 'get_gmail_service') as mail, patch.object(core,'get_service') as service:
+        with patch.object(core.runtime, 'get_gmail_service') as mail, patch.object(core, 'get_service', return_value=self.service):
             mail.return_value.is_mail_session.return_value = False
-            service.return_value.store.open_draft.return_value = None
             for command in ('agy', '/opt/bin/agy --print', '& "C:\\Apps\\agy.exe" -p', 'cd project && agy -p task'):
                 reply = core.protect_draft('terminal', args={'command':command}, session_id='chat-a')
                 self.assertEqual(reply['action'],'block',command)

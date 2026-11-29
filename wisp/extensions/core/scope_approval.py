@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 import uuid
 
 from . import workspace as ws
+from . import workspace_context
 
 
 def current(task):
@@ -35,12 +36,13 @@ def source_seed(task, added):
         raise ValueError('SCOPE_PATH_CONFLICT')
     if len(paths) > 64:
         raise ValueError('PATH_COUNT_LIMIT')
-    contents = ws.snapshot(task['repo'], sorted(names)) if names else {}
+    workspace_context.guard_primary(task, paths)
+    contents, modes = workspace_context.read_source(task, sorted(names))
     if any(contents[name] is None for name in names.intersection(added['read_paths'])):
         raise ValueError('READ_FILE_MISSING')
     if sum(len((v or '').encode()) for v in (*baseline.values(), *contents.values())) > ws.MAX_TOTAL:
         raise ValueError('TOTAL_SIZE_LIMIT')
-    return {'files': contents, 'modes': ws.file_modes(task['repo'], contents)}
+    return {'files': contents, 'modes': modes}
 
 
 def propose(task, delta, feedback, channel, after, fingerprint):

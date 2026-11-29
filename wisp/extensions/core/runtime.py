@@ -77,9 +77,17 @@ def current_development_route(requested_model=None):
 save_model_selection = model_selection.save
 
 
-def current_project():
-    from agent.runtime_cwd import resolve_agent_cwd
-    return str(resolve_agent_cwd())
+def current_workspace(session=None, *, service=None):
+    from .workspace_picker import WorkspacePicker
+    selected_service = service if service is not None else get_service()
+    return WorkspacePicker(selected_service.store).selection(session or current_session())
+
+
+def current_project(session=None):
+    primary = current_workspace(session)['primary']
+    if primary is None:
+        raise ValueError('WORKSPACE_PRIMARY_REQUIRED')
+    return primary
 
 
 def source_status():

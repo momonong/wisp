@@ -273,12 +273,6 @@ class RevisionScopeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'INVALID_COMMANDS'):
             assess(full_task, 'Please revise', {'allowed_commands': [{'id': 'new', 'argv': ['node', '--test', 'test/tax_service.test.mjs']}]})
 
-    def test_conversation_tool_discovery_uses_current_project(self):
-        import wisp_test_core as core
-        with patch.object(core, 'current_project', return_value=str(self.repo)):
-            result = json.loads(core.status({'project_query': 'tax rounding'}))
-        self.assertEqual(result['source_paths'][0], 'src/tax_service.mjs')
-
     def test_turn_bound_tool_passes_scope_only_when_provided(self):
         import wisp_test_core as core
         scope = {'allowed_paths': ['src/tax_service.mjs']}
@@ -295,11 +289,14 @@ class RevisionScopeTests(unittest.TestCase):
 
     def test_waiting_guard_blocks_writes_execution_and_side_proposals_only_in_own_session(self):
         import wisp_test_core as core
+        from wisp_test_core.store import Store
+        database = Store(self.repo / 'task-state')
         for status in ('WAITING_SCOPE_APPROVAL', 'SCOPE_APPROVED'):
             with self.subTest(status=status), patch.object(core.runtime, 'get_gmail_service') as mail, \
                     patch.object(core, 'get_service') as service, patch.object(core, 'current_session', return_value='chat-a'):
                 mail.return_value.is_mail_session.return_value = False
                 store = service.return_value.store
+                store.connection = database.connection
                 store.open_draft.return_value = None
                 store.open_scope_decision.side_effect = lambda session: 'task' if session == 'chat-a' else None
                 for tool in ('terminal', 'write_file', 'delegate_task', 'launch_worker', 'wisp_propose'):

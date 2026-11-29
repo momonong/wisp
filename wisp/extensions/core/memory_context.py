@@ -2,7 +2,6 @@
 from collections import OrderedDict
 import json
 import logging
-from pathlib import Path
 import sqlite3
 from threading import Lock
 
@@ -69,21 +68,6 @@ def _add_to_user_input(request, context):
     return request
 
 
-def _chat_project(platform):
-    from agent.runtime_cwd import scoped_session_cwd
-
-    # Resolve only the workspace attached to this turn. A missing or remote
-    # workspace must never borrow the gateway process's current directory.
-    selected = scoped_session_cwd() or (runtime.current_project() if platform == 'cli' else '')
-    if not selected or not Path(selected).is_absolute():
-        return None
-    try:
-        path = Path(selected).resolve(strict=True)
-        return str(path) if path.is_dir() else None
-    except (OSError, RuntimeError):
-        return None
-
-
 def planning_request(request, session_id='', turn_id='', platform='', **kwargs):
     if platform not in _LOCAL_SURFACES or not session_id or not turn_id:
         return
@@ -97,7 +81,7 @@ def planning_request(request, session_id='', turn_id='', platform='', **kwargs):
         draft = store.open_draft(session_id)
         if draft:
             general = general or store.load(draft, session_id).get('workspace_mode') == 'general'
-        project = None if general else _chat_project(platform)
+        project = None if general else runtime.current_workspace(session_id)['primary']
         result = _add_to_user_input(request, _request_context(project, store))
         if result is not request:
             return {'request': result, 'source': 'wisp-core', 'reason': 'user-preferences'}

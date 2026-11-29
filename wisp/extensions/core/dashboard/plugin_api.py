@@ -215,8 +215,10 @@ def general_goal(body: GeneralGoalDraft):
     try:
         provider, model, effort = runtime.current_development_route()
         service = get_service()
+        selected = runtime.current_workspace(body.session_id, service=service)
         draft = service.propose_general(body.session_id, body.mode, body.objective,
-            [item.model_dump() for item in body.deliverables], provider=provider, model=model, reasoning_effort=effort)
+            [item.model_dump() for item in body.deliverables], provider=provider, model=model, reasoning_effort=effort,
+            workspace_selection={**selected, 'primary': None})
         return memory_context.for_card(service.store, draft)
     except (ValueError, OSError, sqlite3.Error) as error:
         raise HTTPException(status_code=409, detail=str(error)) from None

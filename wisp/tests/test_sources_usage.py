@@ -99,7 +99,7 @@ class SourcesUsageTests(unittest.TestCase):
                                       'agent.transports.codex':responses}), \
              patch.object(wisp_test_core,'get_service',return_value=self.service), \
              patch.object(wisp_test_core,'current_session',return_value='chat-a'), \
-             patch.object(wisp_test_core,'current_project',return_value=str(self.repo)):
+             patch.object(wisp_test_core.runtime,'current_workspace',return_value={'primary':str(self.repo),'references':[]}):
             result = json.loads(wisp_test_core.propose(brief))
             self.assertIn('task', result, result)
             self.assertEqual(result['task']['provider'], 'hermes-openai-api')

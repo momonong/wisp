@@ -107,7 +107,7 @@ class ProjectContextTests(unittest.TestCase):
         import wisp_test_core
         with patch.object(wisp_test_core, 'get_service', return_value=self.service), \
              patch.object(wisp_test_core, 'current_session', return_value=session), \
-             patch.object(wisp_test_core, 'current_project', side_effect=(lambda:self.repo) if project else ValueError('NO_PROJECT')):
+             patch.object(wisp_test_core, 'current_project', side_effect=(lambda *_:self.repo) if project else ValueError('NO_PROJECT')):
             result=wisp_test_core.recall()
         self.assertIsNotNone(result)
         return result['context'], json.loads(result['context'].split('\n',1)[1])

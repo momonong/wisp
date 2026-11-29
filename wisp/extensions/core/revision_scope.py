@@ -1,5 +1,6 @@
 """Bounded, read-only project lookup and additive revision scope assessment."""
 from collections import deque
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -9,6 +10,8 @@ import shlex
 from typing import NamedTuple
 
 from . import workspace as ws
+from . import workspace_context
+from .workspace_names import safe_entry
 
 _MAX_ENTRIES = 2048
 _MAX_SCAN_BYTES = 2 * 1024 * 1024
@@ -102,23 +105,32 @@ def _command(argv):
     return {'id': 'test_' + digest, 'argv': argv}
 
 
-def _lookup(repo, queries):
+def _lookup(repo, queries, *, check_name=_safe_name):
     """Scan the project once and rank independently for each requested clause."""
     queries = [_terms(_REQUEST.sub(' ', query)) for query in queries]
     terms = set().union(*queries)
-    root = Path(repo).absolute()
-    if not root.is_dir() or root.resolve() != root:
-        raise ValueError('CANONICAL_REPO_REQUIRED')
+    scoped = isinstance(repo, workspace_context.PrimaryWorkspace)
+    if not scoped:
+        root = Path(repo).absolute()
+        if not root.is_dir() or root.resolve() != root:
+            raise ValueError('CANONICAL_REPO_REQUIRED')
     folders = deque([''])
     documents = []
     entries, size = 0, 0
     truncated = False
     while terms and folders:
         folder = folders.popleft()
-        directory = root / folder
-        if directory.resolve() != directory:
-            continue
-        with os.scandir(directory) as scan:
+        with ExitStack() as stack:
+            if scoped:
+                try:
+                    scan = stack.enter_context(repo.scan_folder(folder))
+                except (OSError, ValueError):
+                    continue
+            else:
+                directory = root / folder
+                if directory.resolve() != directory:
+                    continue
+                scan = stack.enter_context(os.scandir(directory))
             for entry in scan:
                 entries += 1
                 if entries > _MAX_ENTRIES:
@@ -126,7 +138,7 @@ def _lookup(repo, queries):
                     break
                 name = f'{folder}/{entry.name}' if folder else entry.name
                 try:
-                    _safe_name(name)
+                    check_name(name)
                     if entry.is_dir(follow_symlinks=False):
                         folders.append(name)
                         continue
@@ -139,7 +151,9 @@ def _lookup(repo, queries):
                     if size + length > _MAX_SCAN_BYTES:
                         truncated = True
                         break
-                    content = ws.read(root, name)
+                    content = repo.current(name)[0] if scoped else ws.read(root, name)
+                    if content is None:
+                        continue
                     size += max(length, len(content.encode()))
                     if size > _MAX_SCAN_BYTES:
                         truncated = True
@@ -176,7 +190,7 @@ def discover(repo, query):
     """
     if not isinstance(query, str) or not 0 < len(query.strip()) <= 8000:
         raise ValueError('INVALID_PROJECT_QUERY')
-    ((sources, tests),), truncated = _lookup(repo, [query])
+    ((sources, tests),), truncated = _lookup(repo, [query], check_name=safe_entry)
     tests = tests[:_MAX_RESULTS]
     return {'source_paths': [hit.path for hit in sources[:_MAX_RESULTS]], 'test_paths': [hit.path for hit in tests],
             'allowed_commands': [_command(hit.argv) for hit in tests], 'truncated': truncated}
@@ -346,10 +360,12 @@ def assess(task, feedback, scope=None):
     writes = scope.get('allowed_paths', [])
     if any(not isinstance(names, list) or len(names) > 64 for names in (reads, writes)):
         raise ValueError('PATH_COUNT_LIMIT')
+    workspace_context.check_targets(task, reads + writes)
     reads = [_safe_name(name) for name in reads]
     writes = [_safe_name(name) for name in writes]
     can_create = set(writes)
     proposed = ws.commands(scope.get('allowed_commands', []))
+    workspace_context.check_targets(task, [value for cmd in proposed for value in cmd['argv']])
     approved_reads = set(task['read_paths'])
     approved_writes = set(task['allowed_paths'])
     approved = approved_reads | approved_writes
@@ -370,6 +386,7 @@ def assess(task, feedback, scope=None):
 
     def targets(argv):
         nonlocal manifest_text
+        workspace_context.check_targets(task, argv)
         if argv[0] != 'npm':
             return _targets(argv)
         if 'package.json' in approved_writes or 'package.json' in writes:
@@ -377,14 +394,19 @@ def assess(task, feedback, scope=None):
         if manifest_text is None:
             baseline = task.get('baseline', {})
             try:
-                manifest_text = baseline['package.json'] if 'package.json' in baseline else ws.read(task['repo'], 'package.json')
+                if 'package.json' in baseline:
+                    manifest_text = baseline['package.json']
+                else:
+                    contents, _ = workspace_context.read_source(task, ['package.json'])
+                    manifest_text = contents['package.json']
             except (OSError, ValueError):
                 raise ValueError(_CLARIFY) from None
         return _npm_targets(argv, manifest_text)
 
     proposed_targets = {name for command in proposed if not any(old['argv'] == command['argv'] for old in old_commands)
                         for name in targets(command['argv']) if name != 'package.json' or command['argv'][0] != 'npm'}
-    rankings, truncated = _lookup(task['repo'], clauses)
+    with workspace_context.primary_source(task) as source:
+        rankings, truncated = _lookup(source, clauses)
     inferred_commands = []
     parsed_requests = []
     unparsed_requests = 0
@@ -393,6 +415,7 @@ def assess(task, feedback, scope=None):
         read_in_clause, write_in_clause = [], []
         mentions_image = False
         for start, name in _path_mentions(clause):
+            workspace_context.check_targets(task, [name])
             actions = list(_ACTION.finditer(clause[:start]))
             name = _safe_name(name)
             if name in images:
@@ -475,10 +498,11 @@ def assess(task, feedback, scope=None):
         raise ValueError('PATH_COUNT_LIMIT')
     added = [_safe_name(name) for name in reads + writes if name not in approved]
     if added:
-        baseline = task.get('baseline')
-        if baseline is None:
-            baseline = ws.snapshot(task['repo'], list(approved)) if approved else {}
-        snapshot = ws.snapshot(task['repo'], added)
+        with workspace_context.primary_source(task) as source:
+            baseline = task.get('baseline')
+            if baseline is None:
+                baseline, _ = workspace_context.source_snapshot(source, list(approved))
+            snapshot, _ = workspace_context.source_snapshot(source, added)
         if manifest_text is not None and 'package.json' in snapshot and snapshot['package.json'] != manifest_text:
             raise ValueError(_CLARIFY)
         if any(content is None and name not in can_create for name, content in snapshot.items()):
