@@ -1,0 +1,261 @@
+{
+  "stage1": {
+    "base": "1f5d3f4",
+    "deployed_source": "bfcf2da3beb5815c75efbd2596fc97dc66fc5db4",
+    "offline_passed": 398,
+    "provider": "openai-api",
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "high",
+    "live_http_requests": 8,
+    "http_200_and_completed": 8,
+    "card_status": "ACCEPTED",
+    "integration_status": "APPLIED",
+    "approval_version": 2,
+    "initial_seconds": 19.3396,
+    "revision_total_seconds": 35.6386,
+    "same_session": true,
+    "review_verdicts": [
+      "changes_requested",
+      "passed"
+    ],
+    "read_by_separate_process": true
+  },
+  "stage2": {
+    "application_source": "f8146c8a557d3b848daf925e34678a45b27c5dbf",
+    "linux_suites": {
+      "core_python": {
+        "total": 290,
+        "passed": 290,
+        "failed": 0,
+        "skipped": 0,
+        "skip_reasons": {},
+        "elapsed_seconds": 39.649,
+        "exit_code": 0
+      },
+      "desktop_sdk_cli": {
+        "total": 67,
+        "passed": 67,
+        "failed": 0,
+        "skipped": 0,
+        "cancelled": 0,
+        "exit_code": 0
+      },
+      "launcher": {
+        "total": 111,
+        "passed": 83,
+        "failed": 0,
+        "skipped": 28,
+        "skip_reasons": {
+          "Set WISP_TEST_PWSH for portable PowerShell checks": 21,
+          "Portable PowerShell is required": 7
+        },
+        "elapsed_seconds": 9.354,
+        "exit_code": 0
+      }
+    },
+    "total_passed": 440,
+    "offline_smoke": {
+      "exit_code": 0,
+      "entrypoint": "wisp smoke --offline via installed PATH",
+      "success_marker": true,
+      "synthetic_responses": 4,
+      "model_requests": 0,
+      "fixture_baseline_exit": 1,
+      "candidate_check_exit": 0,
+      "applied_check_exit": 0,
+      "integration_status": "APPLIED",
+      "reopened_in_distinct_process": true
+    },
+    "integration_runtime": {
+      "arch": "x86_64",
+      "bun": "1.4.4",
+      "node": "v22.22.2",
+      "opencode_sdk": "2.1.4",
+      "python_core": "Python 3.11.18",
+      "python_launcher": "Python 3.12.3"
+    },
+    "native_launch": {
+      "mode": "pre",
+      "bare_launch": true,
+      "gateway_cold_start": true,
+      "warm_xdg_launch": true,
+      "registered_id": "wisp.desktop",
+      "registered_icon": "wisp",
+      "window": {
+        "wm_class": "wisp",
+        "window_role": "pop-up",
+        "task_switcher": true,
+        "skip_pager": false
+      },
+      "second_window": {
+        "wm_class": "wisp",
+        "window_role": "pop-up",
+        "task_switcher": true,
+        "skip_pager": false
+      },
+      "gateway_survived_close": true,
+      "gateway_stayed_same_pid": true,
+      "historical_cards": 6,
+      "protected_worktree": true,
+      "real_model_requests": 0
+    },
+    "native_browser": {
+      "mode": "pre",
+      "transport": "local private browser pipe",
+      "regularWindow": {
+        "outer": 1028,
+        "inner": 897,
+        "chromeHeight": 131,
+        "standalone": false,
+        "scale": 2
+      },
+      "address": {
+        "loopback": true,
+        "hasTicket": false,
+        "pathIsEntry": true
+      },
+      "app": {
+        "outer": 1011,
+        "inner": 1011,
+        "chromeHeight": 0,
+        "standalone": true,
+        "scale": 2
+      },
+      "sameOriginApp": {
+        "outer": 1011,
+        "inner": 1011,
+        "chromeHeight": 0,
+        "standalone": true,
+        "scale": 2
+      },
+      "sameChromeHeight": true,
+      "lessChromeThanBrowser": true,
+      "passed": true
+    },
+    "workspace_gui": {
+      "source": "actual Hermes and Wisp in private loopback namespace",
+      "first_new_session_no_folder": true,
+      "preserved_after_gateway_restart": true,
+      "read_only_references": 2,
+      "primary_count": 1,
+      "recent_count": 3,
+      "bookmarks_count": 1,
+      "card_status": "PROPOSED",
+      "model_requests": 0,
+      "screenshots": {
+        "v8-workspace-daily": "141ad529d517047ec89a389cff2e583edffc9e7ea0705fa5435ab3f0b16e582f",
+        "v8-workspace-selected": "2a010276c05f4895c2575916e69b858a77b08a8c90be7c866ab48096e0b625c0",
+        "v8-card-roles": "cef380c9781c1b62fe90f589e2051bb69838af23a34f5b549f0e12ee1abcc6d7"
+      }
+    },
+    "real_model_requests": 0,
+    "production": {
+      "source": "f8146c8a557d3b848daf925e34678a45b27c5dbf",
+      "release": "0.1.4-de7e89ebb0334cd7",
+      "health": {
+        "unit": "enabled",
+        "active": "active",
+        "health_http": 200,
+        "anonymous_wisp_http": 401,
+        "public_sign_in_gate": false,
+        "listener": "127.0.0.1:18766",
+        "doctor": {
+          "engine": "ok",
+          "listener": "ok",
+          "frontend": "ok",
+          "runtime": "ok",
+          "env_permissions": "ok",
+          "database": "ok"
+        }
+      },
+      "env_mode": "0600",
+      "protected_cards": 6,
+      "installed_offline_smoke": true
+    },
+    "desktop-installed": {
+      "mode": "installed",
+      "bare_launch": true,
+      "gateway_cold_start": false,
+      "warm_xdg_launch": true,
+      "registered_id": "wisp.desktop",
+      "registered_icon": "wisp",
+      "window": {
+        "wm_class": "wisp",
+        "window_role": "pop-up",
+        "task_switcher": true,
+        "skip_pager": false
+      },
+      "second_window": {
+        "wm_class": "wisp",
+        "window_role": "pop-up",
+        "task_switcher": true,
+        "skip_pager": false
+      },
+      "gateway_survived_close": true,
+      "gateway_stayed_same_pid": true,
+      "historical_cards": 6,
+      "protected_worktree": true,
+      "real_model_requests": 0
+    },
+    "native-ui-installed": {
+      "mode": "installed",
+      "transport": "local private browser pipe",
+      "regularWindow": {
+        "outer": 1028,
+        "inner": 897,
+        "chromeHeight": 131,
+        "standalone": false,
+        "scale": 2
+      },
+      "address": {
+        "loopback": true,
+        "hasTicket": false,
+        "pathIsEntry": true
+      },
+      "app": {
+        "outer": 1011,
+        "inner": 1011,
+        "chromeHeight": 0,
+        "standalone": true,
+        "scale": 2
+      },
+      "sameOriginApp": {
+        "outer": 1011,
+        "inner": 1011,
+        "chromeHeight": 0,
+        "standalone": true,
+        "scale": 2
+      },
+      "sameChromeHeight": true,
+      "lessChromeThanBrowser": true,
+      "previousPluginState": "true",
+      "newWindowStoredDecision": true,
+      "workspaceAccess": "Wisp task tab",
+      "workspaceEntryAfterReopen": true,
+      "passed": true
+    }
+  },
+  "sha256": {
+    "daily-first.md": "3cbf60d9c744699bac48fa8897b8fd7b3c724e81c1edb55be0361d157602955d",
+    "daily-signed.md": "64c945343a4db626540d165bec9b36df8885e4cdcf276c6d26f16c4087c2994a",
+    "v8-card-roles.png": "cef380c9781c1b62fe90f589e2051bb69838af23a34f5b549f0e12ee1abcc6d7",
+    "v8-native-app.png": "d19ae680f9bb1ce8e7b29ff12625a64b2577e89ac821265ffc4b8caa8a3e663d",
+    "v8-signed-daily.png": "2fc0b28e28f46dd69e2dc8c43e04a768d6996643f4bc3e435a23672d662e7794",
+    "v8-workspace-daily.png": "141ad529d517047ec89a389cff2e583edffc9e7ea0705fa5435ab3f0b16e582f",
+    "v8-workspace-selected.png": "2a010276c05f4895c2575916e69b858a77b08a8c90be7c866ab48096e0b625c0"
+  },
+  "source_secret_scan": {
+    "commit": "f8146c8a557d3b848daf925e34678a45b27c5dbf",
+    "commits_including_root": 73,
+    "unique_blobs": 768,
+    "index_files": 423,
+    "branch_tips_checked": 24,
+    "synthetic_secret_candidates": 12,
+    "new_secret_findings": 0,
+    "images_reviewed": 11,
+    "git_objects_exact_key_checked": 1186,
+    "modified_profile_files_exact_checked": 116,
+    "exact_credential_matches": 0,
+    "isolated_files_exact_checked": 66
+  }
+}
