@@ -139,6 +139,7 @@ export function canApply(task,preview){
     (!task.integration||task.integration.status==='ROLLED_BACK');
 }
 export function integrationMessage(task){
+  if(task.integration?.kind==='profile_delivery'&&task.integration.status==='APPLIED')return '已簽核的交付物已保存，可從本卡重新開啟。';
   if(task.completion?.source_apply_required===false)return '交付已接受。';
   const state=task.integration?.status;
   if(state==='APPLIED')return '已套回本機專案。備份與候選保留；尚未 Git 提交、推送或部署。';
@@ -645,7 +646,7 @@ export function TaskCard({task,act,busy,copyPatch,loadArtifact,docked=false,befo
       {key:'reject-scope',disabled:busy})];
   const selectedCommand=pending.find(command=>command.id===commandId)??pending[0];
   const canPreviewApply=task.completion&&!deliveryAccepted&&(!task.integration||task.integration.status==='ROLLED_BACK');
-  const canRollback=['APPLIED','APPLYING','ROLLING_BACK','RECOVERY_REQUIRED'].includes(task.integration?.status);
+  const canRollback=!deliveryAccepted&&['APPLIED','APPLYING','ROLLING_BACK','RECOVERY_REQUIRED'].includes(task.integration?.status);
   const declaredArtifacts=(task.locked_spec??task.spec)?.artifacts??[];
   const artifacts=task.artifacts??[];
   const renderArtifact=(path,location)=>{

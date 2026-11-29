@@ -185,6 +185,13 @@ print(json.dumps([card, previews]))
         for key in ('approval_version', 'status', 'completion', 'manual_reviews', 'acceptance_results',
                     'round_history', 'round_diff', 'checkpoint_history', 'artifacts'):
             self.assertEqual(saved[key], accepted[key], key)
+        receipt = saved.get('integration') or {}
+        self.assertEqual(receipt.get('status'), 'APPLIED')
+        self.assertEqual(receipt['kind'], 'profile_delivery')
+        self.assertEqual(receipt['approval_version'], saved['approval_version'])
+        self.assertEqual(receipt['artifact_sha256'], {a['path']: a['sha256'] for a in saved['artifacts']})
+        self.assertFalse(saved['completion']['source_repo_modified'])
+        self.assertIn('交付物', self.service.progress(saved)['next_step'])
         self.assertEqual([item['content'] for item in previews], [CHECKLIST + UPDATE, LETTER])
         self.assertEqual((workspace / checklist).read_text(encoding='utf-8'), CHECKLIST + UPDATE)
         self.assertEqual((workspace / letter).read_text(encoding='utf-8'), LETTER)

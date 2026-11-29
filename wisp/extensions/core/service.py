@@ -386,7 +386,7 @@ class Service:
             next_step = '請求額度已用完；保留 Diff，先核對現有成果，不自動重置或重派。'
         if state == 'ACCEPTED' and (task.get('completion') or {}).get('source_apply_required') is False:
             next_step = '交付物已驗收，可在原任務卡重新開啟。'
-        if applied == 'APPLIED':
+        elif applied == 'APPLIED':
             next_step = '已套回本機來源；尚未 Git 提交、推送或部署。'
         elif applied == 'ROLLED_BACK':
             next_step = '本次套用已撤回，候選與備份仍保留。'
@@ -886,6 +886,14 @@ class Service:
                 'open_items': open_items,
                 'source': {**t['source'], 'objective_id': ident, 'approval_version': version},
                 'decision': self._actor(t, actor) + '-accepted-candidate', 'accepted_at': time.time(), 'source_repo_modified': False}
+            if t.get('workspace_mode') == 'general':
+                # The signed version and its immutable previews are committed in the same transaction.
+                published = {}
+                for item in t['artifacts']:
+                    artifacts.open_preview(t, version, item['path'], item['sha256'])
+                    published[item['path']] = item['sha256']
+                t['integration'] = {'kind': 'profile_delivery', 'status': 'APPLIED', 'approval_version': version,
+                                    'artifact_sha256': published, 'applied_at': t['completion']['accepted_at']}
         return self.public(self.store.update(ident, accept, session=session, version=version, event='accepted'))
 
     @staticmethod
