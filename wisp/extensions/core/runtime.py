@@ -1,5 +1,6 @@
 """Resolve this profile only; no changes to global config or credential files."""
 import json
+import logging
 import re
 from pathlib import Path
 
@@ -10,6 +11,31 @@ from .provider import HERMES_PROVIDERS, available_sources, direct_api_base_allow
 from .platform_support import assess
 
 RUNTIME_FILE = Path(__file__).with_name('runtime.json')
+
+
+def seed_chat_layout(plugin_dir):
+    """Seed Hermes' native Simple mode once when an enabled Wisp dashboard starts."""
+    if plugin_dir.name != 'wisp-core' or plugin_dir.parent.name != 'plugins':
+        return
+    try:
+        import hermes_cli.ui_preferences as preferences
+    except ModuleNotFoundError as error:
+        if error.name in ('hermes_cli', 'hermes_cli.ui_preferences'):
+            return
+        raise
+    home = plugin_dir.parent.parent.resolve()
+    store = preferences.store_path()
+    if store.parent != home or home == (Path.home() / '.hermes').resolve():
+        return
+    # Hermes represents an explicit switch back to Advanced by removing the mode key.
+    # Keep a separate marker so reopening this dashboard respects that choice.
+    marker = 'hermes.desktop.wispChatDefault.v1'
+    try:
+        if marker not in preferences.read_preferences(store)['values']:
+            preferences.write_preferences({marker: '1', 'hermes.desktop.interfaceMode.v1': 'simple'},
+                                          seed=True, path=store)
+    except (preferences.PreferencesBusy, preferences.PreferencesError, OSError):
+        logging.getLogger(__name__).warning('Wisp could not seed the initial Hermes chat layout.')
 
 
 def read_runtime():

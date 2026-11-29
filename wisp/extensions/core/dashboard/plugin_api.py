@@ -18,6 +18,7 @@ if name not in sys.modules:
     spec = importlib.util.spec_from_file_location(name, root/'__init__.py', submodule_search_locations=[str(root)])
     package = importlib.util.module_from_spec(spec); sys.modules[name] = package; spec.loader.exec_module(package)
 runtime = importlib.import_module(name + '.runtime')
+runtime.seed_chat_layout(root)
 model_ledger = importlib.import_module(name + '.model_ledger')
 get_service = runtime.get_service
 memory_api = importlib.import_module(name + '.memory_api')
