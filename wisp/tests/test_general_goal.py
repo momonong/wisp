@@ -325,6 +325,64 @@ print(json.dumps([card, previews]))
         self.assertEqual(edited['task']['objective'], '調整目標')
         self.assertEqual(edited['task']['workspace_mode'], 'general')
         self.assertEqual(edited['task']['allowed_paths'], [path])
+        self.assertEqual(edited['task']['spec']['fields']['scope'], '保固')
+        self.assertEqual(self.launches, [])
+
+    def test_chat_delivery_manifest_supplies_the_same_scope_as_the_form_and_can_start(self):
+        import wisp_test_core as core
+        form = self.service.propose_general('comparison', 'focused_goal', DRAFT['objective'],
+                                            DRAFT['deliverables'], **ROUTE)
+        spec = {**form['spec'], 'fields': {'boundary': '只準備文件', 'approach': '金額先留待填'}}
+        with (patch.object(core, 'get_service', return_value=self.service),
+              patch.object(core, 'current_session', return_value=SESSION),
+              patch.object(core, 'current_project', side_effect=AssertionError('daily is repo-free')),
+              patch.object(core, 'current_development_route', return_value=('hermes-openai-api', 'gpt-6.2-sol', 'high'))):
+            result = json.loads(core.propose({'mode': 'focused_goal', 'objective': DRAFT['objective'], 'spec': spec}))
+        self.assertIn('task', result, result)
+        draft = result['task']
+        self.assertTrue(draft['spec_ready'])
+        self.assertEqual(draft['spec']['fields']['scope'], form['spec']['fields']['scope'])
+        self.assertIsNone(draft['repo'])
+        self.assertEqual(self.launches, [])
+        started = self.action(draft, 'lock_goal')
+        self.assertEqual(started['status'], 'RUNNING')
+        self.assertEqual(started['locked_spec']['fields']['scope'], draft['spec']['fields']['scope'])
+        self.assertEqual(len(self.launches), 1)
+
+    def test_existing_chat_draft_can_reopen_and_lock_without_reentering_scope(self):
+        draft = self.create('focused_goal')
+        ident, version = draft['objective_id'], draft['approval_version']
+        self.service.store.update(ident, lambda row: row['spec']['fields'].pop('scope'))
+        reopened = load_core()(self.root, launch=self.launches.append)
+        card = reopened.snapshot(SESSION)[0]
+        self.assertTrue(card['spec_ready'])
+        self.assertEqual((card['objective_id'], card['approval_version']), (ident, version))
+        self.assertEqual(card['spec']['fields']['scope'], draft['spec']['fields']['scope'])
+        self.assertEqual(reopened.lock_goal(SESSION, ident, version)['locked_spec'], card['spec'])
+
+    def test_pending_information_is_a_proposal_and_does_not_replace_manual_acceptance(self):
+        draft = self.create('focused_goal')
+        ident = draft['objective_id']
+        spec = {**draft['spec'], 'pending_inputs': ['金額待補，先提供可填寫的比較表。']}
+        updated = self.service.edit_draft(SESSION, None, ident, 1, {'spec': spec})
+        self.assertEqual(updated['spec']['pending_inputs'], spec['pending_inputs'])
+        incomplete = self.service.edit_draft(SESSION, None, ident, 2,
+                            {'spec': {**spec, 'acceptance': spec['acceptance'][:1]}})
+        self.assertFalse(incomplete['spec_ready'])
+        self.action(incomplete, 'lock_goal', status=409)
+        self.assertEqual(self.launches, [])
+
+    def test_daily_draft_needs_one_independent_decision_for_each_document(self):
+        draft = self.create('focused_goal')
+        spec = draft['spec']
+        reviews = spec['acceptance']
+        for paths in ([reviews[0]['artifact_paths'][0]], [row['artifact_paths'][0] for row in reviews]):
+            with self.subTest(paths=paths):
+                extra = {**reviews[0], 'id': 'extra', 'artifact_paths': paths}
+                draft = self.service.edit_draft(SESSION, None, draft['objective_id'], draft['approval_version'],
+                                                {'spec': {**spec, 'acceptance': [*reviews, extra]}})
+                self.assertFalse(draft['spec_ready'])
+                self.action(draft, 'lock_goal', status=409)
         self.assertEqual(self.launches, [])
 
 

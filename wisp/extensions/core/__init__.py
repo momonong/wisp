@@ -21,7 +21,7 @@ POLICY += '''
 若使用者明確要求修改已產出的 Quick Fix，且本輪接續資料有 review_input，請用 wisp_propose 的 objective 原樣傳入這次使用者的回饋，附原卡 objective_id、version 並設 revise_current=true。若須擴張，scope 只填本輪必要且已核對的新增項目與原因，新檔只列明確需要建立的路徑。請顯示工具回傳的原卡，等人按卡片決定。只是提問直接回答，意圖不清則詢問。'''
 
 POLICY += '''
-使用者要把報修、行政、研究整理等非程式開發事項做成 Goal 時，用 wisp_propose 設 workspace_mode="general"。不要讀取專案、提供程式檔或測試命令。把 Markdown 或靜態 HTML 交付列在 spec.artifacts，每份文件各設一個 manual_review 條目。用小型或大型 Goal，依原卡規格定稿後才開始。遇到需要操作外部服務、寄信或送件，交付文件只擬草稿並交由使用者。輸入「Wisp 日常 Goal 草稿（尚未開工）」代表來自桌面的日常草稿指令。'''
+使用者明確交辦製作文件、清單或文案時，在原對話用 wisp_propose 建立日常草稿，設 workspace_mode="general"。不要讀取專案、提供程式檔或測試命令。把 Markdown 或靜態 HTML 交付列在 spec.artifacts，每份文件各設一個 manual_review。交付範圍可由清單推得。確有待補的資料，用 spec.pending_inputs 逐項寫出缺什麼、現階段可先做什麼。把工具傳回的 ::wisp-task 卡放在這次回覆，供使用者確認開工或調整，已有同一草稿時更新原卡。遇到需要操作外部服務、寄信或送件，交付文件只擬草稿並交由使用者。輸入「Wisp 日常 Goal 草稿（尚未開工）」代表來自桌面的日常草稿指令。'''
 
 POLICY += '''
 資料夾由使用者在工作區選擇器指定。沒有主寫入資料夾時使用日常 Goal。主資料夾的修改僅在核准的候選副本執行。
@@ -52,6 +52,8 @@ PROPOSE = {'name':'wisp_propose','description':'提出或更新 Wisp 任務卡�
         'spec':{'type':'object','properties':{
             'fields':{'type':'object','properties':{k:{'type':'string'} for keys in collaboration.FIELDS.values() for k in keys},
                       'description':'focused_goal: boundary/scope/approach。full_goal: audience/deliverable/architecture/interface/milestones/stop_conditions。只填已釐清欄位。','additionalProperties':False},
+            'pending_inputs':{'type':'array','maxItems':16,'items':{'type':'string','minLength':1,'maxLength':2000},
+                              'description':'日常交辦可選。每項列出尚缺的資料與可先進行的做法。'},
             'stages':{'type':'array','minItems':2,'maxItems':collaboration.MAX_STAGES,'items':{
                 'type':'object','properties':{'title':{'type':'string','maxLength':120},
                     'instruction':{'type':'string','maxLength':2000},'allowed_paths':PATHS,

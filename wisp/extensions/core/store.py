@@ -6,7 +6,16 @@ from pathlib import Path
 import sqlite3
 import time
 
-from . import memories
+from . import general_goal, memories
+
+
+def _decode_task(body):
+    task = json.loads(body)
+    # v8 chat drafts could omit the implicit scope. Reads must show the same
+    # specification that the next human action locks, without changing its version.
+    if task.get('workspace_mode') == 'general' and task['status'] == 'DRAFT':
+        general_goal.fill_delivery_scope(task['mode'], task['spec'])
+    return task
 
 
 class Store:
@@ -97,7 +106,7 @@ class Store:
             raise ValueError('TASK_NOT_FOUND')
         if session is not None and row[0] != session:
             raise ValueError('SESSION_MISMATCH')
-        return json.loads(row[1])
+        return _decode_task(row[1])
 
     def load(self, ident, session=None):
         with self.connection() as conn:
@@ -120,7 +129,7 @@ class Store:
     def list(self, session):
         with self.connection() as conn:
             rows = conn.execute('SELECT body FROM tasks WHERE session=? ORDER BY rowid DESC LIMIT 50', (session,)).fetchall()
-            return [json.loads(row[0]) for row in rows]
+            return [_decode_task(row[0]) for row in rows]
 
     def open_draft(self, session):
         with self.connection() as conn:

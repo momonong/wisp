@@ -15,9 +15,11 @@ FIELDS = {
 MAX_STAGES = 32
 
 
-def clean_spec(mode, document, commands, allowed_paths=()):
+def clean_spec(mode, document, commands, allowed_paths=(), *, general=False):
     keys = {'fields', 'acceptance', 'stages'} if mode == 'full_goal' else {'fields', 'acceptance'}
     keys.add('artifacts')
+    if general:
+        keys.add('pending_inputs')
     if not isinstance(document, dict) or set(document) - keys:
         raise ValueError('INVALID_GOAL_SPEC')
     fields = document.get('fields', {})
@@ -34,6 +36,13 @@ def clean_spec(mode, document, commands, allowed_paths=()):
     manifest = artifacts.clean_manifest(document.get('artifacts', []), allowed_paths)
     if 'artifacts' in document:
         result['artifacts'] = manifest
+    if general:
+        general_goal.fill_delivery_scope(mode, result)
+        if 'pending_inputs' in document:
+            pending = document['pending_inputs']
+            if not isinstance(pending, list) or len(pending) > 16:
+                raise ValueError('INVALID_GOAL_SPEC')
+            result['pending_inputs'] = [text(item) for item in pending]
     artifact_paths = {entry['path'] for entry in manifest}
     manual_ids = set()
     for row in criteria:

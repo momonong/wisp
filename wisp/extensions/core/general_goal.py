@@ -38,9 +38,18 @@ def allowed_paths(brief):
 
 def ready(spec):
     paths = {item['path'] for item in spec.get('artifacts', [])}
-    individual = {item['artifact_paths'][0] for item in spec.get('acceptance', [])
+    criteria = spec.get('acceptance', [])
+    individual = {item['artifact_paths'][0] for item in criteria
                   if item.get('type') == 'manual_review' and len(item['artifact_paths']) == 1}
-    return bool(paths) and paths == individual
+    return bool(paths) and paths == individual and len(criteria) == len(paths)
+
+
+def fill_delivery_scope(mode, spec):
+    """A declared document manifest already defines the scope of a daily Goal."""
+    key = {'focused_goal': 'scope', 'full_goal': 'deliverable'}.get(mode)
+    deliveries = spec.get('artifacts', [])
+    if key and deliveries and key not in spec['fields']:
+        spec['fields'][key] = '、'.join(item['label'] for item in deliveries)
 
 
 def draft_spec(mode, deliverables):
@@ -60,11 +69,9 @@ def draft_spec(mode, deliverables):
                            'steps': f'開啟並閱讀「{title.strip()}」', 'expected': item['expected']})
     if mode == 'focused_goal':
         fields = {'boundary': '依本卡目標和所列交付物辦理。',
-                  'scope': '製作已列出的交付物供使用者逐項核對。',
                   'approach': '整理可直接查看的文件。缺少的個人或案件資料以待填欄位標明。'}
     elif mode == 'full_goal':
         fields = {'audience': '使用者及本卡目標所描述的讀者。',
-                  'deliverable': '、'.join(item['label'].strip() for item in manifest),
                   'architecture': '依序核對工作計畫、製作文件並交付。',
                   'interface': '在原任務卡開啟各份文件，核對對應條件並簽核。',
                   'milestones': '先在階段檢查點確認準備計畫，再製作交付文件。',

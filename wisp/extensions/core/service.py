@@ -178,7 +178,7 @@ class Service:
             task['route']['reason'] = '日常事務 Goal 依核准規格製作交付物，由你在原任務卡逐項簽核。'
         if is_goal:
             task.update(status='DRAFT', spec=collab.clean_spec(mode, brief.get('spec', {}),
-                        task['allowed_commands'], task['allowed_paths']))
+                        task['allowed_commands'], task['allowed_paths'], general=general))
             stages = task['spec'].get('stages')
             if general and stages:
                 require(set(stages[-1]['allowed_paths']) == set(allowed_paths), 'GENERAL_GOAL_FINAL_DELIVERABLES_REQUIRED')
@@ -514,7 +514,8 @@ class Service:
             if lock:
                 require(t['status'] == 'DRAFT', 'STATE_CONFLICT')
                 require(collab.ready(t), 'GOAL_SPEC_INCOMPLETE')
-                spec = collab.clean_spec(t['mode'], t['spec'], t['allowed_commands'], t['allowed_paths'])
+                spec = collab.clean_spec(t['mode'], t['spec'], t['allowed_commands'], t['allowed_paths'],
+                                        general=t.get('workspace_mode') == 'general')
                 if t['mode'] == 'full_goal':
                     spec['stages'] = checkpoints.stage_plan(t, spec)
                     t.update(stage_index=0, checkpoint_history=[], stage_diff='', stage_changes=[])
