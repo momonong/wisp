@@ -22,6 +22,7 @@ model_ledger = importlib.import_module(name + '.model_ledger')
 get_service = runtime.get_service
 memory_api = importlib.import_module(name + '.memory_api')
 memory_context = importlib.import_module(name + '.memory_context')
+workspace_picker_api = importlib.import_module(name + '.workspace_picker_api')
 
 
 def private_response(response: Response):
@@ -30,6 +31,7 @@ def private_response(response: Response):
 
 router = APIRouter(dependencies=[Depends(private_response)])
 memory_api.mount(router, lambda: get_service())
+workspace_picker_api.mount(router, lambda: get_service())
 
 
 @router.get('/overview')

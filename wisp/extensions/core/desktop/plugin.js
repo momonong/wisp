@@ -766,6 +766,9 @@ export function TaskCard({task,act,busy,copyPatch,loadArtifact,docked=false,befo
     h('p',{style:{...wrap,fontSize:'15px',margin:'10px 0'}},objectivePreview(task.objective)),
     task.objective.length>180&&details('完整交辦與限制',h('p',{style:{...wrap,whiteSpace:'pre-wrap'}},task.objective)),
     h('p',{style:muted},general?`日常事務 · ${modes[mode]??mode}`:modes[mode]??mode),
+    task.workspace_selection&&h('section',{'aria-label':'任務卡工作區',style:{...wrap,margin:'8px 0 12px'}},
+      h('strong',null,'任務卡工作區'),
+      workspaceRoles(task.workspace_selection)),
     draft&&!fields&&h('p',{style:muted},'請在原對話補齊檔案範圍與驗收方式，再提出動態微調任務。'),
     draft&&fields&&task.spec_ready!==true&&h('p',{style:muted},'請先在原對話補齊規格與驗收清單。'),
     draft&&discussionVersion===task.approval_version&&h('p',{role:'status'},'請在原對話輸入要補充或修改的規格。'),
@@ -1003,6 +1006,133 @@ export function GeneralGoalForm({create,busy}){
         control(busy?'正在保存草稿…':'建立草稿',undefined,{type:'submit',primary:true,disabled:busy||!ready}))));
 }
 
+function workspaceRoles({primary,references},removeReference){
+  return h('dl',{style:{...wrap,margin:'6px 0'}},
+    h('dt',{style:{fontWeight:600}},'主寫入'),
+    h('dd',{style:{margin:'0 0 6px'}},primary?h('code',null,primary):h('span',{style:muted},'未設定')),
+    h('dt',{style:{fontWeight:600}},'唯讀參考'),
+    h('dd',{style:{margin:0}},references.length
+      ?h('ul',{style:{margin:'4px 0',paddingInlineStart:'18px'}},...references.map(path=>
+        h('li',{key:path},h('code',null,path),removeReference?.(path))))
+      :h('span',{style:muted},'未設定')));
+}
+
+function workspaceError(error){
+  const codes={
+    WORKSPACE_PATH_DENIED:'這個資料夾超出可選範圍。',
+    WORKSPACE_PATH_UNAVAILABLE:'資料夾已移動或無法開啟。請選擇其他資料夾。',
+    WORKSPACE_MOUNT_REJECTED:'這個資料夾跨越可瀏覽的掛載邊界。請選擇其他資料夾。',
+    WORKSPACE_ISOLATION_UNAVAILABLE:'目前無法驗證資料夾的掛載邊界。',
+    WORKSPACE_REFERENCE_DUPLICATE:'這個資料夾已加入唯讀參考。',
+    WORKSPACE_ROLES_OVERLAP:'主寫入與唯讀參考不可包含彼此。請選擇不同的資料夾。',
+    WORKSPACE_INPUT_INVALID:'選取內容無法保存。一次最多可加入 16 個唯讀參考。',
+    WORKSPACE_BOOKMARK_LIMIT:'書籤已滿。移除一筆後即可加入。',
+  };
+  const message=String(error?.message??error);
+  return Object.entries(codes).find(([code])=>message.includes(code))?.[1]??'工作區暫時無法更新，請重試。';
+}
+
+function useWorkspacePicker(ctx,scope,enabled){
+  const [state,setState]=useState(null),[listing,setListing]=useState(null);
+  const [pending,setPending]=useState(null),[error,setError]=useState(null);
+  const request=useRef(null);
+  const sessionQuery=`session_id=${encodeURIComponent(scope.session)}`;
+  const invoke=async(path,options,receive)=>{
+    if(!enabled||!sameScope(scope)||request.current?.key===scope.key)return;
+    const active={key:scope.key};
+    request.current=active;
+    setPending(active);
+    setError(null);
+    try{
+      const data=await ctx.rest(path,options);
+      if(sameScope(scope)&&request.current===active)receive({key:scope.key,data});
+    }catch(failure){
+      if(sameScope(scope)&&request.current===active)setError({key:scope.key,text:workspaceError(failure)});
+    }finally{
+      if(request.current===active){
+        request.current=null;
+        setPending(null);
+      }
+    }
+  };
+  const reload=()=>invoke(`/workspaces?${sessionQuery}`,undefined,setState);
+  useEffect(()=>{
+    if(enabled)void reload();
+    return()=>{if(request.current?.key===scope.key)request.current=null;};
+  },[scope.key,enabled]);
+  return {
+    state:state?.key===scope.key?state.data:null,
+    listing:listing?.key===scope.key?listing.data:null,
+    busy:pending?.key===scope.key,
+    error:error?.key===scope.key?error.text:'',
+    reload,
+    browse:path=>invoke(`/workspaces/browse?${sessionQuery}${path?`&path=${encodeURIComponent(path)}`:''}`,
+      undefined,setListing),
+    closeBrowse:()=>setListing(null),
+    select:(primary,references)=>invoke('/workspaces',{method:'PUT',body:{session_id:scope.session,primary,references}},setState),
+    bookmark:(path,enabled)=>invoke('/workspaces/bookmarks',{method:'PUT',body:{session_id:scope.session,path,enabled}},setState)
+  };
+}
+
+function workspacePicker(workspace,busy){
+  const {state,listing,error,reload,browse,closeBrowse,select,bookmark}=workspace;
+  const disabled=busy||workspace.busy;
+  if(!state?.selection)return h('section',{'aria-label':'工作區',style:{marginTop:'12px'}},
+    h('strong',null,'工作區'),
+    h('p',{role:error?'alert':'status'},error||'正在讀取工作區…'),
+    error&&control('重新讀取工作區',reload,{disabled}));
+  const {selection,selection_unavailable:unavailable,bookmarks=[],recent=[]}=state;
+  const {primary,references}=selection;
+  const choosePrimary=path=>select(path,references.filter(ref=>ref!==path));
+  const folderActions=path=>{
+    const saved=bookmarks.includes(path);
+    return h('div',{style:actionsRow},
+      control('設為主寫入',()=>choosePrimary(path),{primary:true,disabled:disabled||path===primary}),
+      control('加入唯讀參考',()=>select(primary,[...references,path]),{disabled:disabled||path===primary||references.includes(path)}),
+      control(saved?'移除書籤':'加入書籤',()=>bookmark(path,!saved),{disabled}));
+  };
+  const quickFolders=(title,paths)=>paths.length>0&&details(title,
+    h('ul',{style:{listStyle:'none',padding:0,margin:'4px 0'}},...paths.map(path=>
+      h('li',{key:path,style:{...wrap,marginBottom:'6px'}},
+        control(path,()=>choosePrimary(path),{disabled:disabled||path===primary,'aria-label':`設為主寫入：${path}`,
+          style:{textAlign:'left',overflowWrap:'anywhere'}}),
+        control('開啟',()=>browse(path),{disabled,'aria-label':`瀏覽：${path}`})))));
+  return h('section',{'aria-label':'工作區',style:{...wrap,marginTop:'12px'},'aria-busy':workspace.busy},
+    h('strong',null,'工作區'),
+    h('p',{role:'status',style:{margin:'4px 0'}},unavailable?'有已選資料夾無法使用。':primary?'專案模式':'日常事務模式'),
+    workspaceRoles(selection,path=>control('移除',()=>select(primary,references.filter(ref=>ref!==path)),
+      {disabled,'aria-label':`移除唯讀參考：${path}`,style:{marginInlineStart:'6px'}})),
+    error&&h('p',{role:'alert'},error),
+    h('div',{style:actionsRow},
+      control(listing?'關閉資料夾瀏覽':'瀏覽資料夾',listing?closeBrowse:()=>browse(),{disabled,'aria-expanded':!!listing}),
+      primary&&control('清除主寫入',()=>select(null,references),{disabled}),
+      unavailable&&control('確認保留可用路徑',()=>select(primary,references),{disabled})),
+    listing&&h('div',{'aria-label':'可瀏覽資料夾',style:{marginTop:'10px',padding:'8px',border:'1px solid var(--ui-stroke-secondary)'}},
+      listing.path&&control(listing.parent?'上一層':'回到可瀏覽根目錄',()=>browse(listing.parent),{disabled}),
+      h('p',{style:{margin:'6px 0'}},listing.path?h('code',null,listing.path):'可瀏覽根目錄'),
+      listing.selectable&&folderActions(listing.path),
+      h('ul',{style:{...scrollArea,listStyle:'none',padding:0,margin:'6px 0',maxHeight:'280px'}},
+        ...listing.directories.map(row=>h('li',{key:row.path},
+          control(row.name,()=>browse(row.path),{disabled,style:{textAlign:'left',overflowWrap:'anywhere'}})))),
+      listing.directories.length===0&&h('p',{style:muted},'這裡沒有可瀏覽的子資料夾。'),
+      listing.truncated&&h('p',{style:muted},'此層只顯示部分項目。可輸入完整路徑前往其他資料夾。'),
+      h('form',{key:listing.path,'aria-label':'開啟完整資料夾路徑',onSubmit:event=>{
+        event.preventDefault();
+        const path=event.currentTarget.elements.namedItem('workspace-path').value;
+        if(!disabled&&path)return browse(path);
+      }},
+      h('label',null,'完整資料夾路徑',h('input',{name:'workspace-path',type:'text',required:true,maxLength:4096,
+        disabled,autoComplete:'off',spellCheck:false,style:{...selectStyle,boxSizing:'border-box',fontSize:'16px',margin:'4px 0'}})),
+      control('開啟路徑',undefined,{type:'submit',disabled}))),
+    quickFolders('最近使用',recent),quickFolders('書籤',bookmarks));
+}
+
+function WorkspaceEntry(){
+  const session=useValue(host.state.focusedStoredSessionId);
+  return control(session?'工作區':'工作區 · 日常事務',()=>host.revealPane?.('wisp-core:workflow'),
+    {style:{paddingInline:'8px'}});
+}
+
 function Workflow({ctx,taskId,sessionId}){
   useValue(host.state.focusedStoredSessionId);useValue(host.state.profile);useValue(host.state.focusedSessionProfile);useGatewayActivationEpoch();
   const compact=useCompactLayout();
@@ -1012,8 +1142,13 @@ function Workflow({ctx,taskId,sessionId}){
     [operation,setOperation]=useState(null),[notice,setNotice]=useState(null);
   const [selection,setSelection]=useState(null),[expandedScope,setExpandedScope]=useState(null);
   const actionGeneration=useRef(0);
+  const blankRequest=useRef(null);
+  const [blankStatus,setBlankStatus]=useState(null);
   const busy=operation?.key===key;
   const permitted=sameScope(scope)&&(!sessionId||scope.session===sessionId);
+  const workspace=useWorkspacePicker(ctx,scope,permitted&&!taskId);
+  const activeSelection=workspace.state?.selection;
+  const daily=!!activeSelection&&!activeSelection.primary&&!workspace.state.selection_unavailable;
   const dialogOpen=!!(compact&&taskId&&permitted&&expandedScope===key);
   const frame=useDialogFrame(dialogOpen);
   useEffect(()=>{setExpandedScope(null);},[key]);
@@ -1051,7 +1186,7 @@ function Workflow({ctx,taskId,sessionId}){
     finally{actionGeneration.current++;setOperation(current=>current===pending?null:current);}
   };
   const createGeneral=async values=>{
-    if(busy||taskId||!permitted||!sameScope(scope))return null;
+    if(busy||workspace.busy||!daily||taskId||!permitted||!sameScope(scope))return null;
     const pending={key};setOperation(pending);setActionError(null);setNotice(null);
     actionGeneration.current++;
     try{
@@ -1071,6 +1206,32 @@ function Workflow({ctx,taskId,sessionId}){
       setOperation(current=>current===pending?null:current);
     }
   };
+  const openBlank=async()=>{
+    if(taskId||scope.session||currentScope().key!==scope.key)return;
+    if(blankRequest.current?.key!==scope.key)blankRequest.current={key:scope.key,id:crypto.randomUUID()};
+    const request=blankRequest.current;
+    if(request.pending)return;
+    request.pending=true;
+    const pending={key:scope.key,pending:true};
+    setBlankStatus(pending);
+    const stillOnDraft=()=>currentScope().key===scope.key&&blankRequest.current===request;
+    try{
+      if(!request.session){
+        const result=await host.request('session.create',{source:'desktop',request_id:request.id});
+        if(typeof result?.stored_session_id!=='string'||!result.stored_session_id)
+          throw new Error('EMPTY_SESSION_RESULT');
+        request.session=result.stored_session_id;
+      }
+      if(!stillOnDraft())return;
+      await host.openSession(request.session,{profile:scope.profile||undefined});
+      if(blankRequest.current===request)blankRequest.current=null;
+    }catch{
+      if(stillOnDraft())setBlankStatus({key:scope.key,error:true});
+    }finally{
+      request.pending=false;
+      setBlankStatus(previous=>previous===pending?null:previous);
+    }
+  };
   const tasks=data?.key===key?data.tasks:null;
   const readError=fetchError?.key===key?fetchError.message:'';
   const failedAction=actionError?.key===key?actionError.message:'';
@@ -1084,13 +1245,25 @@ function Workflow({ctx,taskId,sessionId}){
       failedAction&&h('section',{style:{...box,...wrap}},h('p',{role:'alert'},`操作未完成：${failedAction}`),control('關閉操作提示',()=>setActionError(null))),
       notice?.key===key&&h('p',{role:'status',style:box},notice.message),
       tasks===null&&!readError&&h('p',{role:'status',style:box},'正在讀取這個對話的任務…'),
-      tasks?.length===0&&h('div',{style:box},h('p',null,'這個對話還沒有 Wisp 任務。'),h('p',{style:muted},'直接在聊天中描述要修正的問題。Wisp 會先列出可修改檔案與驗收方式，等你批准後再交給 OpenCode。'))):
-    h('p',{style:box},'請開啟任務所屬的對話與 profile。');
+      tasks?.length===0&&h('div',{style:box},h('p',null,'這個對話還沒有 Wisp 任務。'),
+        daily&&h('p',{style:muted},'在聊天中描述要處理的日常事務，或建立日常 Goal 安排交付與簽核。'),
+        activeSelection?.primary&&!workspace.state.selection_unavailable&&h('p',{style:muted},
+          '在聊天中描述主寫入資料夾要修正的問題。Wisp 會先列出可修改檔案與驗收方式，等你批准後再交給 OpenCode。'))):
+    (taskId||scope.session)&&h('p',{style:box},'請開啟任務所屬的對話與 profile。');
   const current=permitted&&(tasks?.find(task=>selection?.key===key&&selection.id===task.objective_id)??tasks?.[0]);
   const renderCard=(task,docked,before)=>h(TaskCard,{key:JSON.stringify([scope.key,task.objective_id]),
     task,act,busy,copyPatch,loadArtifact:(current,artifact)=>performArtifactRead(ctx,scope,current,artifact),docked,before});
   const header=h('header',{style:box},h('h2',{style:{margin:0,fontSize:'16px',fontWeight:600}},'Wisp 任務'),
-    !taskId&&permitted&&h(GeneralGoalForm,{key:scope.key,create:createGeneral,busy}),
+    !taskId&&permitted&&workspacePicker(workspace,busy),
+    !taskId&&!scope.session&&h('section',{'aria-label':'工作區',style:{marginTop:'12px'}},
+      h('strong',null,'工作區'),
+      h('p',{role:'status'},'日常事務模式'),
+      h('p',{style:muted},'建立空白對話後即可選擇資料夾或安排日常 Goal。'),
+      blankStatus?.key===scope.key&&blankStatus.error&&h('p',{role:'alert'},'無法開啟空白對話，請重試。'),
+      typeof host.request==='function'&&typeof host.openSession==='function'&&
+        control('建立空白對話',openBlank,{disabled:blankStatus?.key===scope.key&&blankStatus.pending===true})),
+
+    !taskId&&permitted&&daily&&h(GeneralGoalForm,{key:scope.key,create:createGeneral,busy:busy||workspace.busy}),
     !taskId&&details('模型來源與用量',h(SourceOverview,{ctx})));
   const picker=!taskId&&tasks?.length>1&&
     h('div',{style:{...box,flexShrink:0}},h('label',{style:{display:'block'}},'選擇任務',
@@ -1415,5 +1588,6 @@ export default {
       if(attrs.id===undefined)return h(GmailWorkflow,{ctx,sessionId,configurationOnly:true});
       return /^[a-f0-9]{32}$/.test(attrs.id)?h(GmailWorkflow,{ctx,draftId:attrs.id,sessionId}):null;
     }}});
+    ctx.register({id:'workspace-entry',area:'composer.actions',render:()=>h(WorkspaceEntry)});
   }
 };

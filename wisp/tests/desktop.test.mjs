@@ -4,8 +4,8 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
 
-async function load({revealPane,viewport={width:1400,height:900,narrow:false},touch=false}={}){
-  let session='chat-a',epoch=1;
+async function load({revealPane,initialSession='chat-a',request,openSession,viewport={width:1400,height:900,narrow:false},touch=false}={}){
+  let session=initialSession,epoch=1;
   let hookIndex=0;
   const states=[],effects=[],pendingEffects=[],timers=new Set();
   const useState=initial=>{
@@ -21,7 +21,7 @@ async function load({revealPane,viewport={width:1400,height:900,narrow:false},to
   };
   const useRef=initial=>useState({current:initial})[0];
   const atom=get=>({get});
-  const sdk={host:{revealPane,state:{focusedStoredSessionId:atom(()=>session),profile:atom(()=>''),focusedSessionProfile:atom(()=>''),viewport:atom(()=>viewport)}},gatewayActivationEpoch:()=>epoch,
+  const sdk={host:{revealPane,request,openSession,state:{focusedStoredSessionId:atom(()=>session),profile:atom(()=>''),focusedSessionProfile:atom(()=>''),viewport:atom(()=>viewport)}},gatewayActivationEpoch:()=>epoch,
     useGatewayActivationEpoch:()=>epoch,useValue:a=>a.get(),Button:'button',Textarea:'textarea',TRANSCRIPT_DIRECTIVE_AREA:'transcript.directives',
     Dialog:'dialog-shell',DialogContent:'dialog-content',DialogTitle:'dialog-title',DialogTrigger:'dialog-trigger'};
   const window={matchMedia:()=>({matches:touch})};
@@ -38,7 +38,7 @@ async function load({revealPane,viewport={width:1400,height:900,narrow:false},to
   const mountElement=element=>({
     render:()=>{hookIndex=0;const tree=element.type(element.props);while(pendingEffects.length)pendingEffects.shift()();return tree;},
     poll:async()=>{for(const timer of timers)await timer();},flush:()=>new Promise(resolve=>setImmediate(resolve))});
-  return {api:module.namespace,switchSession:()=>{session='chat-b';epoch++;},mount:ctx=>{
+  return {api:module.namespace,switchSession:()=>{session='chat-b';epoch++;},focusSession:next=>{session=next;},mount:ctx=>{
     const contributions=[];module.namespace.default.register({...ctx,register:c=>contributions.push(c)});
     return mountElement(contributions[0].render());
   },mountDirective:(ctx,id)=>{
@@ -235,6 +235,7 @@ test('a delayed poll cannot overwrite a discussed draft or strip its capability 
       assert.equal(options.body.version,2);
       return {objective_id:'x',status:'DRAFT',approval_version:3};
     }
+    if(path.startsWith('/workspaces'))return neutralWorkspaces;
     if(++pollCalls===1)return {tasks:[task]};
     return new Promise(resolve=>{completePoll=resolve;});
   }});
@@ -257,7 +258,7 @@ test('unknown and failed checks never enable acceptance',async()=>{
 test('desktop registers development, Gmail and memory panes with chat contributions',async()=>{
   const {api}=await load();const contributions=[];
   api.default.register({register:c=>contributions.push(c)});
-  assert.deepEqual(Array.from(contributions,c=>c.area),['panes','transcript.directives','composer.middleware','panes','panes','transcript.directives']);
+  assert.deepEqual(Array.from(contributions,c=>c.area),['panes','transcript.directives','composer.middleware','panes','panes','transcript.directives','composer.actions']);
   assert.equal(contributions[0].title,'Wisp 任務');
   assert.equal(contributions[1].data.name,'wisp-task');
   assert.equal(typeof contributions[2].data.handler,'function');
@@ -318,11 +319,12 @@ test('the Wisp pane creates a daily draft with two individual deliverables befor
   const draft={...baseTask,workspace_mode:'general',repo:null,status:'DRAFT'};
   const workflow=mount({rest:async(path,body)=>{
     calls.push([path,body]);
+    if(path.startsWith('/workspaces'))return neutralWorkspaces;
     return path==='/general-goals'?draft:{tasks:[]};
   }});
-  const empty=workflow.render();
+  workflow.render();
   await workflow.flush();
-  const formEntry=nodes(empty).find(node=>node.type?.name==='GeneralGoalForm');
+  const formEntry=nodes(workflow.render()).find(node=>node.type?.name==='GeneralGoalForm');
   assert.ok(formEntry);
   const form=mountGeneralGoal(formEntry.props);
   findButton(form.render(),'建立日常 Goal').props.onClick();
@@ -1213,4 +1215,160 @@ test('memory manager requires explicit save, supports disable and delete, and hi
   assert.equal(calls.find(call=>call.method==='DELETE').body.version,2);
   assert.doesNotMatch(content(flow.render()),/附上檢核方塊/);
   switchSession();assert.doesNotMatch(content(flow.render()),/附上檢核方塊/);
+});
+
+const neutralWorkspaces={selection:{primary:null,references:[]},selection_unavailable:false,recent:[],bookmarks:[]};
+
+test('workspace picker starts neutral and keeps read-only references in daily mode',async()=>{
+  const {mount}=await load();
+  const project='/home/fixture/projects/demo',reference='/home/fixture/Documents';
+  let saved=neutralWorkspaces;
+  const calls=[];
+  const flow=mount({rest:async(path,options)=>{
+    calls.push([path,options]);
+    if(path.startsWith('/tasks'))return {tasks:[]};
+    if(path.startsWith('/workspaces/browse')){
+      const current=new URLSearchParams(path.split('?')[1]).get('path');
+      return current?{path:current,parent:null,selectable:true,directories:[]}:
+        {path:null,parent:null,selectable:false,directories:[{name:'Documents',path:reference,selectable:true}]};
+    }
+    if(path==='/workspaces/bookmarks'){
+      saved={...saved,bookmarks:options.body.enabled?[options.body.path]:[]};
+    }else if(path==='/workspaces'&&options?.method==='PUT'){
+      const {primary,references}=options.body;
+      saved={...saved,selection:{primary,references},recent:[project,reference]};
+    }
+    return saved;
+  }});
+  const render=()=>flow.render(),click=label=>findButton(render(),label).props.onClick();
+  render();await flow.flush();
+  assert.match(content(render()),/日常事務模式/);
+  assert.ok(nodes(render()).find(node=>node.type?.name==='GeneralGoalForm'));
+  assert.equal(calls.some(([path])=>path.startsWith('/workspaces/browse')),false);
+  await click('瀏覽資料夾');
+  await click('Documents');
+  await click('加入唯讀參考');
+  assert.deepEqual(JSON.parse(JSON.stringify(saved.selection)),{primary:null,references:[reference]});
+  assert.match(content(render()),/日常事務模式/);
+  assert.ok(nodes(render()).find(node=>node.type?.name==='GeneralGoalForm'));
+  await click('加入書籤');
+  assert.deepEqual(saved.bookmarks,[reference]);
+  await click('移除書籤');
+  assert.deepEqual(saved.bookmarks,[]);
+  const recent=nodes(render()).find(node=>node.type==='button'&&node.props['aria-label']===`設為主寫入：${project}`);
+  await recent.props.onClick();
+  assert.match(content(render()),/主寫入/);
+  assert.equal(nodes(render()).find(node=>node.type?.name==='GeneralGoalForm'),undefined);
+  await click('清除主寫入');
+  assert.deepEqual(JSON.parse(JSON.stringify(saved.selection)),{primary:null,references:[reference]});
+  assert.match(content(render()),/日常事務模式/);
+});
+
+test('a late picker response cannot show a previous session selection',async()=>{
+  const {mount,switchSession}=await load();
+  let complete;
+  const flow=mount({rest:async path=>{
+    if(path.startsWith('/tasks'))return {tasks:[]};
+    if(path.includes('chat-a'))return new Promise(resolve=>{complete=resolve;});
+    return neutralWorkspaces;
+  }});
+  flow.render();
+  switchSession();flow.render();await flow.flush();
+  complete({...neutralWorkspaces,selection:{primary:'/previous-session/workspace',references:[]}});
+  await flow.flush();
+  assert.doesNotMatch(content(flow.render()),/previous-session/);
+  assert.match(content(flow.render()),/日常事務模式/);
+});
+
+test('task card labels the frozen primary and read-only references before approval',async()=>{
+  const {mountCard}=await load();
+  const task={...baseTask,workspace_selection:{primary:'/fixtures/project',references:['/fixtures/guide','/fixtures/data']}};
+  const tree=mountCard({task,act:async()=>null,busy:false}).render();
+  const roles=nodes(tree).find(node=>node.props?.['aria-label']==='任務卡工作區');
+  assert.ok(roles);
+  assert.match(content(roles),/主寫入.*\/fixtures\/project/);
+  assert.match(content(roles),/唯讀參考.*\/fixtures\/guide.*\/fixtures\/data/);
+});
+
+test('the composer provides a workspace entry even before the first chat message',async()=>{
+  const reveals=[],contributions=[];
+  const {api}=await load({initialSession:null,revealPane:id=>reveals.push(id)});
+  api.default.register({register:c=>contributions.push(c)});
+  const entry=contributions.find(c=>c.id==='workspace-entry');
+  assert.equal(entry?.area,'composer.actions');
+  const button=entry.render().type();
+  assert.match(content(button),/工作區.*日常事務/);
+  button.props.onClick();
+  assert.deepEqual(reveals,['wisp-core:workflow']);
+});
+
+test('an explicit blank session creates one durable chat without sending a prompt or inheriting cwd',async()=>{
+  const creates=[],opens=[];
+  const {mount}=await load({initialSession:null,request:async(method,params)=>{
+    creates.push([method,params]);
+    if(creates.length===1)throw Error('RESPONSE_UNAVAILABLE');
+    return {stored_session_id:'persisted-chat'};
+  },openSession:async id=>{
+    opens.push(id);
+    if(opens.length===1)throw Error('TEMPORARY_OPEN_FAILURE');
+  }});
+  const flow=mount({rest:async()=>{throw Error('Unexpected workspace request before binding a session');}});
+  const create=()=>findButton(flow.render(),'建立空白對話');
+  await create().props.onClick();
+  assert.match(content(flow.render()),/無法開啟空白對話/);
+  await create().props.onClick();
+  assert.match(content(flow.render()),/無法開啟空白對話/);
+  await create().props.onClick();
+  assert.deepEqual(opens,['persisted-chat','persisted-chat']);
+  assert.deepEqual(creates.map(([method])=>method),['session.create','session.create']);
+  assert.match(creates[0][1].request_id,/^[a-f0-9-]{36}$/);
+  assert.equal(creates[0][1].source,'desktop');
+  assert.deepEqual(creates[1][1],creates[0][1]);
+  assert.deepEqual(Object.keys(creates[0][1]).sort(),['request_id','source']);
+});
+
+test('going back to a fresh draft creates a different stored chat after a successful open',async()=>{
+  const creates=[],opens=[];
+  const {mount,focusSession}=await load({initialSession:null,request:async(method,params)=>{
+    creates.push([method,params]);
+    return {stored_session_id:`persisted-chat-${creates.length}`};
+  },openSession:async id=>{
+    opens.push(id);
+    focusSession(id);
+  }});
+  const flow=mount({rest:async path=>path.startsWith('/tasks')?{tasks:[]}:neutralWorkspaces});
+  const create=()=>findButton(flow.render(),'建立空白對話');
+  await create().props.onClick();
+  flow.render();
+  focusSession(null);
+  const button=create();
+  assert.equal(button.props.disabled,false);
+  await button.props.onClick();
+  assert.deepEqual(opens,['persisted-chat-1','persisted-chat-2']);
+  assert.equal(creates.length,2);
+  assert.notEqual(creates[0][1].request_id,creates[1][1].request_id);
+});
+
+test('a complete path outside the truncated results is checked by the browse API before selection',async()=>{
+  const {mount}=await load();
+  const entered='/home/fixture/projects/另一個資料夾';
+  const calls=[];
+  const flow=mount({rest:async(path,options)=>{
+    calls.push([path,options]);
+    if(path.startsWith('/tasks'))return {tasks:[]};
+    if(path.startsWith('/workspaces/browse')){
+      const target=new URLSearchParams(path.split('?')[1]).get('path');
+      return {path:target,parent:null,selectable:!!target,directories:[],truncated:!target};
+    }
+    return neutralWorkspaces;
+  }});
+  flow.render();await flow.flush();
+  await findButton(flow.render(),'瀏覽資料夾').props.onClick();
+  const form=nodes(flow.render()).find(node=>node.type==='form'&&node.props['aria-label']==='開啟完整資料夾路徑');
+  assert.ok(form);
+  assert.match(content(form),/完整資料夾路徑/);
+  await form.props.onSubmit({preventDefault(){},currentTarget:{elements:{namedItem:()=>({value:entered})}}});
+  assert.equal(calls.at(-1)[0],'/workspaces/browse?session_id=chat-a&path='+encodeURIComponent(entered));
+  assert.match(content(flow.render()),/另一個資料夾/);
+  assert.ok(findButton(flow.render(),'設為主寫入'));
 });
