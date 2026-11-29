@@ -149,6 +149,23 @@ def publish_image(task, path, content):
     return {'path': path, 'published': True, 'sha256': hashlib.sha256(raw).hexdigest(), 'size': len(raw)}
 
 
+def carry(task, target):
+    # Copy immutable sibling previews into the new version. Keep the original
+    # content version even when a file remains locked for several rounds.
+    version = task['approval_version']
+    metadata, previews = [], {}
+    for item in task.get('artifacts', []):
+        if item['path'] == target:
+            continue
+        if item['available']:
+            preview = open_preview(task, version, item['path'], item['sha256'])
+            previews[item['path']] = {key: preview[key] for key in ('encoding', 'content')}
+        metadata.append({**item, 'version': version + 1,
+                         **({'carried_from_version': item.get('carried_from_version', version)}
+                            if item['available'] else {})})
+    return metadata, {'version': version + 1, 'fingerprint': task.get('candidate_fingerprint'), 'previews': previews}
+
+
 def capture(task, after):
     """Capture only approved artifact bytes already in the audited snapshot."""
     if not _manifest(task):
@@ -156,6 +173,8 @@ def capture(task, after):
     version = task['approval_version']
     pending = task.get('_artifact_images') or {}
     images = pending.get('images', {})
+    inherited = {item['path']: item for item in task.get('artifacts', [])
+                 if task.get('document_revision') and 'carried_from_version' in item and item['version'] == version}
     size_used = 0
     metadata, previews = [], {}
     for row in _manifest(task):
@@ -172,6 +191,9 @@ def capture(task, after):
         item = {**row, 'media_type': media, 'version': version, 'available': available,
                 'sha256': hashlib.sha256(raw).hexdigest() if available else None, 'size': len(raw) if available else 0}
         if available:
+            original = inherited.get(path)
+            if original and original['sha256'] == item['sha256']:
+                item['carried_from_version'] = original['carried_from_version']
             if media == _IMAGE:
                 published = images[path].get('published_version', pending.get('version'))
                 if published != version:
@@ -198,4 +220,10 @@ def open_preview(task, version, path, sha256):
     if (version != item['version'] or sha256 != item['sha256'] or len(raw) != item['size'] or
             hashlib.sha256(raw).hexdigest() != sha256):
         raise ValueError('ARTIFACT_PREVIEW_CHANGED')
-    return {key: item[key] for key in ('path', 'label', 'media_type', 'sha256', 'size', 'version')} | preview
+    result = {key: item[key] for key in ('path', 'label', 'media_type', 'sha256', 'size', 'version')} | preview
+    revision = task.get('document_revision')
+    if revision and revision['path'] == path:
+        result['round_diff'] = task['round_diff']
+    elif revision and 'carried_from_version' in item:
+        result['carried_from_version'] = item['carried_from_version']
+    return result

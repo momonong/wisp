@@ -126,7 +126,9 @@ async function run(input) {
     const goal = input.stage
       ? {stage: input.stage}
       : input.locked_spec ? {locked_spec: input.locked_spec} : {objective: approvedRevision || input.objective};
+    const documentRevision = general && input.document_revision;
     const brief={...goal,...(general ? {workspace_mode:'general',objective:input.objective} : {}),read_paths:input.read_paths,allowed_paths:input.allowed_paths,allowed_commands:input.allowed_commands,feedback:input.feedback??[],budget:input.budget,
+      ...(documentRevision ? {document_revision: documentRevision} : {}),
       ...(references.length ? {read_only_references: references} : {}),
       ...(artifactManifest.length ? {artifacts: artifactManifest} : {}),
       ...(Array.isArray(input.acceptance) && input.acceptance.length ? {acceptance: input.acceptance} : {})};
@@ -139,9 +141,11 @@ async function run(input) {
     const revisionInstruction = approvedRevision
       ? '\nCarry out this operator-approved revision in the current round, preserving earlier work. The listed paths and commands are the approved scope for this round.\n' + approvedRevision
       : '';
-    const dailyInstruction = input.stage
-      ? 'Complete only the authorized stage and report its result for human review. Use the files allowed for this stage.'
-      : 'Complete the approved daily Goal and prepare its deliverables for human review.';
+    const dailyInstruction = documentRevision
+      ? 'Revise only the returned document in document_revision.path. Other documents are locked and read-only. Finish when this document is ready for another human review.'
+      : input.stage
+        ? 'Complete only the authorized stage and report its result for human review. Use the files allowed for this stage.'
+        : 'Complete the approved daily Goal and prepare its deliverables for human review.';
     const dailyHelp = ' Use wisp_workspace to save each deliverable in its exact approved path. For HTML, use semantic text, lists, and tables. Omit scripts, styles, links, forms, event attributes, and all external resources. Use placeholders for missing personal or case details. Do not execute commands, access external services, send messages, or record reviews. Each deliverable is reviewed by the user. Stay within the remaining budget and report missing items.';
     await host.sessions.prompt({sessionID:nativeSession,id:SessionMessage.ID.create(),text:general
       ? dailyInstruction+dailyHelp+referenceHelp+revisionInstruction+'\n'+JSON.stringify(brief)

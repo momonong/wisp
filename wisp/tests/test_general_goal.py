@@ -1,4 +1,5 @@
 """Daily goals use the same versioned approval and review flow without a source repo."""
+from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import json
 import os
@@ -147,24 +148,46 @@ class GeneralGoalTests(unittest.TestCase):
                          'SESSION_MISMATCH')
         first, second = review['acceptance_results']
         review = self.sign(review, second, 'passed')
+        original_signature = review['acceptance_results'][1]['evidence']
         review = self.sign(review, first, 'changes_requested', COMMENT)
         requested = review['acceptance_results'][0]
         started = self.action(review, 'revise_manual', review_id=requested['id'], review_token=requested['review_token'])
         self.assertEqual(started['objective_id'], ident)
         self.assertEqual(started['native_session'], 'session-native')
+        self.assertEqual(started['document_revision'], {
+            'path': checklist, 'review_id': requested['id'], 'decision_id': requested['evidence']['id'],
+            'from_version': review['approval_version'],
+        })
+        with self.assertRaisesRegex(ValueError, 'WRITE_NOT_ALLOWED'):
+            self.write(started, letter, '<p>Attempted overwrite</p>')
+        locked_preview = self.preview(started, started['artifacts'][0])
+        self.assertEqual(locked_preview['content'], LETTER)
+        self.assertEqual(started['acceptance_results'][1]['evidence'], original_signature)
         self.write(started, checklist, CHECKLIST + UPDATE)
         revised = self.finish(started)
         self.assertEqual(revised['feedback'][-1]['text'], COMMENT)
         self.assertEqual(revised['round_changes'], [checklist])
         self.assertIn('+' + UPDATE, revised['round_diff'])
         self.assertIn('+' + CHECKLIST.splitlines()[-1], revised['round_history'][-1]['round_diff'])
-        self.assertEqual([row['result'] for row in revised['acceptance_results']], ['pending', 'pending'])
+        self.assertEqual([row['result'] for row in revised['acceptance_results']], ['pending', 'passed'])
+        carried = revised['acceptance_results'][1]
+        self.assertEqual(carried['evidence'], original_signature)
+        self.assertEqual(carried['carried_from_version'], review['approval_version'])
+        self.assertEqual(revised['artifacts'][1]['carried_from_version'], review['approval_version'])
+        updated_preview = self.preview(revised, revised['artifacts'][0])
+        self.assertEqual(updated_preview['round_diff'], revised['round_diff'])
+        unchanged_preview = self.preview(revised, revised['artifacts'][1])
+        self.assertNotIn('round_diff', unchanged_preview)
+        self.assertEqual(unchanged_preview['carried_from_version'], review['approval_version'])
+        self.assertEqual(unchanged_preview['content'], LETTER)
         self.assertEqual(self.preview(review, review['artifacts'][0], status=409)['detail'], 'ARTIFACT_PREVIEW_CHANGED')
         self.assertEqual(self.sign(revised, first, 'passed', status=409)['detail'], 'MANUAL_REVIEW_STALE')
-        revised = self.sign(revised, revised['acceptance_results'][0], 'passed')
+        self.assertEqual(self.sign(revised, second, 'passed', status=409)['detail'], 'MANUAL_REVIEW_STALE')
         self.assertEqual(self.action(revised, 'accept', 409)['detail'], 'MANUAL_REVIEWS_REQUIRED')
-        revised = self.sign(revised, revised['acceptance_results'][1], 'passed')
+        revised = self.sign(revised, revised['acceptance_results'][0], 'passed')
         accepted = self.action(revised, 'accept')
+        self.assertEqual(accepted['completion']['manual_reviews'][1], original_signature)
+        self.assertEqual(len(accepted['manual_reviews']), 3)
         self.assertEqual(accepted['status'], 'ACCEPTED')
         self.assertFalse(accepted['completion']['source_apply_required'])
         self.assertEqual(accepted['completion']['open_items'], [])
@@ -183,7 +206,7 @@ print(json.dumps([card, previews]))
             [sys.executable, '-B', '-c', script, str(self.root), SESSION, ident],
             cwd=Path(__file__).resolve().parent, text=True, timeout=10))
         for key in ('approval_version', 'status', 'completion', 'manual_reviews', 'acceptance_results',
-                    'round_history', 'round_diff', 'checkpoint_history', 'artifacts'):
+                    'round_history', 'round_diff', 'checkpoint_history', 'artifacts', 'document_revision'):
             self.assertEqual(saved[key], accepted[key], key)
         receipt = saved.get('integration') or {}
         self.assertEqual(receipt.get('status'), 'APPLIED')
@@ -193,8 +216,131 @@ print(json.dumps([card, previews]))
         self.assertFalse(saved['completion']['source_repo_modified'])
         self.assertIn('交付物', self.service.progress(saved)['next_step'])
         self.assertEqual([item['content'] for item in previews], [CHECKLIST + UPDATE, LETTER])
+        self.assertEqual(previews, [updated_preview, unchanged_preview])
         self.assertEqual((workspace / checklist).read_text(encoding='utf-8'), CHECKLIST + UPDATE)
         self.assertEqual((workspace / letter).read_text(encoding='utf-8'), LETTER)
+
+    def test_targeted_attempt_requires_a_current_return_and_cannot_launch_twice(self):
+        started = self.action(self.create('focused_goal'), 'lock_goal')
+        checklist, letter = [row['path'] for row in started['locked_spec']['artifacts']]
+        self.write(started, letter, LETTER)
+        reviewed = self.finish(started)
+        target = reviewed['acceptance_results'][0]
+        self.assertFalse(reviewed['artifacts'][0]['available'])
+        self.assertEqual(self.action(reviewed, 'revise', 409, feedback=COMMENT)['detail'],
+                         'GENERAL_GOAL_MANUAL_REVISION_REQUIRED')
+        options = {'review_id': target['id'], 'review_token': target['review_token']}
+        self.assertEqual(self.action(reviewed, 'revise_manual', 409, **options)['detail'],
+                         'MANUAL_REVISION_NOT_REQUESTED')
+        self.assertEqual(self.sign(reviewed, target, 'changes_requested', status=409)['detail'],
+                         'FEEDBACK_REQUIRED')
+        requested = self.sign(reviewed, target, 'changes_requested', COMMENT)
+        self.assertEqual(len(self.launches), 1)
+        self.assertEqual(self.action(requested, 'revise_manual', 409, **options)['detail'], 'MANUAL_REVIEW_STALE')
+        target = requested['acceptance_results'][0]
+
+        def attempt(session):
+            try:
+                return self.service.revise_manual(session, requested['objective_id'], requested['approval_version'],
+                                                  target['id'], target['review_token'])
+            except ValueError as error:
+                return str(error)
+
+        self.assertEqual(attempt('other-session'), 'SESSION_MISMATCH')
+        with ThreadPoolExecutor(2) as pool:
+            attempts = list(pool.map(attempt, [SESSION, SESSION]))
+        self.assertIn('VERSION_CONFLICT', attempts)
+        retried = next(row for row in attempts if isinstance(row, dict))
+        self.assertEqual(len(self.launches), 2)
+        self.assertEqual(self.service.tool(retried['objective_id'], retried['approval_version'],
+                                           {'action': 'read', 'path': letter})['content'], LETTER)
+        self.write(retried, checklist, CHECKLIST)
+        revised = self.finish(retried)
+        self.assertEqual(self.preview(revised, revised['artifacts'][0])['round_diff'], revised['round_diff'])
+        self.assertEqual([row['result'] for row in revised['acceptance_results']], ['pending', 'pending'])
+
+    def test_locked_sibling_bytes_cannot_be_promoted_by_settlement(self):
+        started = self.action(self.create('focused_goal'), 'lock_goal')
+        checklist, letter = [row['path'] for row in started['locked_spec']['artifacts']]
+        self.write(started, checklist, CHECKLIST)
+        self.write(started, letter, LETTER)
+        reviewed = self.finish(started)
+        signed = self.sign(reviewed, reviewed['acceptance_results'][1], 'passed')
+        returned = self.sign(signed, signed['acceptance_results'][0], 'changes_requested', COMMENT)
+        target = returned['acceptance_results'][0]
+        running = self.action(returned, 'revise_manual', review_id=target['id'], review_token=target['review_token'])
+        (Path(running['candidate_directory']) / letter).write_text('<p>altered outside tool</p>', encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'DOCUMENT_REVISION_SCOPE_CHANGED'):
+            self.finish(running)
+        self.assertEqual(self.action(running, 'accept', 409)['detail'], 'STATE_CONFLICT')
+
+    def test_legacy_sibling_receipt_survives_two_rounds_until_its_criterion_changes(self):
+        started = self.action(self.create('focused_goal'), 'lock_goal')
+        checklist, letter = [row['path'] for row in started['locked_spec']['artifacts']]
+        self.write(started, checklist, CHECKLIST)
+        self.write(started, letter, LETTER)
+        reviewed = self.finish(started)
+        signed = self.sign(reviewed, reviewed['acceptance_results'][1], 'passed')
+        def legacy(task):
+            del task['manual_reviews'][0]['criterion_fingerprint']
+        signed = self.service.public(self.service.store.update(signed['objective_id'], legacy))
+        initial = signed['acceptance_results'][1]['evidence']
+        for content in (CHECKLIST + UPDATE, CHECKLIST + UPDATE + '- [ ] 保存客服回覆\n'):
+            returned = self.sign(signed, signed['acceptance_results'][0], 'changes_requested', COMMENT)
+            target = returned['acceptance_results'][0]
+            running = self.action(returned, 'revise_manual', review_id=target['id'], review_token=target['review_token'])
+            self.write(running, checklist, content)
+            signed = self.finish(running)
+            self.assertEqual(signed['acceptance_results'][1]['evidence'], initial)
+            self.assertEqual(signed['acceptance_results'][1]['carried_from_version'], started['approval_version'])
+            self.assertEqual(signed['artifacts'][1]['carried_from_version'], started['approval_version'])
+        # Emulate a migrated spec with a revised criterion to verify the binding
+        # itself fails closed even while the saved preview hash matches.
+        updated = self.service.store.update(signed['objective_id'], lambda task:
+            task['locked_spec']['acceptance'][1].update(expected='亦列出各寄件選項的費用。'))
+        card = self.service.public(updated)
+        self.assertEqual(card['artifacts'][1]['sha256'], initial['artifact_sha256'][letter])
+        self.assertEqual(card['acceptance_results'][1]['result'], 'pending')
+        self.assertIsNone(card['acceptance_results'][1]['evidence'])
+        self.assertEqual(self.sign(card, signed['acceptance_results'][1], 'passed', status=409)['detail'],
+                         'MANUAL_REVIEW_STALE')
+
+    def test_failed_targeted_revision_can_only_resume_the_same_document(self):
+        started = self.action(self.create('focused_goal'), 'lock_goal')
+        checklist, letter = [row['path'] for row in started['locked_spec']['artifacts']]
+        self.write(started, checklist, CHECKLIST)
+        self.write(started, letter, LETTER)
+        reviewed = self.finish(started)
+        signed = self.sign(reviewed, reviewed['acceptance_results'][1], 'passed')
+        returned = self.sign(signed, signed['acceptance_results'][0], 'changes_requested', COMMENT)
+        target = returned['acceptance_results'][0]
+        running = self.action(returned, 'revise_manual', review_id=target['id'], review_token=target['review_token'])
+        failed = self.service.public(self.service.settle(running['objective_id'], running['approval_version'],
+            native_session='session-native', text='Provider rejected', success=False, code='PROVIDER_REFUSED_429'))
+        self.assertEqual(failed['status'], 'FAILED')
+        self.assertEqual(len(self.launches), 2)
+        retry = self.action(failed, 'revise', feedback=COMMENT)
+        self.assertEqual(retry['document_revision'], running['document_revision'])
+        self.assertEqual(retry['native_session'], reviewed['native_session'])
+        with self.assertRaisesRegex(ValueError, 'WRITE_NOT_ALLOWED'):
+            self.write(retry, letter, '<p>Retry attempted to regenerate another document</p>')
+        self.assertEqual(self.preview(retry, retry['artifacts'][0])['content'], LETTER)
+        self.assertEqual(retry['acceptance_results'][1]['evidence'], signed['acceptance_results'][1]['evidence'])
+
+    def test_cancelled_targeted_revision_cannot_launch_from_old_decision(self):
+        started = self.action(self.create('focused_goal'), 'lock_goal')
+        checklist = started['locked_spec']['artifacts'][0]['path']
+        self.write(started, checklist, CHECKLIST)
+        reviewed = self.finish(started)
+        returned = self.sign(reviewed, reviewed['acceptance_results'][0], 'changes_requested', COMMENT)
+        target = returned['acceptance_results'][0]
+        options = {'review_id': target['id'], 'review_token': target['review_token']}
+        running = self.action(returned, 'revise_manual', **options)
+        self.action(running, 'cancel')
+        self.service.terminated(running['objective_id'], running['approval_version'], confirmed=True)
+        self.assertEqual(self.action(running, 'revise_manual', 409, **options)['detail'], 'STATE_CONFLICT')
+        self.assertEqual(self.action(running, 'revise', 409, feedback=COMMENT)['detail'], 'STATE_CONFLICT')
+        self.assertEqual(len(self.launches), 2)
 
     def test_general_workspace_blocks_traversal_links_executable_content_and_commands(self):
         draft = self.create('focused_goal')
@@ -272,6 +418,15 @@ print(json.dumps([card, previews]))
                     self.assertIn(prompt, wire)
                     schema = next(tool['parameters'] for tool in data['body']['tools'] if tool['name'] == 'wisp_workspace')
                     self.assertNotIn('check', schema['properties']['action']['enum'])
+                if len(calls) == 3:
+                    self.assertIn('Revise only the returned document', wire)
+                    self.assertIn('locked and read-only', wire)
+                    prompt_text = next(block['text'] for entry in reversed(data['body']['input'])
+                                       if entry.get('role') == 'user' for block in entry['content']
+                                       if 'Revise only the returned document' in block.get('text', ''))
+                    brief = json.loads(prompt_text.splitlines()[-1])
+                    self.assertEqual(brief['allowed_paths'], [checklist])
+                    self.assertEqual([item['path'] for item in brief['artifacts']], [checklist])
                 calls.append(wire)
                 return response(len(calls), next(steps))
 
@@ -287,14 +442,17 @@ print(json.dumps([card, previews]))
         self.assertEqual(self.preview(initial, initial['artifacts'][0])['content'], CHECKLIST)
         self.assertEqual(self.preview(initial, initial['artifacts'][1])['content'], LETTER)
         self.assertTrue(initial['native_session'])
-        requested = self.sign(initial, initial['acceptance_results'][0], 'changes_requested', COMMENT)
+        signed = self.sign(initial, initial['acceptance_results'][1], 'passed')
+        original = signed['acceptance_results'][1]['evidence']
+        requested = self.sign(signed, signed['acceptance_results'][0], 'changes_requested', COMMENT)
         first = requested['acceptance_results'][0]
         started = self.action(requested, 'revise_manual', review_id=first['id'], review_token=first['review_token'])
         revised = work(started, [{'action': 'replace', 'path': checklist, 'old_text': CHECKLIST,
                                  'new_text': CHECKLIST + UPDATE}, None], COMMENT)
         self.assertEqual(revised['native_session'], initial['native_session'])
         self.assertEqual(revised['round_changes'], [checklist])
-        self.assertEqual([row['result'] for row in revised['acceptance_results']], ['pending', 'pending'])
+        self.assertEqual([row['result'] for row in revised['acceptance_results']], ['pending', 'passed'])
+        self.assertEqual(revised['acceptance_results'][1]['evidence'], original)
         self.assertEqual(self.preview(revised, revised['artifacts'][0])['content'], CHECKLIST + UPDATE)
         self.assertEqual(self.preview(revised, revised['artifacts'][1])['content'], LETTER)
         self.assertEqual(revised['requests_used'], len(calls))

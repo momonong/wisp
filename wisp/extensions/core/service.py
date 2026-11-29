@@ -94,7 +94,15 @@ class Service:
         expected_modes = {name: ws.output_mode(original_modes[name]) if value is not None else None
                           for name, value in after.items()}
         require(modes == expected_modes, 'CANDIDATE_MODE_CHANGED')
+        self._require_document_scope(task, after)
         return after, changed, ws.fingerprint({'files': after, 'modes': modes})
+
+    @staticmethod
+    def _require_document_scope(task, files):
+        revision = task.get('document_revision')
+        if revision:
+            require(all(value == task['round_start_files'][name] for name, value in files.items()
+                        if name != revision['path']), 'DOCUMENT_REVISION_SCOPE_CHANGED')
 
     @staticmethod
     def round_diff_fields(task, after):
@@ -618,6 +626,7 @@ class Service:
                 require(t['status'] == 'RUNNING' and time.time() < t['deadline'], 'NOT_RUNNING')
                 require(name in checkpoints.allowed_paths(t), 'WRITE_NOT_ALLOWED')
                 before = ws.snapshot(directory, list(t['baseline']))
+                self._require_document_scope(t, before)
                 content = args.get('content')
                 if action in ('replace', 'replace_many'):
                     edits = args.get('edits') if action == 'replace_many' else [{'old_text': args.get('old_text'), 'new_text': args.get('new_text')}]
@@ -762,6 +771,16 @@ class Service:
                 t['seconds_used'] < t['limits']['max_seconds'], 'BUDGET_EXHAUSTED')
 
     def _begin_revision(self, t, feedback, channel, actor, start_files, manual_source=None):
+        document = t.get('document_revision')
+        if t.get('workspace_mode') == 'general' and manual_source:
+            paths = manual_source['artifact_paths']
+            require(len(paths) == 1 and paths[0] in checkpoints.stage_allowed_paths(t),
+                    'GENERAL_GOAL_SINGLE_DOCUMENT_REQUIRED')
+            document = {'path': paths[0], 'review_id': manual_source['review_id'],
+                        'decision_id': manual_source['decision_id'], 'from_version': t['approval_version']}
+        if document:
+            carried_metadata, carried_snapshot = artifacts.carry(t, document['path'])
+            carried_reviews = manual_reviews.carry(t, document['path'])
         collab.archive_round(t)
         t['approval_actor'] = self._actor(t, actor)
         t['approval_version'] += 1
@@ -773,6 +792,9 @@ class Service:
             t.setdefault('verification_history', []).append(t.pop('verification'))
         t.update(status='RUNNING', checks=[], permissions=[], completion=None, diff='', changes=[], artifacts=[],
                  round_start_files=start_files, round_diff='', round_changes=[], process_status='STARTING', worker=None, error=None)
+        if document:
+            t.update(document_revision=document, artifacts=carried_metadata, _artifact_snapshot=carried_snapshot,
+                     _artifact_revision_reviews=carried_reviews)
         self._resume_clock(t, now)
 
     def open_artifact(self, session, ident, version, path, digest):
@@ -807,6 +829,13 @@ class Service:
                         and observed.get('hash') == hashlib.sha256(feedback.encode()).hexdigest(),
                         'REVIEW_INPUT_MISMATCH')
             self._actor(t, actor)
+            general = t.get('workspace_mode') == 'general'
+            if general:
+                require(manual_request or t['status'] == 'FAILED', 'GENERAL_GOAL_MANUAL_REVISION_REQUIRED')
+                if manual_request or t.get('document_revision'):
+                    require(actor == 'human', 'MANUAL_REVIEW_REQUIRES_HUMAN')
+                    require(t['native_session'] and t['process_status'] == 'PROCESS_TERMINATED',
+                            'DOCUMENT_REVISION_SESSION_UNSETTLED')
             after, _, fingerprint = self.candidate_state(t)
             message, source = feedback, None
             if manual_request:

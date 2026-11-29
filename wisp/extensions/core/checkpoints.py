@@ -56,6 +56,11 @@ def intermediate(task):
 
 
 def allowed_paths(task):
+    revision = task.get('document_revision')
+    return [revision['path']] if revision else stage_allowed_paths(task)
+
+
+def stage_allowed_paths(task):
     stage = current(task)
     if stage is None:
         return task['allowed_paths']
@@ -92,6 +97,11 @@ def worker_brief(task):
     feedback = task['feedback'][-1:]
     if not (feedback and feedback[0]['version'] == task['approval_version'] and feedback[0]['text']):
         feedback = []
+    revision = task.get('document_revision')
+    if revision:
+        return {**common, 'document_revision': copy.deepcopy(revision), 'feedback': feedback,
+                'artifacts': [item for item in common['artifacts'] if item['path'] == revision['path']],
+                'acceptance': [item for item in common['acceptance'] if revision['path'] in item['artifact_paths']]}
     if stage is None:
         return {**common, 'objective': task['objective'], 'locked_spec': task.get('locked_spec'),
                 'feedback': feedback}
