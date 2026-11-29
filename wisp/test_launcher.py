@@ -54,10 +54,10 @@ Path(os.environ['WISP_TEST_TRACE']).write_text(json.dumps({'args':sys.argv[1:],'
         self.config.write_text(json.dumps(config))
         return config
 
-    def test_configured_desktop_is_default_and_keeps_profile_and_working_directory(self):
+    def test_explicit_open_with_desktop_keeps_profile_and_working_directory(self):
         config=self.configure_desktop()
         before=self.config.read_bytes()
-        result=self.run_cli(HERMES_PROFILE='other',HERMES_RUNTIME_DIR='/other',HERMES_WEB_DIST='/other',ELECTRON_RUN_AS_NODE='1')
+        result=self.run_cli('open',HERMES_PROFILE='other',HERMES_RUNTIME_DIR='/other',HERMES_WEB_DIST='/other',ELECTRON_RUN_AS_NODE='1')
         self.assertEqual(result.returncode,0,result.stderr)
         trace=json.loads(self.trace.read_text())
         self.assertEqual(trace['args'],[config['desktop']['app']])
@@ -71,7 +71,7 @@ Path(os.environ['WISP_TEST_TRACE']).write_text(json.dumps({'args':sys.argv[1:],'
     def test_desktop_launch_does_not_require_webapp_bundle(self):
         config=self.configure_desktop(); config['webapp_dist']=str(self.root/'missing browser bundle')
         self.config.write_text(json.dumps(config))
-        self.assertEqual(self.run_cli().returncode,0)
+        self.assertEqual(self.run_cli('open').returncode,0)
         self.assertNotEqual(self.run_cli('webapp').returncode,0)
 
     def test_inherited_desktop_controls_cannot_replace_local_runtime(self):
@@ -89,7 +89,7 @@ Path(os.environ['WISP_TEST_TRACE']).write_text(json.dumps({'args':sys.argv[1:],'
             'HERMES_DESKTOP_ISOLATED_BACKEND':'1',
             'HERMES_DESKTOP_CDP_PORT':'9999',
         }
-        result=self.run_cli(**overrides)
+        result=self.run_cli('open',**overrides)
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(json.loads(self.trace.read_text())['overrides'],{})
 
@@ -104,26 +104,31 @@ Path(os.environ['WISP_TEST_TRACE']).write_text(json.dumps({'args':sys.argv[1:],'
     def test_broken_desktop_never_falls_back_to_browser(self):
         config=self.configure_desktop()
         Path(config['desktop']['app'],'dist/electron-main.mjs').unlink()
-        result=self.run_cli()
+        result=self.run_cli('open')
         self.assertNotEqual(result.returncode,0)
         self.assertFalse(self.trace.exists())
 
     def test_desktop_early_failure_is_reported(self):
         self.configure_desktop(exit_code=6)
-        self.assertEqual(self.run_cli().returncode,6)
+        self.assertEqual(self.run_cli('open').returncode,6)
 
     def test_explicit_desktop_requires_configuration(self):
         result=self.run_cli('desktop')
         self.assertNotEqual(result.returncode,0)
         self.assertFalse(self.trace.exists())
 
-    def test_default_opens_native_webapp_with_private_home_and_no_shell(self):
-        result=self.run_cli()
+    def test_explicit_open_uses_webapp_with_private_home_and_no_shell(self):
+        result=self.run_cli('open')
         self.assertEqual(result.returncode,0,result.stderr)
         trace=json.loads(self.trace.read_text())
         self.assertEqual(trace['args'],['webapp','--skip-build'])
         self.assertEqual(trace['home'],str(self.hermes_home))
         self.assertEqual(trace['desktop'],str(self.root/'desktop'))
+
+    def test_bare_wsl_keeps_existing_webapp_entry(self):
+        result=self.run_cli(WSL_DISTRO_NAME='fixture')
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(json.loads(self.trace.read_text())['args'],['webapp','--skip-build'])
 
     def test_status_does_not_start_or_build(self):
         result=self.run_cli('status')
@@ -131,7 +136,7 @@ Path(os.environ['WISP_TEST_TRACE']).write_text(json.dumps({'args':sys.argv[1:],'
         self.assertEqual(json.loads(self.trace.read_text())['args'],['webapp','--status'])
 
     def test_inherited_profile_overrides_do_not_escape_private_home(self):
-        result=self.run_cli(HERMES_PROFILE='other',HERMES_PROFILE_NAME='other',HERMES_CONFIG='/other/config',HERMES_ENV='/other/env',HERMES_WEBAPP_DIST='/other/dist')
+        result=self.run_cli('open',HERMES_PROFILE='other',HERMES_PROFILE_NAME='other',HERMES_CONFIG='/other/config',HERMES_ENV='/other/env',HERMES_WEBAPP_DIST='/other/dist')
         self.assertEqual(result.returncode,0,result.stderr)
         trace=json.loads(self.trace.read_text())
         self.assertEqual(trace['overrides'],{})
@@ -170,8 +175,8 @@ print('Hermes v0.23.1')
         self.assertEqual(result.returncode,5)
         self.assertEqual(json.loads(self.trace.read_text())['args'],['--version'])
 
-    def test_default_does_not_echo_one_use_credentials(self):
-        result=self.run_cli(WISP_TEST_OUTPUT='Open http://127.0.0.1:18766/webapp/launch?ticket=super-secret#other-secret')
+    def test_explicit_open_does_not_echo_one_use_credentials(self):
+        result=self.run_cli('open',WISP_TEST_OUTPUT='Open http://127.0.0.1:18766/webapp/launch?ticket=super-secret#other-secret')
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertNotIn('super-secret',result.stdout+result.stderr)
         self.assertNotIn('other-secret',result.stdout+result.stderr)
@@ -220,7 +225,7 @@ print('Hermes v0.23.1')
         auth=self.hermes_home/'auth.json'; auth.write_text('PRIVATE_TEST_MARKER')
         yaml=self.hermes_home/'config.yaml'; yaml.write_text('user-owned-config')
         before={p:p.read_bytes() for p in [auth,yaml,self.config]}
-        self.run_cli()
+        self.run_cli('open')
         self.assertEqual(before,{p:p.read_bytes() for p in before})
 
 

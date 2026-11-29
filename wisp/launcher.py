@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import subprocess
 import sys
@@ -113,8 +114,9 @@ def safe_output(text: str) -> str:
 
 
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
     parser=argparse.ArgumentParser(prog='wisp',description='開啟 Wisp：沿用 Hermes 的原生對話、工具與開發介面。')
-    parser.add_argument('command',nargs='?',choices=['open','desktop','webapp','status','doctor','prepare','smoke','migrate-profile'],default='open')
+    parser.add_argument('command',nargs='?',choices=['open','desktop','webapp','status','doctor','prepare','smoke','migrate-profile','install-desktop'],default='open')
     parser.add_argument('--no-open',action='store_true',help='只在自己的終端顯示一次性登入連結；請勿分享')
     parser.add_argument('--offline',action='store_true',help='執行 smoke 的隔離離線案例')
     parser.add_argument('--json', action='store_true', help='以 JSON 輸出 doctor 的主機就緒檢查')
@@ -122,6 +124,7 @@ def main(argv=None) -> int:
     parser.add_argument('--destination',type=Path,help='指定 profile 遷移目的地')
     parser.add_argument('--version',action='version',version=f'Wisp {VERSION}')
     args=parser.parse_args(argv)
+    args.app_mode = not argv and native_linux()
     if args.json and args.command != 'doctor': parser.error('--json 只用於 doctor')
     if args.no_open and args.command not in ('open','webapp'): parser.error('--no-open 只用於開啟 Webapp')
     if args.command=='smoke' and not args.offline: parser.error('smoke 需要 --offline')
@@ -153,6 +156,14 @@ def main(argv=None) -> int:
 
 
 def run_command(args, path, config):
+    if args.app_mode or args.command == 'install-desktop':
+        if not native_linux():
+            raise ValueError('install-desktop 目前支援原生 Linux 桌面。')
+        if __package__:
+            from . import app_mode
+        else:
+            import app_mode
+        return app_mode.open_app(config) if args.app_mode else app_mode.install_desktop()
     if args.command == 'doctor' and sys.platform == 'linux':
         if __package__:
             from .host_doctor import diagnose
@@ -164,7 +175,7 @@ def run_command(args, path, config):
             return 0 if report['ready'] else 1
         print(f'Wisp {VERSION}\n設定：{path}\nHermes 資料：{config["hermes_home"]}')
         if config.get('desktop'):
-            print(f'預設入口：Desktop（Hermes {config["desktop"]["version"]}）')
+            print(f'wisp open：Desktop（Hermes {config["desktop"]["version"]}）')
         for name, item in report['checks'].items():
             print(f"{name}  {item['status']}  {item['detail']}")
         engine_version = report['checks']['engine']['detail']
@@ -226,6 +237,11 @@ def run_command(args, path, config):
         if config.get('desktop') and config['desktop']['version'] not in output:
             print('桌面與後端版本不同；請先對齊版本再更新入口。',file=sys.stderr)
     return result.returncode
+
+
+def native_linux():
+    return (sys.platform == 'linux' and not os.environ.get('WSL_DISTRO_NAME')
+            and 'microsoft' not in platform.release().lower())
 
 
 if __name__ == '__main__': raise SystemExit(main())

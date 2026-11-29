@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT=Path(__file__).resolve().parent
@@ -20,12 +21,143 @@ class InstallTests(unittest.TestCase):
         self.prefix=self.root/'app'; self.bin=self.root/'bin'; self.config=self.root/'config.json'
         self.source=self.root/'source'; self.source.mkdir()
         self.env=dict(os.environ,PATH=os.defpath)
-        for name in ['launcher.py','profile_migration.py','host_doctor.py','smoke.py','install.py']:
+        for name in ['launcher.py','profile_migration.py','host_doctor.py','smoke.py','install.py','app_mode.py']:
             shutil.copyfile(ROOT/name,self.source/name)
         shutil.copyfile(ROOT/'extensions/core/platform_support.py', self.source/'platform_support.py')
+        shutil.copyfile(ROOT/'pwa/wisp-icon-512.png', self.source/'wisp-icon-512.png')
         files={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in self.source.iterdir()}
         (self.source/'manifest.json').write_text(json.dumps({'version':'0.1.4','files':files}))
         self.engine=self.root/'hermes'; self.engine.write_text('#!/bin/sh\nprintf "Hermes v0.23.1\\n"\n'); self.engine.chmod(0o700)
+
+    def install_desktop(self):
+        return subprocess.run([str(self.bin/'wisp'), 'install-desktop'], env=self.env,
+                              capture_output=True, text=True)
+
+    def install_checkout(self):
+        return subprocess.run([sys.executable, '-B', str(ROOT/'install.py'), '--from-checkout',
+            '--prefix', str(self.prefix), '--bin-dir', str(self.bin), '--config', str(self.config),
+            '--hermes', str(self.engine)], env=self.env, capture_output=True, text=True)
+
+    @unittest.skipUnless(sys.platform == 'linux', 'XDG launcher is a native Linux feature')
+    def test_checkout_and_built_release_install_identical_idempotent_shortcuts(self):
+        self.bin = self.root/'bin "$` %U \\ 中文'
+        data = self.root/'xdg'
+        self.env['XDG_DATA_HOME'] = str(data)
+        release = self.root/'release'
+        built = subprocess.run([sys.executable, '-B', str(ROOT/'build-release.py'), '--out', str(release)],
+                               capture_output=True, text=True)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        archive = release/'releases/0.1.4/wisp-0.1.4.zip'
+        tools = self.root/'fixture tools'
+        tools.mkdir()
+        curl = tools/'curl'
+        curl.write_text('#!' + sys.executable + '\nimport os, shutil, sys\n'
+                        'shutil.copyfile(os.environ["WISP_TEST_ARCHIVE"], sys.argv[sys.argv.index("-o") + 1])\n')
+        curl.chmod(0o700)
+        options = ['--prefix', str(self.prefix), '--bin-dir', str(self.bin), '--config', str(self.config),
+                   '--hermes', str(self.engine)]
+
+        desktop = data/'applications/wisp.desktop'
+        icon = data/'icons/hicolor/512x512/apps/wisp.png'
+        previous = None
+        for installer, env in [
+            ([sys.executable, '-B', str(ROOT/'install.py'), '--from-checkout'], self.env),
+            (['bash', str(release/'install.sh')],
+             {**self.env, 'WISP_TEST_ARCHIVE': str(archive), 'PATH': os.pathsep.join([str(tools), self.env['PATH']])}),
+        ]:
+            installed = subprocess.run([*installer, *options], env=env, capture_output=True, text=True)
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+            shortcut = self.install_desktop()
+            self.assertEqual(shortcut.returncode, 0, shortcut.stderr)
+            snapshot = tuple((item.read_bytes(), item.stat().st_mtime_ns) for item in (desktop, icon))
+            if previous:
+                self.assertEqual(snapshot, previous)
+            previous = snapshot
+        self.assertIn('StartupWMClass=wisp', desktop.read_text())
+        self.assertEqual(icon.read_bytes(), (ROOT/'pwa/wisp-icon-512.png').read_bytes())
+
+        if shutil.which('desktop-file-validate'):
+            validated = subprocess.run(['desktop-file-validate', str(desktop)], capture_output=True, text=True)
+            self.assertEqual(validated.returncode, 0, validated.stdout + validated.stderr)
+        if shutil.which('gio'):
+            recorder = self.root/'called'
+            shim = self.bin/'wisp'
+            shim.write_text('#!' + sys.executable + '\nimport os,sys\nfrom pathlib import Path\n'
+                            'Path(os.environ["WISP_TEST_CALLED"]).write_text(repr(sys.argv[1:]))\n')
+            launched = subprocess.run(['gio', 'launch', str(desktop)],
+                                      env={**self.env, 'WISP_TEST_CALLED': str(recorder)},
+                                      capture_output=True, text=True)
+            self.assertEqual(launched.returncode, 0, launched.stdout + launched.stderr)
+            deadline = time.monotonic() + 2
+            while not recorder.exists() and time.monotonic() < deadline:
+                time.sleep(.02)
+            self.assertEqual(recorder.read_text(), '[]')
+
+    @unittest.skipUnless(sys.platform == 'linux', 'XDG launcher is a native Linux feature')
+    def test_desktop_install_refuses_foreign_entries_and_symlinks(self):
+        data = self.root/'xdg'
+        self.env['XDG_DATA_HOME'] = str(data)
+        installed = self.install_checkout()
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        desktop = data/'applications/wisp.desktop'
+        icon = data/'icons/hicolor/512x512/apps/wisp.png'
+        desktop.parent.mkdir(parents=True)
+        desktop.write_text('[Desktop Entry]\nType=Application\nName=Foreign\nExec=foreign\n')
+        original = desktop.read_bytes()
+        result = self.install_desktop()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(desktop.read_bytes(), original)
+        self.assertFalse(icon.exists())
+
+        desktop.unlink()
+        external = self.root/'external'
+        external.write_bytes(b'foreign icon')
+        icon.parent.mkdir(parents=True)
+        icon.symlink_to(external)
+        result = self.install_desktop()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertFalse(desktop.exists())
+        self.assertTrue(icon.is_symlink())
+        self.assertEqual(external.read_bytes(), b'foreign icon')
+
+    @unittest.skipUnless(sys.platform == 'linux', 'XDG launcher is a native Linux feature')
+    def test_known_legacy_desktop_is_backed_up_once_before_upgrade(self):
+        data = self.root/'xdg'
+        self.env.update(HOME=str(self.root), XDG_DATA_HOME=str(data))
+        self.bin = self.root/'.local/bin'
+        installed = self.install_checkout()
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        desktop = data/'applications/wisp.desktop'
+        desktop.parent.mkdir(parents=True)
+        legacy = ('[Desktop Entry]\nType=Application\nName=Wisp\nGenericName=Wisp via Hermes Desktop\n'
+                  'Comment=Open the existing Wisp profile in official Hermes Desktop\n'
+                  f'Exec={self.bin}/wisp desktop\nTryExec={self.bin}/wisp\n'
+                  f'Icon={self.root}/.local/share/icons/wisp-hermes.png\nTerminal=false\nCategories=Utility;\n'
+                  'StartupNotify=true\nStartupWMClass=hermes\n').encode()
+        customized = legacy + b'Actions=Other;\n'
+        desktop.write_bytes(customized)
+        refused = self.install_desktop()
+        self.assertEqual(refused.returncode, 1, refused.stderr)
+        self.assertEqual(desktop.read_bytes(), customized)
+
+        former = data / 'wisp' / 'desktop-backups'
+        former.mkdir(parents=True)
+        former.chmod(0o775)
+        archive = former / 'previous.desktop'
+        archive.write_bytes(b'previous registration')
+        desktop.write_bytes(legacy)
+        accepted = self.install_desktop()
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertIn('StartupWMClass=wisp', desktop.read_text())
+        self.assertEqual(archive.read_bytes(), b'previous registration')
+        self.assertEqual(former.stat().st_mode & 0o777, 0o775)
+        backup = data/'wisp-desktop/backups/wisp.desktop.hermes'
+        self.assertEqual(backup.parents[1].stat().st_mode & 0o777, 0o700)
+        self.assertEqual(backup.read_bytes(), legacy)
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+        recorded = backup.stat().st_mtime_ns
+        self.assertEqual(self.install_desktop().returncode, 0)
+        self.assertEqual(backup.stat().st_mtime_ns, recorded)
 
     def install(self,*extra):
         return subprocess.run([sys.executable,'-B',str(ROOT/'install.py'),'--source',str(self.source),

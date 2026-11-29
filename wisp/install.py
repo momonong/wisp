@@ -15,7 +15,8 @@ import sys
 import tempfile
 
 VERSION='0.1.4'
-NATIVE_FILES={'host_doctor.py','platform_support.py','launcher.py','profile_migration.py','smoke.py','install.py'}
+NATIVE_FILES={'host_doctor.py','platform_support.py','launcher.py','profile_migration.py','smoke.py','install.py',
+              'app_mode.py','wisp-icon-512.png'}
 PAYLOAD_FILES=NATIVE_FILES | {'wisp.ps1','wisp.cmd','README.md'}
 
 
@@ -151,7 +152,8 @@ def main(argv=None):
         desktop.mkdir(parents=True,exist_ok=True,mode=0o700)
         if not config.exists(): atomic(config,(json.dumps(intended,indent=2,ensure_ascii=False)+'\n').encode())
         shim=('#!/bin/sh\n# Wisp managed command; ownership is checked against its receipt.\n'
-              f'WISP_CONFIG={shlex.quote(str(config))} exec {shlex.quote(sys.executable)} -B {shlex.quote(str(release/"launcher.py"))} "$@"\n').encode()
+              f'WISP_CONFIG={shlex.quote(str(config))} WISP_COMMAND={shlex.quote(str(binary))} '
+              f'exec {shlex.quote(sys.executable)} -B {shlex.quote(str(release/"launcher.py"))} "$@"\n').encode()
         atomic(binary,shim,0o755)
         receipt={'version':VERSION,'release':str(release),'command':str(binary),
                  'command_sha256':digest(shim),'config':str(config),'manifest_sha256':digest(canonical)}

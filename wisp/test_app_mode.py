@@ -1,0 +1,219 @@
+"""Exercise native Wisp launch with isolated systemd, Hermes and browser fixtures."""
+from contextlib import redirect_stderr, redirect_stdout
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import socketserver
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+from wisp import launcher
+
+
+ORIGIN = 'http://127.0.0.1:18766'
+TICKET = 'T' * 43
+LAUNCH_URL = f'{ORIGIN}/webapp/launch#ticket={TICKET}'
+
+
+@unittest.skipUnless(sys.platform == 'linux', 'Native Wisp app mode uses Linux peer credentials')
+class AppModeTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='wisp app ')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.home = self.root / 'profile'
+        self.home.mkdir(mode=0o700)
+        self.bin = self.root / 'bin'
+        self.bin.mkdir()
+        self.active = self.root / 'active'
+        self.trace = self.root / 'systemd'
+        self.config = self.root / 'config.json'
+        self.browser_trace = self.root / 'browser.json'
+        self.requests = []
+        self.url = LAUNCH_URL
+        self.refuse_health_once = False
+        self.healthy_requests = 0
+        self.make_program('hermes', "raise SystemExit('unexpected legacy engine launch')")
+        self.make_program('systemctl', '''
+args = sys.argv[1:]
+assert args[0] == '--user' and args[-1] == 'wisp-gateway.service'
+with (root/'systemd').open('a') as log:
+    print(args[1], file=log)
+if args[1] == 'start':
+    (root/'active').touch()
+elif args[1] == 'show':
+    active = (root/'active').exists()
+    print('LoadState=loaded')
+    print('ActiveState=active' if active else 'ActiveState=inactive')
+    print('MainPID=' + (os.environ['TEST_GATEWAY_PID'] if active else '0'))
+else:
+    sys.exit(84)
+''')
+        self.make_program('google-chrome', '''
+import subprocess
+import time
+from urllib.parse import unquote, urlsplit
+args = sys.argv[1:]
+if os.environ.get('TEST_FORWARD_LAUNCH'):
+    env = {k: v for k, v in os.environ.items() if k != 'TEST_FORWARD_LAUNCH'}
+    subprocess.Popen([sys.executable, '-c', 'import os,sys,time; time.sleep(.3); os.execv(sys.argv[1], sys.argv[1:])',
+                      sys.argv[0], *args], env=env)
+    sys.exit(0)
+uri = next(arg.removeprefix('--app=') for arg in args if arg.startswith('--app='))
+parts = urlsplit(uri)
+if parts.scheme != 'file':
+    print('fixture received a URL directly', uri)
+    sys.exit(81)
+page = Path(unquote(parts.path))
+if os.environ.get('TEST_IGNORE_BOOTSTRAP'):
+    (root/'ignored').write_text(str(page))
+    sys.exit(0)
+with page.open() as handle:
+    st = page.stat()
+    event = {'args': args, 'mode': st.st_mode & 0o777, 'owner': st.st_uid,
+             'directory_mode': page.parent.stat().st_mode & 0o777, 'page': str(page),
+             'contents': handle.read(), 'env_has_ticket': any('T' * 43 in value for value in os.environ.values())}
+    with (root/'browser.json').open('a') as trace:
+        print(json.dumps(event), file=trace)
+    print(event['contents'])
+''')
+        self.config.write_text(json.dumps({
+            'schema_version': 1, 'hermes': str(self.bin/'hermes'),
+            'hermes_home': str(self.home), 'desktop_data': str(self.root/'desktop'),
+            'webapp_dist': None,
+        }))
+        test = self
+
+        class Control(socketserver.StreamRequestHandler):
+            def handle(self):
+                line = self.rfile.readline()
+                if not line:
+                    return
+                request = json.loads(line)
+                test.requests.append((request, test.healthy_requests))
+                result = ({'state': 'serving', 'url': ORIGIN} if request['verb'] == 'webapp-status'
+                          else {'url': test.url, 'private': False, 'expires_in_seconds': 60})
+                response = {'protocol': 1, 'id': request['id'], 'ok': True, 'result': result}
+                self.wfile.write(json.dumps(response).encode() + b'\n')
+
+        control_path = self.home/'gateway.sock'
+        self.serve(socketserver.UnixStreamServer(str(control_path), Control))
+        control_path.chmod(0o600)
+
+        class Health(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path != '/api/health' or not test.active.exists():
+                    self.send_error(503)
+                    return
+                test.healthy_requests += 1
+                if test.refuse_health_once and test.healthy_requests == 1:
+                    self.send_error(503)
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"ok":true,"auth_required":false}')
+
+            def log_message(self, *args):
+                pass
+
+        self.http = self.serve(ThreadingHTTPServer(('127.0.0.1', 0), Health))
+
+    def serve(self, server):
+        threading.Thread(target=server.serve_forever, daemon=True, kwargs={'poll_interval': .01}).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server
+
+    def make_program(self, name, body):
+        program = self.bin/name
+        program.write_text('#!' + sys.executable + '\nimport json,os,sys\nfrom pathlib import Path\n'
+                           'root = Path(os.environ["TEST_WISP_ROOT"])\n' + body)
+        program.chmod(0o700)
+
+    def run_cli(self, *, peer_pid=None, **extra_env):
+        def use_fixture_address(host, port, *args, **kwargs):
+            self.assertEqual((host, port), ('127.0.0.1', 18766))
+            return HTTPConnection(*self.http.server_address, *args, **kwargs)
+
+        output = StringIO()
+        env = dict(WISP_CONFIG=str(self.config), PATH=str(self.bin),
+                   TEST_WISP_ROOT=str(self.root), TEST_GATEWAY_PID=str(peer_pid or os.getpid()),
+                   DISPLAY=':fixture', XDG_DATA_HOME=str(self.root/'user-data'), **extra_env)
+        with patch.dict(os.environ, env, clear=True), patch('http.client.HTTPConnection', use_fixture_address):
+            with redirect_stdout(output), redirect_stderr(output):
+                code = launcher.main([])
+        return code, output.getvalue()
+
+    def browser_events(self):
+        return [json.loads(line) for line in self.browser_trace.read_text().splitlines()]
+
+    def test_cold_launch_waits_then_uses_official_ticket_and_leaves_gateway_running(self):
+        self.refuse_health_once = True
+        code, output = self.run_cli()
+        self.assertEqual(code, 0, output)
+        calls = self.trace.read_text().splitlines()
+        self.assertEqual(calls.count('start'), 1)
+        self.assertNotIn('stop', calls)
+        self.assertTrue(self.active.exists())
+        self.assertEqual([request['verb'] for request, _ in self.requests], ['webapp-status', 'webapp-launch'])
+        self.assertEqual(self.requests[-1][0]['params'], {})
+        self.assertGreaterEqual(self.requests[-1][1], 2)
+        event, = self.browser_events()
+        args = event['args']
+        self.assertNotIn(TICKET, ' '.join(args))
+        self.assertFalse(event['env_has_ticket'])
+        self.assertTrue(all(not arg.startswith('--remote-debugging') for arg in args))
+        self.assertEqual((event['mode'], event['directory_mode'], event['owner']), (0o600, 0o700, os.getuid()))
+        self.assertIn(LAUNCH_URL, event['contents'])
+        self.assertFalse(Path(event['page']).exists())
+        self.assertIn('--class=wisp', args)
+        browser_dir = Path(next(arg.removeprefix('--user-data-dir=') for arg in args if arg.startswith('--user-data-dir=')))
+        self.assertTrue(browser_dir.is_relative_to(self.root / 'user-data/wisp-desktop'))
+        self.assertFalse((self.root / 'desktop').exists())
+        self.assertEqual(browser_dir.stat().st_mode & 0o777, 0o700)
+        self.assertNotIn(TICKET, output)
+
+    def test_warm_launch_uses_the_running_unit_without_starting_another(self):
+        self.active.touch()
+        code, output = self.run_cli()
+        self.assertEqual(code, 0, output)
+        self.url = self.url.replace(TICKET, 'W' * 43)
+        code, output = self.run_cli(TEST_FORWARD_LAUNCH='1')
+        self.assertEqual(code, 0, output)
+        self.assertNotIn('start', self.trace.read_text().splitlines())
+        first, second = self.browser_events()
+        self.assertNotEqual(first['page'], second['page'])
+        self.assertIn(self.url, second['contents'])
+        self.assertFalse(Path(second['page']).exists())
+
+    def test_refuses_ticket_returned_for_a_different_origin(self):
+        self.active.touch()
+        self.url = LAUNCH_URL.replace('127.0.0.1', 'attacker.invalid')
+        code, output = self.run_cli()
+        self.assertEqual(code, 1, output)
+        self.assertIn('安全的本機登入', output)
+        self.assertNotIn(TICKET, output)
+        self.assertFalse(self.browser_trace.exists())
+
+    def test_unread_bootstrap_is_removed_when_the_browser_does_not_load_it(self):
+        self.active.touch()
+        with patch('wisp.app_mode.BOOTSTRAP_TIMEOUT', .3):
+            code, output = self.run_cli(TEST_IGNORE_BOOTSTRAP='1')
+        self.assertEqual(code, 1, output)
+        self.assertIn('未讀取', output)
+        self.assertNotIn(TICKET, output)
+        self.assertFalse(Path((self.root/'ignored').read_text()).exists())
+
+    def test_does_not_request_a_ticket_from_a_different_os_process(self):
+        self.active.touch()
+        code, output = self.run_cli(peer_pid=os.getpid()+1)
+        self.assertEqual(code, 1, output)
+        self.assertIn('systemd', output)
+        self.assertEqual(self.requests, [])
+        self.assertFalse(self.browser_trace.exists())

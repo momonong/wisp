@@ -1,6 +1,6 @@
 # Wisp 0.1.4 預覽版
 
-輸入 `wisp`，開啟設定的官方 Hermes 介面。Linux 已設定 `desktop` 時開啟獨立桌面。Windows 標準安裝預設開啟 Webapp。另有經 5090 筆電實測的 Git Bash 設定，可開啟 Windows 原生桌面並連到 WSL2 的開發後端。日常對話、專案與開發工具沿用 Hermes。[5090 的入口、設定範例與驗收紀錄](../docs/handoffs/wisp-wsl-development-2026-11-21.md)
+在原生 Ubuntu 桌面輸入 `wisp`，以獨立視窗開啟 Wisp。Windows 標準安裝預設開啟 Webapp。另有經 5090 筆電實測的 Git Bash 設定，可開啟 Windows 原生桌面並連到 WSL2 的開發後端。日常對話、專案與開發工具沿用 Hermes。[5090 的入口、設定範例與驗收紀錄](../docs/handoffs/wisp-wsl-development-2026-11-21.md)
 
 原始碼另提供選用的 **Wisp 開發流程插件**。它在 Hermes 對話中管理任務批准，用 OpenCode SDK 產生候選修改，支援 Diff、離線驗收、套回、撤回與接續。Ubuntu Webapp 有操作者協助的交付驗證。安裝方式、執行限制和驗收方法見 [Wisp 開發流程](../docs/wisp-opencode-workflow.md)。
 
@@ -88,7 +88,9 @@ bash "$(cygpath -u "$LOCALAPPDATA")/Wisp/bin/wisp" doctor
 
 | 命令 | 效果 |
 | --- | --- |
-| `wisp` | Linux 有桌面設定時開 Desktop，否則開 Webapp；不發送模型任務 |
+| `wisp` | 原生 Ubuntu：啟動或連接 Wisp 使用者服務，開啟獨立應用程式視窗 |
+| `wisp install-desktop` | 原生 Ubuntu：安裝 Wisp 應用程式捷徑與圖示 |
+| `wisp open` | Linux／WSL：有桌面設定時開 Hermes Desktop，否則開 Webapp |
 | `wisp desktop` | Linux：明確開啟設定的桌面；成品缺少時停止，不自動換入口 |
 | `wisp webapp` | Linux：明確開啟瀏覽器介面；保留同一 profile |
 | `wisp status` | 查 gateway／Webapp 狀態；不啟動服務 |
@@ -100,6 +102,14 @@ bash "$(cygpath -u "$LOCALAPPDATA")/Wisp/bin/wisp" doctor
 | `wisp -NoOpen` | Windows：同上；不要分享或貼到聊天 |
 
 離線 smoke 使用已安裝的 wisp-core、OpenCode 與 Bun。每次建立新的 `/tmp/wisp-smoke-*`，將範例、任務資料庫及 `receipt.json` 留在這個目錄。它以固定回應驅動 OpenCode，用 Linux 隔離執行測試，套回範例後由新程序核對同一個任務的 Diff、測試與套回紀錄。通過會輸出 `WISP_SMOKE_OK` 和 `model_requests=0`。
+
+### Ubuntu 桌面入口
+
+裸指令使用 Ubuntu 本機的使用者層 `wisp-gateway.service`。該服務須以相同的 Wisp profile 在 `127.0.0.1:18766` 提供 Webapp，並支援 Hermes 的本機登入票券。請在有 X11 或 XWayland 的 Ubuntu 桌面使用已安裝的 Chrome 或 Chromium。登入由使用者專用的短暫本機頁面交給 Hermes，完成後停在同一個 Wisp 視窗。關閉視窗後，背景服務會繼續運行。
+
+4090 本機服務使用獨立 profile 和回環介面。可用 `systemctl --user status wisp-gateway.service` 檢查服務，並用 `wisp doctor --json` 核對六項狀態。[4090 本機服務交接](../docs/handoffs/wisp-v7-daily-launch-4090.md#4090-正式版)
+
+執行 `wisp install-desktop` 後，可從 Ubuntu 應用程式清單開啟 Wisp，並加到 Dock 的最愛。辨識到既有 Hermes Desktop 版捷徑時，原檔會備份至 `$XDG_DATA_HOME/wisp-desktop/backups/wisp.desktop.hermes`。未設定 `XDG_DATA_HOME` 時使用 `~/.local/share`。
 
 ### 從 checkout 同步 Linux 安裝
 
