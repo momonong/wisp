@@ -4,14 +4,14 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
 
-async function load({revealPane,initialSession='chat-a',request,openSession,viewport={width:1400,height:900,narrow:false},touch=false}={}){
+async function load({revealPane,initialSession='chat-a',request,openSession,openWorkspace,composerHost,viewport={width:1400,height:900,narrow:false},touch=false}={}){
   let session=initialSession,epoch=1;
-  let hookIndex=0;
-  const states=[],effects=[],pendingEffects=[],timers=new Set();
+  let hookIndex=0,states,effects,pendingEffects;
+  const timers=new Set();
   const useState=initial=>{
-    const index=hookIndex++;
-    if(!(index in states))states[index]=initial;
-    return [states[index],next=>{states[index]=typeof next==='function'?next(states[index]):next;}];
+    const index=hookIndex++,rootStates=states;
+    if(!(index in rootStates))rootStates[index]=initial;
+    return [rootStates[index],next=>{rootStates[index]=typeof next==='function'?next(rootStates[index]):next;}];
   };
   const useEffect=(effect,deps)=>{
     const index=hookIndex++,old=effects[index];
@@ -21,7 +21,7 @@ async function load({revealPane,initialSession='chat-a',request,openSession,view
   };
   const useRef=initial=>useState({current:initial})[0];
   const atom=get=>({get});
-  const sdk={host:{revealPane,request,openSession,state:{focusedStoredSessionId:atom(()=>session),profile:atom(()=>''),focusedSessionProfile:atom(()=>''),viewport:atom(()=>viewport)}},gatewayActivationEpoch:()=>epoch,
+  const sdk={host:{revealPane,request,openSession,openWorkspace,composer:composerHost,state:{focusedStoredSessionId:atom(()=>session),profile:atom(()=>''),focusedSessionProfile:atom(()=>''),viewport:atom(()=>viewport)}},gatewayActivationEpoch:()=>epoch,
     useGatewayActivationEpoch:()=>epoch,useValue:a=>a.get(),Button:'button',Textarea:'textarea',TRANSCRIPT_DIRECTIVE_AREA:'transcript.directives',
     Dialog:'dialog-shell',DialogContent:'dialog-content',DialogTitle:'dialog-title',DialogTrigger:'dialog-trigger'};
   const window={matchMedia:()=>({matches:touch})};
@@ -35,15 +35,21 @@ async function load({revealPane,initialSession='chat-a',request,openSession,view
     },{context})};
   const module=new vm.SourceTextModule(await readFile('wisp/extensions/core/desktop/plugin.js','utf8'),{context});
   await module.link(name=>modules[name]);await module.evaluate();
-  const mountElement=element=>({
-    render:()=>{hookIndex=0;const tree=element.type(element.props);while(pendingEffects.length)pendingEffects.shift()();return tree;},
-    poll:async()=>{for(const timer of timers)await timer();},flush:()=>new Promise(resolve=>setImmediate(resolve))});
+  const mountElement=element=>{
+    const root={states:[],effects:[],pendingEffects:[]};
+    return {render:()=>{
+      hookIndex=0;({states,effects,pendingEffects}=root);
+      const tree=element.type(element.props);
+      while(pendingEffects.length)pendingEffects.shift()();
+      return tree;
+    },poll:async()=>{for(const timer of timers)await timer();},flush:()=>new Promise(resolve=>setImmediate(resolve))};
+  };
   return {api:module.namespace,switchSession:()=>{session='chat-b';epoch++;},focusSession:next=>{session=next;},mount:ctx=>{
     const contributions=[];module.namespace.default.register({...ctx,register:c=>contributions.push(c)});
     return mountElement(contributions[0].render());
-  },mountDirective:(ctx,id)=>{
+  },mountElement,mountDirective:(ctx,id)=>{
     const contributions=[];module.namespace.default.register({...ctx,register:c=>contributions.push(c)});
-    return mountElement(contributions[1].data.render({attrs:{id},sessionId:session}));
+    return mountElement(contributions.find(entry=>entry.id==='task-card').data.render({attrs:{id},sessionId:session}));
   },mountMail:(ctx,id)=>{
     const contributions=[];module.namespace.default.register({...ctx,register:c=>contributions.push(c)});
     const inline=id!==undefined;
@@ -1371,4 +1377,261 @@ test('a complete path outside the truncated results is checked by the browse API
   assert.equal(calls.at(-1)[0],'/workspaces/browse?session_id=chat-a&path='+encodeURIComponent(entered));
   assert.match(content(flow.render()),/另一個資料夾/);
   assert.ok(findButton(flow.render(),'設為主寫入'));
+});
+
+const inlineId='e'.repeat(32);
+const intakeSpec={artifacts:[{path:'letter.md',label:'客服信'},{path:'steps.md',label:'核對清單'}],
+  pending_inputs:['序號先保留待填。'],acceptance:[
+    {id:'letter',type:'manual_review',artifact_paths:['letter.md'],expected:'說明寄件原因'},
+    {id:'steps',type:'manual_review',artifact_paths:['steps.md'],expected:'列出核對項目'}]};
+const intakeDraft={...baseTask,objective_id:inlineId,objective:'準備送修資料',approval_version:3,mode:'focused_goal',workspace_mode:'general',
+  status:'DRAFT',spec_ready:true,spec:intakeSpec,repo:null,allowed_commands:[]};
+const intakeArtifacts=intakeSpec.artifacts.map((item,index)=>({...item,available:true,version:3,
+  sha256:(index===0?'a':'b').repeat(64),media_type:'text/markdown'}));
+const letterToken='c'.repeat(64), changedToken='d'.repeat(64);
+const intakeReview={...intakeDraft,status:'REVIEW',locked_spec:intakeSpec,artifacts:intakeArtifacts,candidate_fingerprint:'9'.repeat(64),
+  acceptance_results:[{...intakeSpec.acceptance[0],result:'pending',review_token:letterToken},
+    {...intakeSpec.acceptance[1],result:'passed',review_token:'f'.repeat(64),carried_from_version:2,
+      evidence:{id:'original-receipt',approval_version:2,verdict:'passed'}}],
+  document_revision:{path:'letter.md',review_id:'letter',decision_id:'past-revision',from_version:2}};
+const inlineContent=async(loadResult,task,ctx={})=>{
+  const flow=loadResult.mountDirective({rest:async()=>task,...ctx},inlineId);
+  flow.render();await flow.flush();
+  return {flow,tree:flow.render()};
+};
+const openDocument=(tree,label='客服信')=>{
+  const button=findButton(tree,label);
+  assert.ok(button,`找不到「${label}」`);
+  return button.props.onClick();
+};
+const documentResult=(artifact=intakeArtifacts[0])=>({...artifact,encoding:'utf-8',content:'文件內文',round_diff:'+本文件差異'});
+
+test('general directive renders the draft in place and opens work only once on explicit confirmation',async()=>{
+  const workspaces=[],actions=[];let task=intakeDraft;
+  const loadResult=await load({openWorkspace:id=>{workspaces.push(id);return ()=>{};}});
+  const ctx={rest:async(path,options)=>{
+    if(options){actions.push(options.body);task={...task,status:'RUNNING',approval_version:4};}
+    return task;
+  }};
+  const {flow,tree}=await inlineContent(loadResult,task,ctx);
+  assert.match(content(tree),/準備送修資料.*客服信.*核對清單.*序號先保留待填/s);
+  assert.equal(findButton(tree,'展開 Wisp 任務'),undefined);
+  assert.deepEqual(actions,[]);
+  const start=findButton(tree,'確認開工').props.onClick;
+  await Promise.all([start(),start()]);
+  assert.equal(actions.length,1);
+  assert.equal(actions[0].action,'lock_goal');
+  assert.equal(actions[0].version,3);
+  assert.match(content(flow.render()),/準備中/);
+  assert.deepEqual(workspaces,[]);
+});
+
+test('draft adjustment inserts into the origin composer without submitting or overwriting typed text',async()=>{
+  const inserts=[],focuses=[];let current='原本已打好的文字';
+  const loadResult=await load({composerHost:{getDraft:async id=>{assert.equal(id,'chat-a');return current;},
+    insertText:async(id,text)=>{inserts.push([id,text]);return true;},focus:id=>focuses.push(id),
+    submit:()=>assert.fail('adjustment must never submit')}});
+  const {flow,tree}=await inlineContent(loadResult,intakeDraft);
+  await findButton(tree,'調整需求').props.onClick();
+  assert.deepEqual(inserts,[]);
+  assert.deepEqual(focuses,['chat-a']);
+  current='';
+  await findButton(flow.render(),'調整需求').props.onClick();
+  assert.equal(inserts[0][0],'chat-a');
+  assert.match(inserts[0][1],/準備送修資料/);
+  assert.match(content(flow.render()),/自行送出/);
+});
+
+test('a file opens as a main workspace with its own Diff, token-bound sign-off and preserved other receipt',async()=>{
+  let opener,closed=0;const actions=[],reads=[];
+  const loadResult=await load({openWorkspace:(id,options)=>{
+    opener={id,options};return ()=>{closed++;options.onClose?.();};
+  }});
+  let task=intakeReview;
+  const ctx={rest:async(path,options)=>{
+    if(path.startsWith('/artifacts')){reads.push(path);return documentResult();}
+    if(options){
+      actions.push(options.body);
+      task={...task,acceptance_results:[{...task.acceptance_results[0],result:'passed',review_token:changedToken},task.acceptance_results[1]]};
+    }
+    return task;
+  }};
+  const {tree}=await inlineContent(loadResult,task,ctx);
+  assert.match(content(tree),/沿用第 2 版簽核/);
+  await openDocument(tree);
+  assert.equal(opener?.options.title,'客服信');
+  const view=loadResult.mountElement(opener.options.render());
+  view.render();await view.flush();
+  assert.match(content(view.render()),/文件內文/);
+  findButton(view.render(),'Diff').props.onClick();
+  assert.match(content(view.render()),/本文件差異/);
+  assert.doesNotMatch(content(view.render()),/核對清單/);
+  const sign=findButton(view.render(),'確認簽核').props.onClick;
+  await Promise.all([sign(),sign()]);
+  assert.equal(actions.length,1);
+  assert.deepEqual(JSON.parse(JSON.stringify(actions[0])),{session_id:'chat-a',task_id:inlineId,version:3,
+    action:'manual_review',review_id:'letter',review_token:letterToken,verdict:'passed',comment:''});
+  assert.match(content(view.render()),/已簽核/);
+  assert.match(reads[0],/path=letter.md/);
+  findButton(view.render(),'返回對話').props.onClick();
+  assert.equal(closed,1);
+});
+
+test('return for revision records spoken feedback for one file and resumes from its saved receipt after a lost reply',async()=>{
+  let workspace,task=intakeReview;
+  const actions=[];
+  const loadResult=await load({openWorkspace:(_id,options)=>{workspace=options;return ()=>{};}});
+  const comment='把寄件日期移到信末。';
+  const ctx={rest:async(path,options)=>{
+    if(path.startsWith('/artifacts'))return documentResult();
+    if(options){
+      const body=options.body;actions.push(body);
+      if(body.action==='manual_review'){
+        task={...task,acceptance_results:[{...task.acceptance_results[0],result:'changes_requested',review_token:changedToken,
+          evidence:{id:'saved-return',submitted_token:letterToken,comment,verdict:'changes_requested'}},task.acceptance_results[1]]};
+        throw Error('RESPONSE_LOST');
+      }
+      task={...task,status:'RUNNING',approval_version:4,document_revision:{path:'letter.md',from_version:3}};
+    }
+    return task;
+  }};
+  const {tree}=await inlineContent(loadResult,task,ctx);
+  await openDocument(tree);
+  const view=loadResult.mountElement(workspace.render());
+  view.render();await view.flush();
+  findButton(view.render(),'退回修改').props.onClick();
+  nodes(view.render()).find(node=>node.type==='textarea').props.onChange({target:{value:comment}});
+  await findButton(view.render(),'送出修改意見').props.onClick();
+  assert.equal(actions.length,1);
+  assert.equal(actions[0].comment,comment);
+  await view.poll();
+  await findButton(view.render(),'繼續修改').props.onClick();
+  assert.equal(actions.length,2);
+  assert.equal(actions[1].action,'revise_manual');
+  assert.equal(actions[1].review_id,'letter');
+  assert.equal(actions[1].review_token,changedToken);
+  assert.equal(task.acceptance_results[1].evidence.id,'original-receipt');
+});
+
+test('stale or reopened document controls fail closed across task version and session changes',async()=>{
+  let workspace,task=intakeReview;const actions=[];
+  const loadResult=await load({openWorkspace:(_id,options)=>{workspace=options;return ()=>{};}});
+  const ctx={rest:async(path,options)=>{
+    if(path.startsWith('/artifacts'))return documentResult();
+    if(options)actions.push(options.body);
+    return task;
+  }};
+  const {tree}=await inlineContent(loadResult,task,ctx);
+  await openDocument(tree);
+  const view=loadResult.mountElement(workspace.render());
+  view.render();await view.flush();
+  const sign=findButton(view.render(),'確認簽核').props.onClick;
+  task={...task,approval_version:4};
+  await view.poll();await sign();
+  assert.match(content(view.render()),/交付物已更新/);
+  assert.deepEqual(actions,[]);
+  task=intakeReview;
+  const staleOpen=findButton(tree,'客服信').props.onClick;
+  loadResult.switchSession();
+  await staleOpen();
+  assert.doesNotMatch(content(view.render()),/文件內文/);
+  assert.deepEqual(actions,[]);
+});
+
+test('an older host opens the same document inline and has no automatic composer send',async()=>{
+  const loadResult=await load();
+  const review=await inlineContent(loadResult,intakeReview,{rest:async path=>path.startsWith('/artifacts')?documentResult():intakeReview});
+  await openDocument(review.tree);
+  const child=nodes(review.flow.render()).find(node=>node.type?.name==='DocumentReview');
+  assert.ok(child,'older host fallback must stay in this message');
+  const view=loadResult.mountElement(child);
+  view.render();await view.flush();
+  assert.match(content(view.render()),/文件內文/);
+  assert.ok(findButton(view.render(),'返回對話'));
+});
+
+test('a current host has only an explicit attachment-adjacent workspace entry, with tools still reachable',async()=>{
+  const entries=[],opened=[];
+  const loadResult=await load({openWorkspace:(id,options)=>{
+    opened.push({id,options});return ()=>options.onClose?.();
+  }});
+  loadResult.api.default.register({register:entry=>entries.push(entry)});
+  assert.equal(entries.filter(entry=>entry.area==='panes').length,0);
+  const entry=entries.find(row=>row.id==='workspace-entry');
+  assert.equal(entry.area,'composer.leading');
+  const button=loadResult.mountElement(entry.render()).render();
+  assert.equal(opened.length,0);
+  findButton(button,'工作區').props.onClick();
+  const tools=loadResult.mountElement(opened[0].options.render()).render();
+  assert.ok(findButton(tools,'Wisp Gmail'));
+  assert.ok(findButton(tools,'記憶管理'));
+  const input={text:'/goal daily 整理說明'};
+  const rewritten=await composer(loadResult.api)(input);
+  assert.match(rewritten.text,/Wisp 日常 Goal 草稿/);
+  assert.equal(opened.length,1);
+});
+
+test('a delayed document poll cannot clear a sign-off or re-enable an old review token',async()=>{
+  let workspace,pause,trackPoll=false,taskReads=0,task=intakeReview;
+  const actions=[];
+  const loadResult=await load({openWorkspace:(_id,options)=>{workspace=options;return ()=>{};}});
+  const ctx={rest:async(path,options)=>{
+    if(path.startsWith('/artifacts'))return documentResult();
+    if(options){
+      actions.push(options.body);
+      task={...task,acceptance_results:[{...task.acceptance_results[0],result:'passed',review_token:changedToken},
+        task.acceptance_results[1]]};
+    }
+    if(trackPoll&&!options&&path.startsWith('/tasks/')&&++taskReads===2){
+      const old=task;
+      return new Promise(resolve=>{pause=()=>resolve(old);});
+    }
+    return task;
+  }};
+  const {tree}=await inlineContent(loadResult,task,ctx);
+  await openDocument(tree);
+  const view=loadResult.mountElement(workspace.render());
+  view.render();await view.flush();
+  // Poll the two mounted widgets in order, delaying only the second GET (the document refresh).
+  trackPoll=true;
+  const polling=view.poll();await view.flush();assert.equal(typeof pause,'function');
+  const sign=findButton(view.render(),'確認簽核').props.onClick;
+  await sign();
+  assert.match(content(view.render()),/已簽核/);
+  pause();await polling;
+  assert.match(content(view.render()),/已簽核/);
+  assert.equal(findButton(view.render(),'確認簽核'),undefined);
+  assert.equal(actions.length,1);
+});
+
+test('closing the host tab while feedback is recording does not launch the revision after close',async()=>{
+  let workspace,complete,task=intakeReview;
+  const actions=[];
+  const loadResult=await load({openWorkspace:(_id,options)=>{workspace=options;return ()=>options.onClose();}});
+  const ctx={rest:async(path,options)=>{
+    if(path.startsWith('/artifacts'))return documentResult();
+    if(options){
+      const body=options.body;actions.push(body);
+      if(body.action==='manual_review'){
+        task={...task,acceptance_results:[{...task.acceptance_results[0],result:'changes_requested',review_token:changedToken,
+          evidence:{id:'returned',submitted_token:letterToken,comment:body.comment}},task.acceptance_results[1]]};
+        return new Promise(resolve=>{complete=()=>resolve(task);});
+      }
+    }
+    return task;
+  }};
+  const {tree}=await inlineContent(loadResult,task,ctx);
+  await openDocument(tree);
+  const view=loadResult.mountElement(workspace.render());
+  view.render();await view.flush();
+  findButton(view.render(),'退回修改').props.onClick();
+  nodes(view.render()).find(node=>node.type==='textarea').props.onChange({target:{value:'請補上日期。'}});
+  const sending=findButton(view.render(),'送出修改意見').props.onClick();
+  await view.flush();
+  workspace.onClose();complete();await sending;
+  assert.equal(actions.length,1);
+  await openDocument(tree);
+  const reopened=loadResult.mountElement(workspace.render());
+  reopened.render();await reopened.flush();
+  assert.ok(findButton(reopened.render(),'繼續修改'));
 });

@@ -45,9 +45,21 @@ export function currentScope(){
   const profile=host.state.profile.get();
   const owner=host.state.focusedSessionProfile.get();
   const epoch=gatewayActivationEpoch();
-  return {session,profile,owner,epoch,key:JSON.stringify([session,profile,owner,epoch])};
+  const connection=host.state.connectionId?.get(),ownerConnection=host.state.focusedSessionOwner?.get()?.connectionId;
+  return {session,profile,owner,epoch,connection,ownerConnection,
+    key:JSON.stringify([session,profile,owner,epoch,connection,ownerConnection])};
 }
-function sameScope(scope){return currentScope().key===scope.key && !!scope.session && (scope.profile||'default')===(scope.owner||'default');}
+function sameScope(scope){
+  return currentScope().key===scope.key && !!scope.session && (scope.profile||'default')===(scope.owner||'default') &&
+    (!scope.connection||!scope.ownerConnection||scope.connection===scope.ownerConnection);
+}
+function useScope(){
+  useValue(host.state.focusedStoredSessionId);useValue(host.state.profile);useValue(host.state.focusedSessionProfile);
+  if(host.state.connectionId)useValue(host.state.connectionId);
+  if(host.state.focusedSessionOwner)useValue(host.state.focusedSessionOwner);
+  useGatewayActivationEpoch();
+  return currentScope();
+}
 
 function rewriteGoalDraft(draft){
   const command=draft.text.match(/^\s*\/goal[ \t]+(draft|daily)(?=\s|$)(?:[ \t]|\r?\n)?/i);
@@ -60,7 +72,7 @@ async function composerDraft(ctx,draft){
   const rewritten=rewriteGoalDraft(draft);
   if(rewritten!==draft){
     try{
-      host.revealPane?.('wisp-core:workflow');
+      if(typeof host.openWorkspace!=='function')host.revealPane?.('wisp-core:workflow');
     }catch{
       console.warn('Wisp 無法展開任務面板。可從原對話開啟「Wisp 任務」查看草稿。');
     }
@@ -1127,21 +1139,267 @@ function workspacePicker(workspace,busy){
     quickFolders('最近使用',recent),quickFolders('書籤',bookmarks));
 }
 
-function WorkspaceEntry(){
-  const session=useValue(host.state.focusedStoredSessionId);
-  return control(session?'工作區':'工作區 · 日常事務',()=>host.revealPane?.('wisp-core:workflow'),
-    {style:{paddingInline:'8px'}});
+function matchesInlineTask(task,current){
+  return task.objective_id===current?.objective_id&&task.session_id===current.session_id&&
+    task.approval_version===current.approval_version&&task.status===current.status&&
+    task.candidate_fingerprint===current.candidate_fingerprint;
 }
 
-function Workflow({ctx,taskId,sessionId}){
-  useValue(host.state.focusedStoredSessionId);useValue(host.state.profile);useValue(host.state.focusedSessionProfile);useGatewayActivationEpoch();
+function documentCriterion(spec,path){
+  const matches=spec?.acceptance?.filter(item=>item.type==='manual_review'&&
+    item.artifact_paths?.length===1&&item.artifact_paths[0]===path)??[];
+  return matches.length===1?matches[0]:null;
+}
+
+function documentReceipt(task,path){
+  const criterion=documentCriterion(task.locked_spec,path);
+  return criterion&&task.acceptance_results?.find(row=>row.type==='manual_review'&&row.id===criterion.id);
+}
+
+function receiptLabel(row,version){
+  const prior=row?.carried_from_version??row?.evidence?.approval_version;
+  if(row?.result==='passed')return Number.isSafeInteger(prior)&&prior<version?`沿用第 ${prior} 版簽核`:'已簽核';
+  if(row?.result==='changes_requested')return '已退回';
+  return '待簽核';
+}
+
+const inlineGoalStyle={...wrap,...workflowStyle,padding:'14px 16px',marginBlock:'12px',
+  border:'1px solid var(--ui-stroke-secondary)',borderRadius:'12px',fontSize:'14px',lineHeight:1.55,minWidth:0};
+const documentListStyle={listStyle:'none',padding:0,margin:'10px 0'};
+const documentRowStyle={display:'flex',alignItems:'center',justifyContent:'space-between',gap:'4px 12px',
+  flexWrap:'wrap',padding:'4px 0',borderTop:'1px solid var(--ui-stroke-secondary)'};
+const plainButton={variant:'ghost',style:{paddingInline:'6px',textAlign:'start',justifyContent:'start',...wrap}};
+
+function inlineGeneralGoal(task,{act,busy,adjust,showDocument,note,messages,renderCard}){
+  const draft=task.status==='DRAFT',review=task.status==='REVIEW',saved=task.status==='ACCEPTED';
+  const running=['RUNNING','VERIFYING','CANCEL_REQUESTED'].includes(task.status);
+  if(!draft&&!review&&!saved&&!running)return renderCard(task,false,messages);
+  const spec=task.locked_spec??task.spec;
+  const documents=spec?.artifacts??[];
+  if(review&&(documents.some(item=>!documentCriterion(spec,item.path))||
+    spec?.acceptance?.some(item=>item.type==='manual_review'&&item.artifact_paths?.length!==1)))
+    return renderCard(task,false,messages);
+  const pendingInputs=Array.isArray(spec?.pending_inputs)?spec.pending_inputs.filter(text=>typeof text==='string'&&text.trim()):[];
+  const signing=documents.map(item=>documentReceipt(task,item.path));
+  const signed=signing.filter(row=>row?.result==='passed').length;
+  const revision=documents.find(item=>item.path===task.document_revision?.path);
+  const status=draft?'草稿待確認':saved?'交付已保存':review?`已簽核 ${signed}／${documents.length} 份`:
+    task.status==='CANCEL_REQUESTED'?'正在確認停止':revision?`正在修改「${revision.label??revision.path}」`:'文件準備中';
+  const development=task.capabilities?.development;
+  return h('section',{'aria-label':'日常 Goal',style:inlineGoalStyle,'aria-busy':busy},
+    h('small',{role:'status',style:muted},status),
+    h('h3',{style:{fontSize:'16px',margin:'4px 0 8px'}},objectivePreview(task.objective)),messages,
+    !running&&documents.length>0&&h('ul',{'aria-label':'交付物',style:documentListStyle},...documents.map((item,index)=>{
+      const label=item.label??item.path;
+      const artifact=task.artifacts?.find(row=>row.path===item.path);
+      return h('li',{key:item.path,style:documentRowStyle},
+        draft?h('div',{style:{paddingBlock:'5px'}},h('strong',null,label),
+          documentCriterion(spec,item.path)?.expected&&h('div',{style:muted},documentCriterion(spec,item.path).expected)):
+          canViewArtifact(task,artifact)?control(label,event=>showDocument(artifact,label,event),plainButton):h('strong',null,label),
+        !draft&&h('small',{style:muted},canViewArtifact(task,artifact)?receiptLabel(signing[index],task.approval_version):'暫時無法開啟'));
+    })),
+    draft&&pendingInputs.length>0&&h('div',null,h('strong',null,'待補資料'),
+      h('ul',{style:{paddingInlineStart:'18px',marginBlock:'4px 8px'}},...pendingInputs.map((text,index)=>h('li',{key:index},text)))),
+    draft&&task.spec_ready!==true&&h('p',{style:muted},'請補充交付內容與驗收方式。'),
+    draft&&development?.ready!==true&&h('p',{style:muted},capabilityMessage(development)),
+    draft&&h('div',{style:actionsRow},
+      control('確認開工',()=>act(task,'lock_goal'),{primary:true,disabled:busy||task.spec_ready!==true||development?.ready!==true}),
+      control('調整需求',adjust,{disabled:busy})),
+    draft&&note&&h('p',{role:'status',style:muted},'請在這個對話補充修改內容，確認後自行送出。'),
+    running&&h('div',null,h('p',{style:muted},'完成後可在這則回覆開啟文件。'),
+      task.status!=='CANCEL_REQUESTED'&&control('取消這個任務',()=>act(task,'cancel'),{disabled:busy})),
+    review&&canAccept(task)&&control('簽核並保存交付',()=>act(task,'accept'),{primary:true,disabled:busy}));
+}
+
+function documentMatches(task,target){
+  if(task?.workspace_mode!=='general'||task.session_id!==target.scope.session||task.objective_id!==target.taskId)return false;
+  const artifact=task.artifacts?.find(item=>item.path===target.path);
+  return canViewArtifact(task,artifact)&&artifactKey(task,artifact)===target.id;
+}
+
+const documentLayout={width:'min(100%, 760px)',marginInline:'auto',padding:'clamp(12px, 3vw, 32px)',
+  boxSizing:'border-box',...wrap,fontSize:'15px',lineHeight:1.65};
+
+function DocumentReview({ctx,target,close,inline=false,isOpen}){
+  const scope=useScope();
+  const [snapshot,setSnapshot]=useState(null),[issue,setIssue]=useState(null),[notice,setNotice]=useState(null);
+  const [mode,setMode]=useState('document'),[feedback,setFeedback]=useState(null),[busy,setBusy]=useState(false);
+  const latest=useRef(null),operation=useRef(false),closed=useRef(false),mounted=useRef(false),generation=useRef(0);
+  const live=()=>mounted.current&&!closed.current&&(!isOpen||isOpen())&&sameScope(target.scope);
+  const readTask=()=>ctx.rest(`/tasks/${encodeURIComponent(target.taskId)}?session_id=${encodeURIComponent(target.scope.session)}`);
+  const update=(task,value)=>{
+    latest.current={task,value};
+    setSnapshot(latest.current);
+  };
+  useEffect(()=>{
+    if(scope.key!==target.scope.key||closed.current)return;
+    mounted.current=true;
+    let alive=true,polling=false;
+    const refresh=async()=>{
+      if(!live()||operation.current||polling)return;
+      polling=true;
+      const started=generation.current;
+      const fresh=()=>alive&&live()&&started===generation.current;
+      try{
+        const task=await readTask();
+        if(!fresh())return;
+        if(!documentMatches(task,target)){update(task,null);return;}
+        const artifact=task.artifacts.find(item=>item.path===target.path);
+        const value=latest.current?.value??await performArtifactRead(ctx,target.scope,task,artifact);
+        if(fresh()&&value){update(task,value);setIssue(null);}
+      }catch(error){
+        if(fresh()){
+          latest.current=null;setSnapshot(null);setIssue(actionFailure(error));
+        }
+      }finally{polling=false;}
+    };
+    void refresh();const timer=setInterval(refresh,1500);
+    return()=>{alive=false;mounted.current=false;clearInterval(timer);};
+  },[scope.key,target.id]);
+  const decision=async(row,kind,comment='')=>{
+    if(!live()||operation.current||!latest.current?.value)return;
+    const previous=latest.current;
+    const currentRow=documentReceipt(previous.task,target.path);
+    if(!currentRow||currentRow.review_token!==row.review_token||currentRow.result!==row.result)return;
+    operation.current=true;generation.current++;setBusy(true);setNotice(null);
+    try{
+      const task=await readTask();
+      if(!live())return;
+      if(!documentMatches(task,target)||task.status!=='REVIEW'){
+        update(task,null);throw new Error('ARTIFACT_CHANGED');
+      }
+      const current=documentReceipt(task,target.path);
+      update(task,previous.value);
+      if(!current||current.review_token!==row.review_token||current.result!==row.result)
+        throw new Error('MANUAL_REVIEW_STALE');
+      const identity={review_id:current.id,review_token:current.review_token};
+      if(kind==='resume'){
+        const revised=await performAction(ctx,target.scope,task,'revise_manual',identity);
+        if(revised&&live())update(revised,null);
+        return;
+      }
+      const result=await performAction(ctx,target.scope,task,'manual_review',{...identity,verdict:kind,comment});
+      if(!live()||!result)return;
+      if(!documentMatches(result,target)){
+        update(result,null);throw new Error('ARTIFACT_CHANGED');
+      }
+      update({...result,capabilities:result.capabilities??task.capabilities},previous.value);
+      setFeedback(null);
+      if(kind==='changes_requested'){
+        const receipt=documentReceipt(result,target.path);
+        if(receipt?.result!=='changes_requested'||receipt.evidence?.comment!==comment||
+           receipt.evidence.submitted_token!==row.review_token||!shaPattern.test(receipt.review_token??''))
+          throw new Error('MANUAL_REVIEW_STALE');
+        const revised=await performAction(ctx,target.scope,result,'revise_manual',
+          {review_id:receipt.id,review_token:receipt.review_token});
+        if(revised&&live())update(revised,null);
+      }
+    }catch(error){if(live())setNotice(actionFailure(error));}
+    finally{operation.current=false;setBusy(false);}
+  };
+  const leave=()=>{closed.current=true;close();};
+  const permitted=scope.key===target.scope.key&&sameScope(target.scope);
+  const task=permitted?snapshot?.task:null;
+  const value=permitted&&documentMatches(task,target)?snapshot?.value:null;
+  const criterion=documentCriterion(task?.locked_spec,target.path);
+  const row=value&&documentReceipt(task,target.path);
+  const tokenValid=shaPattern.test(row?.review_token??'');
+  const editable=task?.status==='REVIEW'&&tokenValid&&row.result==='pending';
+  const resumable=task?.status==='REVIEW'&&tokenValid&&row.result==='changes_requested'&&!!row.evidence?.id;
+  const form=editable&&feedback?.token===row.review_token;
+  const allowedToRevise=task?.capabilities?.development?.ready===true;
+  const revisionRunning=task?.status==='RUNNING'&&task.document_revision?.path===target.path;
+  const pageState=!permitted?'請回到這份文件所屬的對話。':issue?null:
+    revisionRunning?'已開始修改，進度會更新在原對話。':task&&!value?'交付物已更新，請返回對話開啟目前版本。':
+    !value?'正在讀取文件…':null;
+  const diff=task?.document_revision?.path===target.path&&typeof value?.round_diff==='string'?value.round_diff:null;
+  return h('section',{'aria-label':`文件預覽 ${target.label}`,style:inline?inlineGoalStyle:{...taskLayout,...workflowStyle}},
+    h('div',{style:inline?{}:scrollArea},h('div',{style:inline?{}:documentLayout},
+      control('返回對話',leave,plainButton),
+      h('h2',{style:{margin:'8px 0',fontSize:'22px'}},target.label),
+      pageState&&h('p',{role:'status',style:muted},pageState),
+      permitted&&issue&&h('p',{role:'alert'},issue),
+      permitted&&notice&&h('p',{role:'alert'},notice),
+      value&&h('div',null,
+        h('p',{role:'status',style:muted},`第 ${task.approval_version} 版 · ${receiptLabel(row,task.approval_version)}`),
+        h('div',{'aria-label':'文件檢視',role:'group',style:actionsRow},
+          control('文件',()=>setMode('document'),{'aria-pressed':mode==='document',variant:mode==='document'?'secondary':'ghost'}),
+          control('Diff',()=>setMode('diff'),{'aria-pressed':mode==='diff',variant:mode==='diff'?'secondary':'ghost'})),
+        h('div',{style:{margin:'14px 0',minWidth:0,overflowX:'auto'}},mode==='diff'?
+          diff?patchPreview(diff,true):h('p',{style:muted},'本文件沒有修訂差異。'):artifactContent(value,target.label)),
+        criterion?.expected&&h('p',{style:muted},criterion.expected),
+        row?.evidence?.comment&&h('p',{style:{whiteSpace:'pre-wrap'}},row.evidence.comment),
+        form&&h('div',null,h('label',null,'要修改的地方',
+          h(Textarea,{rows:3,autoFocus:true,maxLength:2000,disabled:busy,value:feedback.text,
+            style:{width:'100%',fontSize:'16px'},onChange:event=>setFeedback({token:row.review_token,text:event.target.value})})),
+          h('div',{style:actionsRow},
+            control('送出修改意見',()=>decision(row,'changes_requested',feedback.text.trim()),
+              {primary:true,disabled:busy||!allowedToRevise||!feedback.text.trim()}),
+            control('取消',()=>setFeedback(null),{disabled:busy}))),
+        !form&&editable&&h('div',{style:actionsRow},
+          control('確認簽核',()=>decision(row,'passed'),{primary:true,disabled:busy}),
+          control('退回修改',()=>setFeedback({token:row.review_token,text:''}),{disabled:busy||!allowedToRevise})),
+        resumable&&control('繼續修改',()=>decision(row,'resume'),{primary:true,disabled:busy||!allowedToRevise})))));
+}
+
+function workspaceOpener(ctx){
+  if(typeof host.openWorkspace!=='function')return null;
+  let active=null;
+  ctx.onDispose?.(()=>active?.close());
+  return (id,title,render,onClose)=>{
+    const key=`wisp-core:${id}`;
+    if(active?.key===key&&host.paneVisibility?.(`plugin-workspace:${key}`).get()!==false)return true;
+    active?.close();
+    const tab={key,close:null};
+    const isOpen=()=>active===tab;
+    try{
+      tab.close=host.openWorkspace(key,{title,dock:{pane:'workspace',pos:'center',before:'workspace'},
+        render:()=>render(()=>{if(isOpen())tab.close();},isOpen),onClose:()=>{
+          if(isOpen())active=null;
+          onClose?.();
+        }});
+      active=tab;
+      return true;
+    }catch{
+      return false;
+    }
+  };
+}
+
+function WorkspaceTools({ctx,openWorkspace,close}){
+  const [view,setView]=useState('workspace');
+  const views={workspace:'工作區',gmail:'Wisp Gmail',memories:'記憶管理'};
+  return h('div',{style:taskLayout},
+    h('nav',{'aria-label':'Wisp 工具',style:{...box,...actionsRow,marginTop:0}},
+      control('返回對話',close,plainButton),
+      ...Object.entries(views).map(([id,label])=>control(label,()=>setView(id),{key:id,
+        'aria-pressed':view===id,variant:view===id?'secondary':'ghost'}))),
+    h('div',{style:{flex:'1 1 auto',minHeight:0}},view==='gmail'?h(GmailWorkflow,{ctx}):
+      view==='memories'?h(MemoryManager,{ctx}):h(Workflow,{ctx,openWorkspace})));
+}
+
+function WorkspaceEntry({ctx,openWorkspace}={}){
+  const session=useValue(host.state.focusedStoredSessionId);
+  const open=()=>{
+    if(!openWorkspace){host.revealPane?.('wisp-core:workflow');return;}
+    if(!openWorkspace('workflow','工作區',close=>h(WorkspaceTools,{ctx,openWorkspace,close})))
+      host.notify?.({kind:'error',message:'無法開啟 Wisp 工作區。請重試。'});
+  };
+  return control(session||openWorkspace?'工作區':'工作區 · 日常事務',open,
+    {variant:'ghost',style:{minWidth:'auto',paddingInline:'8px'}});
+}
+
+function Workflow({ctx,taskId,sessionId,openWorkspace}){
+  const scope=useScope();
   const compact=useCompactLayout();
-  const scope=currentScope();
   const key=JSON.stringify([scope.key,taskId,sessionId]);
   const [data,setData]=useState(null),[fetchError,setFetchError]=useState(null),[actionError,setActionError]=useState(null),
     [operation,setOperation]=useState(null),[notice,setNotice]=useState(null);
   const [selection,setSelection]=useState(null),[expandedScope,setExpandedScope]=useState(null);
-  const actionGeneration=useRef(0);
+  const actionGeneration=useRef(0),operationRef=useRef(null);
+  const [selectedDocument,setSelectedDocument]=useState(null);
+  const [adjustNote,setAdjustNote]=useState(null);
+  const editingDraft=useRef(null),inlineTask=useRef(null);
   const blankRequest=useRef(null);
   const [blankStatus,setBlankStatus]=useState(null);
   const busy=operation?.key===key;
@@ -1161,6 +1419,8 @@ function Workflow({ctx,taskId,sessionId}){
       try{
         const response=await ctx.rest(taskId?`/tasks/${encodeURIComponent(taskId)}?session_id=${encodeURIComponent(scope.session)}`:`/tasks?session_id=${encodeURIComponent(scope.session)}`);
         if(alive&&generation===actionGeneration.current&&sameScope(scope)){
+          if(taskId&&(response?.objective_id!==taskId||response.session_id!==scope.session))throw new Error('TASK_SCOPE_CHANGED');
+          if(taskId)inlineTask.current=response;
           setData({key,tasks:taskId?[response]:response.tasks});setFetchError(null);
         }
       }catch(e){
@@ -1172,18 +1432,23 @@ function Workflow({ctx,taskId,sessionId}){
     return()=>{alive=false;clearInterval(timer);};
   },[scope.key,taskId,sessionId]);
   const act=async(task,action,extra)=>{
-    if(busy)return;
-    const pending={key};setOperation(pending);setActionError(null);setNotice(null);
+    if(operationRef.current?.key===key||!sameScope(scope))return;
+    if(taskId&&task.workspace_mode==='general'&&!matchesInlineTask(task,inlineTask.current))return;
+    const pending={key};operationRef.current=pending;setOperation(pending);setActionError(null);setNotice(null);
     actionGeneration.current++;
     try{
       const updated=await performAction(ctx,scope,task,action,extra);
+      if(taskId&&updated?.objective_id===taskId&&updated.session_id===scope.session)inlineTask.current=updated;
       if(updated?.status)setData(previous=>previous?.key===key?{key,tasks:previous.tasks.map(t=>
         t.objective_id===updated.objective_id?{capabilities:t.capabilities,notes:t.notes,events:t.events,
           candidate_directory:t.candidate_directory,...updated}:t)}:previous);
       if(updated && ['apply','rollback','share_project'].includes(action))setNotice({key,message:action==='share_project'?'專案接續設定已保存。':integrationMessage(updated)});
       return updated;
     }catch(e){if(sameScope(scope))setActionError({key,message:actionFailure(e)});}
-    finally{actionGeneration.current++;setOperation(current=>current===pending?null:current);}
+    finally{
+      if(operationRef.current===pending)operationRef.current=null;
+      actionGeneration.current++;setOperation(current=>current===pending?null:current);
+    }
   };
   const createGeneral=async values=>{
     if(busy||workspace.busy||!daily||taskId||!permitted||!sameScope(scope))return null;
@@ -1253,6 +1518,46 @@ function Workflow({ctx,taskId,sessionId}){
   const current=permitted&&(tasks?.find(task=>selection?.key===key&&selection.id===task.objective_id)??tasks?.[0]);
   const renderCard=(task,docked,before)=>h(TaskCard,{key:JSON.stringify([scope.key,task.objective_id]),
     task,act,busy,copyPatch,loadArtifact:(current,artifact)=>performArtifactRead(ctx,scope,current,artifact),docked,before});
+  if(taskId&&current?.workspace_mode==='general'){
+    const adjust=async()=>{
+      if(!sameScope(scope)||!matchesInlineTask(current,inlineTask.current)||editingDraft.current===key)return;
+      editingDraft.current=key;
+      try{
+        const composer=host.composer;
+        if(typeof composer?.getDraft==='function'&&typeof composer?.insertText==='function'){
+          const existing=await composer.getDraft(scope.session);
+          if(!sameScope(scope)||!matchesInlineTask(current,inlineTask.current))return;
+          if(existing?.trim())composer.focus?.(scope.session);
+          else await composer.insertText(scope.session,`請調整「${objectivePreview(current.objective)}」的交付需求。我要修改的是：`,{mode:'block'});
+        }
+      }catch{
+        // The direction remains usable as natural text in the original conversation.
+      }finally{
+        if(editingDraft.current===key)editingDraft.current=null;
+      }
+      if(sameScope(scope))setAdjustNote({key,version:current.approval_version});
+    };
+    const showDocument=(artifact,label,event)=>{
+      if(!sameScope(scope)||!matchesInlineTask(current,inlineTask.current)||!canViewArtifact(current,artifact))return;
+      const trigger=event?.currentTarget;
+      const id=artifactKey(current,artifact);
+      const target={scope,id,taskId,path:artifact.path,label};
+      const restoreFocus=()=>{
+        if(sameScope(scope)&&trigger?.isConnected)trigger.focus({preventScroll:true});
+      };
+      const closeInline=()=>{setSelectedDocument(null);restoreFocus();};
+      const opened=openWorkspace?.(`document:${scope.key}:${id}`,label,(close,isOpen)=>h(DocumentReview,{ctx,target,close,isOpen}),
+        ()=>setTimeout(restoreFocus,0));
+      if(!opened)setSelectedDocument({key,target,close:closeInline});
+    };
+    if(selectedDocument?.key===key){
+      const {target,close}=selectedDocument;
+      return h(DocumentReview,{key:target.id,ctx,target,close,inline:true});
+    }
+    const note=adjustNote?.key===key&&adjustNote.version===current.approval_version;
+    return inlineGeneralGoal(current,{act,busy:busy||!!readError,adjust,showDocument,note,messages,renderCard});
+  }
+  if(taskId&&!current)return messages;
   const header=h('header',{style:box},h('h2',{style:{margin:0,fontSize:'16px',fontWeight:600}},'Wisp 任務'),
     !taskId&&permitted&&workspacePicker(workspace,busy),
     !taskId&&!scope.session&&h('section',{'aria-label':'工作區',style:{marginTop:'12px'}},
@@ -1578,16 +1883,20 @@ function MemoryManager({ctx}){
 export default {
   id:'wisp-core',name:'Wisp 開發流程',defaultEnabled:false,
   register(ctx){
-    ctx.register({id:'workflow',area:'panes',title:'Wisp 任務',data:{placement:'right',width:'380px'},render:()=>h(Workflow,{ctx})});
+    const openWorkspace=workspaceOpener(ctx);
+    if(!openWorkspace)ctx.register({id:'workflow',area:'panes',title:'Wisp 任務',data:{placement:'right',width:'380px'},render:()=>h(Workflow,{ctx})});
     ctx.register({id:'task-card',area:TRANSCRIPT_DIRECTIVE_AREA,data:{name:'wisp-task',render:({attrs,sessionId})=>
-      /^[a-f0-9]{32}$/.test(attrs.id??'')?h(Workflow,{ctx,taskId:attrs.id,sessionId}):null}});
+      /^[a-f0-9]{32}$/.test(attrs.id??'')?h(Workflow,{ctx,taskId:attrs.id,sessionId,openWorkspace}):null}});
     ctx.register({id:'composer-draft',area:'composer.middleware',order:0,data:{handler:draft=>composerDraft(ctx,draft)}});
-    ctx.register({id:'gmail',area:'panes',title:'Wisp Gmail',data:{placement:'right',width:'380px'},render:()=>h(GmailWorkflow,{ctx})});
-    ctx.register({id:'memories',area:'panes',title:'記憶管理',data:{placement:'right',width:'380px'},render:()=>h(MemoryManager,{ctx})});
+    if(!openWorkspace){
+      ctx.register({id:'gmail',area:'panes',title:'Wisp Gmail',data:{placement:'right',width:'380px'},render:()=>h(GmailWorkflow,{ctx})});
+      ctx.register({id:'memories',area:'panes',title:'記憶管理',data:{placement:'right',width:'380px'},render:()=>h(MemoryManager,{ctx})});
+    }
     ctx.register({id:'mail-card',area:TRANSCRIPT_DIRECTIVE_AREA,data:{name:'wisp-mail',render:({attrs,sessionId})=>{
       if(attrs.id===undefined)return h(GmailWorkflow,{ctx,sessionId,configurationOnly:true});
       return /^[a-f0-9]{32}$/.test(attrs.id)?h(GmailWorkflow,{ctx,draftId:attrs.id,sessionId}):null;
     }}});
-    ctx.register({id:'workspace-entry',area:'composer.actions',render:()=>h(WorkspaceEntry)});
+    ctx.register({id:'workspace-entry',area:openWorkspace?'composer.leading':'composer.actions',
+      render:()=>h(WorkspaceEntry,{ctx,openWorkspace})});
   }
 };
