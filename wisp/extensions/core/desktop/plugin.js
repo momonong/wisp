@@ -479,6 +479,14 @@ function markdownPreview(content){
 const htmlElements=new Set(['article','section','div','p','span','br','blockquote','h1','h2','h3','h4','h5','h6',
   'strong','b','em','i','pre','code','ul','ol','li','dl','dt','dd','table','caption','thead','tbody','tfoot','tr','th','td','hr']);
 const hiddenHtml=new Set(['script','noscript','style','template','iframe','embed','object','svg','math']);
+const previewCellStyle={padding:'8px 12px',verticalAlign:'top',textAlign:'start',
+  borderBottom:'1px solid var(--ui-stroke-secondary)'};
+const htmlPreviewStyles={
+  table:{width:'100%',borderCollapse:'collapse',marginBlock:'12px',lineHeight:1.55},
+  caption:{textAlign:'start',fontWeight:600,paddingBlockEnd:'8px'},
+  th:{...previewCellStyle,background:'var(--ui-bg-quaternary)',fontWeight:600},
+  td:previewCellStyle
+};
 
 function staticHtmlPreview(content){
   const template=document.createElement('template');
@@ -496,12 +504,12 @@ function staticHtmlPreview(content){
       if(node.nodeType!==1||hiddenHtml.has(node.localName))return [];
       const key=`${prefix}${index}`;
       const nested=children(node,depth+1,`${key}/`);
-      return htmlElements.has(node.localName)?[h(node.localName,{key},...nested)]:nested;
+      return htmlElements.has(node.localName)?[h(node.localName,{key,style:htmlPreviewStyles[node.localName]},...nested)]:nested;
     });
   };
   const preview=children(template.content,0);
-  return h('div',null,truncated&&h('p',{role:'status'},'靜態預覽只顯示前段內容。'),
-    details('查看完整 HTML 原文',h('pre',{style:{whiteSpace:'pre-wrap',...wrap}},content)),...preview);
+  return h('div',null,...preview,truncated&&h('p',{role:'status'},'靜態預覽只顯示前段內容。'),
+    details('查看完整 HTML 原文',h('pre',{style:{whiteSpace:'pre-wrap',...wrap}},content)));
 }
 
 function artifactContent(value,label){
@@ -1164,11 +1172,13 @@ function receiptLabel(row,version){
 }
 
 const inlineGoalStyle={...wrap,...workflowStyle,padding:'14px 16px',marginBlock:'12px',
-  border:'1px solid var(--ui-stroke-secondary)',borderRadius:'12px',fontSize:'14px',lineHeight:1.55,minWidth:0};
+  border:'1px solid var(--ui-stroke-secondary)',borderRadius:'12px',fontSize:'14px',lineHeight:1.55,
+  boxSizing:'border-box',width:'100%',maxWidth:'48rem',minWidth:0};
 const documentListStyle={listStyle:'none',padding:0,margin:'10px 0'};
 const documentRowStyle={display:'flex',alignItems:'center',justifyContent:'space-between',gap:'4px 12px',
   flexWrap:'wrap',padding:'4px 0',borderTop:'1px solid var(--ui-stroke-secondary)'};
 const plainButton={variant:'ghost',style:{paddingInline:'6px',textAlign:'start',justifyContent:'start',...wrap}};
+const documentButton={variant:'link',style:{...plainButton.style,paddingInline:0,textDecoration:'underline'}};
 
 function inlineGeneralGoal(task,{act,busy,adjust,showDocument,note,messages,renderCard}){
   const draft=task.status==='DRAFT',review=task.status==='REVIEW',saved=task.status==='ACCEPTED';
@@ -1189,13 +1199,14 @@ function inlineGeneralGoal(task,{act,busy,adjust,showDocument,note,messages,rend
   return h('section',{'aria-label':'日常 Goal',style:inlineGoalStyle,'aria-busy':busy},
     h('small',{role:'status',style:muted},status),
     h('h3',{style:{fontSize:'16px',margin:'4px 0 8px'}},objectivePreview(task.objective)),messages,
+    draft&&documents.length>0&&h('p',{style:{margin:'8px 0 4px',fontWeight:600}},`預計交付 ${documents.length} 份文件`),
     !running&&documents.length>0&&h('ul',{'aria-label':'交付物',style:documentListStyle},...documents.map((item,index)=>{
       const label=item.label??item.path;
       const artifact=task.artifacts?.find(row=>row.path===item.path);
       return h('li',{key:item.path,style:documentRowStyle},
         draft?h('div',{style:{paddingBlock:'5px'}},h('strong',null,label),
           documentCriterion(spec,item.path)?.expected&&h('div',{style:muted},documentCriterion(spec,item.path).expected)):
-          canViewArtifact(task,artifact)?control(label,event=>showDocument(artifact,label,event),plainButton):h('strong',null,label),
+          canViewArtifact(task,artifact)?control(label,event=>showDocument(artifact,label,event),documentButton):h('strong',null,label),
         !draft&&h('small',{style:muted},canViewArtifact(task,artifact)?receiptLabel(signing[index],task.approval_version):'暫時無法開啟'));
     })),
     draft&&pendingInputs.length>0&&h('div',null,h('strong',null,'待補資料'),
@@ -1219,6 +1230,17 @@ function documentMatches(task,target){
 
 const documentLayout={width:'min(100%, 760px)',marginInline:'auto',padding:'clamp(12px, 3vw, 32px)',
   boxSizing:'border-box',...wrap,fontSize:'15px',lineHeight:1.65};
+
+function documentDiff(diff){
+  let inHunk=false;
+  const lines=diff.split(/(?<=\n)/).map((line,index)=>{
+    if(line.startsWith('@@'))inHunk=true;
+    if(inHunk&&line.startsWith('+'))return h('span',{key:index,style:{color:'var(--ui-diff-add-foreground)'}},line);
+    if(inHunk&&line.startsWith('-'))return h('span',{key:index,style:{color:'var(--ui-diff-remove-foreground)'}},line);
+    return line;
+  });
+  return patchPreview(h('code',null,lines),true);
+}
 
 function DocumentReview({ctx,target,close,inline=false,isOpen}){
   const scope=useScope();
@@ -1331,7 +1353,7 @@ function DocumentReview({ctx,target,close,inline=false,isOpen}){
           control('文件',()=>setMode('document'),{'aria-pressed':mode==='document',variant:mode==='document'?'secondary':'ghost'}),
           control('Diff',()=>setMode('diff'),{'aria-pressed':mode==='diff',variant:mode==='diff'?'secondary':'ghost'})),
         h('div',{style:{margin:'14px 0',minWidth:0,overflowX:'auto'}},
-          diff&&mode==='diff'?patchPreview(diff,true):artifactContent(value,target.label)),
+          diff&&mode==='diff'?documentDiff(diff):artifactContent(value,target.label)),
         criterion?.expected&&h('p',{style:muted},criterion.expected),
         row?.evidence?.comment&&h('p',{style:{whiteSpace:'pre-wrap'}},row.evidence.comment),
         form&&h('div',null,h('label',null,'要修改的地方',

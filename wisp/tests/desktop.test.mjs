@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
 
-async function load({revealPane,initialSession='chat-a',request,openSession,openWorkspace,composerHost,viewport={width:1400,height:900,narrow:false},touch=false}={}){
+async function load({revealPane,initialSession='chat-a',request,openSession,openWorkspace,composerHost,document,viewport={width:1400,height:900,narrow:false},touch=false}={}){
   let session=initialSession,epoch=1;
   let hookIndex=0,states,effects,pendingEffects;
   const timers=new Set();
@@ -25,7 +25,7 @@ async function load({revealPane,initialSession='chat-a',request,openSession,open
     useGatewayActivationEpoch:()=>epoch,useValue:a=>a.get(),Button:'button',Textarea:'textarea',TRANSCRIPT_DIRECTIVE_AREA:'transcript.directives',
     Dialog:'dialog-shell',DialogContent:'dialog-content',DialogTitle:'dialog-title',DialogTrigger:'dialog-trigger'};
   const window={matchMedia:()=>({matches:touch})};
-  const context=vm.createContext({console,crypto:webcrypto,window,setTimeout,clearTimeout,setInterval:fn=>{timers.add(fn);return fn;},clearInterval:fn=>timers.delete(fn),URLSearchParams});
+  const context=vm.createContext({console,crypto:webcrypto,window,document,setTimeout,clearTimeout,setInterval:fn=>{timers.add(fn);return fn;},clearInterval:fn=>timers.delete(fn),URLSearchParams});
   const jsx=(type,props,...children)=>({type,props:{...props,children:children.length?children:props?.children}});
   const modules={
     '@hermes/plugin-sdk':new vm.SyntheticModule(Object.keys(sdk),function(){for(const[k,v]of Object.entries(sdk))this.setExport(k,v);},{context}),
@@ -1404,7 +1404,7 @@ const openDocument=(tree,label='客服信')=>{
   assert.ok(button,`找不到「${label}」`);
   return button.props.onClick();
 };
-const documentResult=(artifact=intakeArtifacts[0])=>({...artifact,encoding:'utf-8',content:'文件內文',round_diff:'+本文件差異'});
+const documentResult=(artifact=intakeArtifacts[0])=>({...artifact,encoding:'utf-8',content:'文件內文',round_diff:'--- a/letter.md\n+++ b/letter.md\n@@ -1 +1 @@\n-舊內容\n+本文件差異\n'});
 
 test('general directive renders the draft in place and opens work only once on explicit confirmation',async()=>{
   const workspaces=[],actions=[];let task=intakeDraft;
@@ -1414,7 +1414,7 @@ test('general directive renders the draft in place and opens work only once on e
     return task;
   }};
   const {flow,tree}=await inlineContent(loadResult,task,ctx);
-  assert.match(content(tree),/準備送修資料.*客服信.*核對清單.*序號先保留待填/s);
+  assert.match(content(tree),/準備送修資料.*預計交付 2 份文件.*客服信.*核對清單.*序號先保留待填/s);
   assert.equal(findButton(tree,'展開 Wisp 任務'),undefined);
   assert.deepEqual(actions,[]);
   const start=findButton(tree,'確認開工').props.onClick;
@@ -1458,13 +1458,20 @@ test('a file opens as a main workspace with its own Diff, token-bound sign-off a
   }};
   const {tree}=await inlineContent(loadResult,task,ctx);
   assert.match(content(tree),/沿用第 2 版簽核/);
+  const openFile=findButton(tree,'客服信');
+  assert.equal(openFile.props.variant,'link');
+  assert.equal(openFile.props.style.textDecoration,'underline');
   await openDocument(tree);
   assert.equal(opener?.options.title,'客服信');
   const view=loadResult.mountElement(opener.options.render());
   view.render();await view.flush();
   assert.match(content(view.render()),/文件內文/);
   findButton(view.render(),'Diff').props.onClick();
-  assert.match(content(view.render()),/本文件差異/);
+  const diffPreview=view.render();
+  assert.match(content(diffPreview),/本文件差異/);
+  const diffLines=nodes(diffPreview).filter(node=>node.type==='span');
+  assert.equal(diffLines.find(node=>content(node).includes('-舊內容')).props.style.color,'var(--ui-diff-remove-foreground)');
+  assert.equal(diffLines.find(node=>content(node).includes('+本文件差異')).props.style.color,'var(--ui-diff-add-foreground)');
   assert.doesNotMatch(content(view.render()),/核對清單/);
   const sign=findButton(view.render(),'確認簽核').props.onClick;
   await Promise.all([sign(),sign()]);
@@ -1684,4 +1691,45 @@ test('two carried documents display their own original version and receipt in th
     assert.equal(findButton(preview,'確認簽核'),undefined);
     findButton(preview,'返回對話').props.onClick();
   }
+});
+
+
+test('a narrow chat keeps the draft card fluid and announces the planned count from the manifest',async()=>{
+  const loadResult=await load({viewport:{width:375,height:812,narrow:true},touch:true});
+  const draft={...intakeDraft,spec:{...intakeSpec,artifacts:[...intakeSpec.artifacts,{path:'appendix.md',label:'補充文件'}]}};
+  const {tree}=await inlineContent(loadResult,draft);
+  assert.equal(tree.props.style.width,'100%');
+  assert.equal(tree.props.style.maxWidth,'48rem');
+  assert.equal(tree.props.style.boxSizing,'border-box');
+  assert.match(content(tree),/預計交付 3 份文件.*補充文件/s);
+});
+
+
+test('static document tables render with local readable styling before the raw HTML disclosure',async()=>{
+  const artifact={...intakeArtifacts[0],media_type:'text/html'};
+  const task={...intakeReview,artifacts:[artifact,intakeArtifacts[1]]};
+  const source='<table style="color:red"><thead><tr><th>項目</th></tr></thead><tbody><tr><td onclick="alert(1)">剩餘期數待填</td></tr></tbody></table>';
+  const element=(localName,...childNodes)=>({nodeType:1,localName,childNodes,style:{color:'red'},onclick:'alert(1)'});
+  const textNode=textContent=>({nodeType:3,textContent});
+  const table=element('table',element('thead',element('tr',element('th',textNode('項目')))),
+    element('tbody',element('tr',element('td',textNode('剩餘期數待填')))));
+  const document={createElement:tag=>{
+    assert.equal(tag,'template');
+    return {set innerHTML(value){assert.equal(value,source);},content:{childNodes:[table]}};
+  }};
+  const loadResult=await load({document});
+  const review=await inlineContent(loadResult,task,{rest:async path=>path.startsWith('/artifacts')?
+    {...documentResult(artifact),content:source}:task});
+  await openDocument(review.tree);
+  const view=loadResult.mountElement(nodes(review.flow.render()).find(node=>node.type?.name==='DocumentReview'));
+  view.render();await view.flush();
+  const previewNodes=nodes(view.render());
+  const node=tag=>previewNodes.find(entry=>entry.type===tag);
+  assert.equal(node('table').props.style.borderCollapse,'collapse');
+  assert.equal(node('th').props.style.textAlign,'start');
+  assert.equal(node('td').props.style.padding,'8px 12px');
+  assert.equal(node('td').props.onClick,undefined);
+  assert.equal(node('table').props.style.color,undefined);
+  assert.ok(previewNodes.indexOf(node('table'))<previewNodes.indexOf(node('details')));
+  assert.match(content(node('details')),/查看完整 HTML 原文/);
 });
