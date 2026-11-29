@@ -1312,7 +1312,12 @@ function DocumentReview({ctx,target,close,inline=false,isOpen}){
   const pageState=!permitted?'請回到這份文件所屬的對話。':issue?null:
     revisionRunning?'已開始修改，進度會更新在原對話。':task&&!value?'交付物已更新，請返回對話開啟目前版本。':
     !value?'正在讀取文件…':null;
-  const diff=task?.document_revision?.path===target.path&&typeof value?.round_diff==='string'?value.round_diff:null;
+  const artifact=task?.artifacts?.find(item=>item.path===target.path);
+  const carriedVersion=[value?.carried_from_version,artifact?.carried_from_version].find(version=>
+    Number.isSafeInteger(version)&&version>0&&version<value?.version);
+  const contentVersion=carriedVersion??value?.version;
+  const diff=!carriedVersion&&task?.document_revision?.path===target.path&&
+    typeof value?.round_diff==='string'&&value.round_diff.trim()?value.round_diff:null;
   return h('section',{'aria-label':`文件預覽 ${target.label}`,style:inline?inlineGoalStyle:{...taskLayout,...workflowStyle}},
     h('div',{style:inline?{}:scrollArea},h('div',{style:inline?{}:documentLayout},
       control('返回對話',leave,plainButton),
@@ -1321,12 +1326,12 @@ function DocumentReview({ctx,target,close,inline=false,isOpen}){
       permitted&&issue&&h('p',{role:'alert'},issue),
       permitted&&notice&&h('p',{role:'alert'},notice),
       value&&h('div',null,
-        h('p',{role:'status',style:muted},`第 ${task.approval_version} 版 · ${receiptLabel(row,task.approval_version)}`),
-        h('div',{'aria-label':'文件檢視',role:'group',style:actionsRow},
+        h('p',{role:'status',style:muted},`第 ${contentVersion} 版 · ${receiptLabel(row,task.approval_version)}`),
+        diff&&h('div',{'aria-label':'文件檢視',role:'group',style:actionsRow},
           control('文件',()=>setMode('document'),{'aria-pressed':mode==='document',variant:mode==='document'?'secondary':'ghost'}),
           control('Diff',()=>setMode('diff'),{'aria-pressed':mode==='diff',variant:mode==='diff'?'secondary':'ghost'})),
-        h('div',{style:{margin:'14px 0',minWidth:0,overflowX:'auto'}},mode==='diff'?
-          diff?patchPreview(diff,true):h('p',{style:muted},'本文件沒有修訂差異。'):artifactContent(value,target.label)),
+        h('div',{style:{margin:'14px 0',minWidth:0,overflowX:'auto'}},
+          diff&&mode==='diff'?patchPreview(diff,true):artifactContent(value,target.label)),
         criterion?.expected&&h('p',{style:muted},criterion.expected),
         row?.evidence?.comment&&h('p',{style:{whiteSpace:'pre-wrap'}},row.evidence.comment),
         form&&h('div',null,h('label',null,'要修改的地方',

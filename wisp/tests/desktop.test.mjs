@@ -1511,6 +1511,8 @@ test('return for revision records spoken feedback for one file and resumes from 
   assert.equal(actions[1].review_id,'letter');
   assert.equal(actions[1].review_token,changedToken);
   assert.equal(task.acceptance_results[1].evidence.id,'original-receipt');
+  assert.match(content(view.render()),/已開始修改/);
+  assert.doesNotMatch(content(view.render()),/第 4 版/);
 });
 
 test('stale or reopened document controls fail closed across task version and session changes',async()=>{
@@ -1634,4 +1636,52 @@ test('closing the host tab while feedback is recording does not launch the revis
   const reopened=loadResult.mountElement(workspace.render());
   reopened.render();await reopened.flush();
   assert.ok(findButton(reopened.render(),'繼續修改'));
+});
+
+test('a document shows Diff only when its own revision returned nonempty changes',async()=>{
+  for(const [task,round_diff] of [
+    [{...intakeReview,document_revision:undefined},'+out-of-scope text'],
+    [{...intakeReview,document_revision:{path:'steps.md'}},'+other document'],
+    [intakeReview,''],
+    [intakeReview,'  \n']
+  ]){
+    const loadResult=await load();
+    const review=await inlineContent(loadResult,task,{rest:async path=>path.startsWith('/artifacts')?
+      {...documentResult(),round_diff}:task});
+    await openDocument(review.tree);
+    const view=loadResult.mountElement(nodes(review.flow.render()).find(node=>node.type?.name==='DocumentReview'));
+    view.render();await view.flush();
+    const tree=view.render();
+    assert.match(content(tree),/文件內文/);
+    assert.equal(findButton(tree,'Diff'),undefined);
+    assert.equal(findButton(tree,'文件'),undefined);
+  }
+});
+
+test('two carried documents display their own original version and receipt in the main workspace',async()=>{
+  const manifest={path:'appendix.md',label:'補充文件'};
+  const criterion={id:'appendix',type:'manual_review',artifact_paths:[manifest.path],expected:'附上補充資料'};
+  const third={...intakeArtifacts[1],...manifest,sha256:'7'.repeat(64),carried_from_version:1};
+  const task={...intakeReview,artifacts:[...intakeArtifacts,third],
+    locked_spec:{...intakeSpec,artifacts:[...intakeSpec.artifacts,manifest],acceptance:[...intakeSpec.acceptance,criterion]},
+    acceptance_results:[intakeReview.acceptance_results[0],
+      {...intakeReview.acceptance_results[1],carried_from_version:1},
+      {...criterion,review_token:'6'.repeat(64),result:'passed',evidence:{approval_version:1}}]};
+  let workspace;
+  const loadResult=await load({openWorkspace:(_id,options)=>{workspace=options;return ()=>options.onClose();}});
+  const {tree}=await inlineContent(loadResult,task,{rest:async path=>{
+    if(!path.startsWith('/artifacts'))return task;
+    if(path.includes('path=steps.md'))return {...documentResult(intakeArtifacts[1]),carried_from_version:1};
+    return {...documentResult(third),carried_from_version:undefined};
+  }});
+  for(const label of ['核對清單','補充文件']){
+    await openDocument(tree,label);
+    const view=loadResult.mountElement(workspace.render());
+    view.render();await view.flush();
+    const preview=view.render();
+    assert.match(content(preview),/第 1 版 · 沿用第 1 版簽核/);
+    assert.equal(findButton(preview,'Diff'),undefined);
+    assert.equal(findButton(preview,'確認簽核'),undefined);
+    findButton(preview,'返回對話').props.onClick();
+  }
 });
