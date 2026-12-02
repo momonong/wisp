@@ -9,7 +9,7 @@ import zipfile
 ROOT=Path(__file__).resolve().parent
 VERSION='0.1.4'
 FILES=['host_doctor.py','platform_support.py','profile_migration.py','launcher.py','smoke.py','install.py',
-       'app_mode.py','wisp.ps1','wisp.cmd','README.md']
+       'app_mode.py','native_desktop.py','wisp-main.cjs','wisp-home.js','wisp-home.css','wisp.ps1','wisp.cmd','README.md']
 
 def release_payload():
     files = {name: ROOT / name for name in FILES}

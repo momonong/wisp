@@ -1,0 +1,14 @@
+[Unit]
+Description=Wisp encrypted loopback forward to HP
+After=network-online.target wisp-gateway.service
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/ssh -F /dev/null -NT -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o UserKnownHostsFile=%h/.ssh/known_hosts -i %h/.config/wisp/private-access/hp-forward-ed25519 -R 127.0.0.1:18767:127.0.0.1:18766 wisp-forward@192.168.68.67
+Restart=on-failure
+RestartSec=10s
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

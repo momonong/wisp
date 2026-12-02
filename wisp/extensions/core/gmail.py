@@ -1,4 +1,4 @@
-"""Profile-local Gmail inbox context and a versioned reply authorization gate."""
+"""Profile-local Gmail inbox context and a versioned send authorization gate."""
 import base64
 import binascii
 from contextlib import contextmanager
@@ -70,6 +70,21 @@ def addresses(value):
     if parsed.defects or not parsed.addresses or any(not row.domain or not row.username for row in parsed.addresses):
         raise ValueError('GMAIL_INVALID_RECIPIENT')
     return tuple(row.addr_spec for row in parsed.addresses)
+
+
+def case_recipient(value):
+    if not isinstance(value, str) or len(value) > 320:
+        raise ValueError('GMAIL_INVALID_RECIPIENT')
+    mailbox = addresses(value)
+    if len(mailbox) != 1:
+        raise ValueError('GMAIL_INVALID_RECIPIENT')
+    return mailbox[0]
+
+
+def case_subject(value):
+    if not isinstance(value, str) or not value.strip() or len(value) > 240:
+        raise ValueError('GMAIL_INVALID_SUBJECT')
+    return str(clean_header('Subject', value.strip()))
 
 
 class MailHTML(HTMLParser):
@@ -247,10 +262,15 @@ class GmailService:
         return {'threads': [{'id': identifier(item.get('id')), 'snippet': str(item.get('snippet', ''))[:1000]}
                            for item in result.get('threads', [])], 'next_page_token': result.get('nextPageToken')}
 
-    def read_thread(self, session_id, thread_id):
-        self.enter_session(session_id)
+    def read_thread(self, session_id, thread_id, *, expected_account=None, with_metadata=False):
+        if with_metadata:
+            checked_session(session_id)
+        else:
+            self.enter_session(session_id)
         identifier(thread_id)
         account = self._account()
+        if expected_account is not None and account != expected_account:
+            raise ValueError('GMAIL_ACCOUNT_CHANGED')
         result = self.client.request('GET', f'/users/me/threads/{thread_id}?format=full')
         raw_messages = result.get('messages')
         if result.get('id') != thread_id or not isinstance(raw_messages, list) or not raw_messages:
@@ -274,6 +294,10 @@ class GmailService:
                 'to': str(clean_header('To', values.get('to', ''))), 'reply_to': str(clean_header('Reply-To', values.get('reply-to', ''))),
                 'subject': str(clean_header('Subject', values.get('subject', ''))), 'date': values.get('date', ''),
                 'body': body, 'attachments': attachments})
+            if with_metadata:
+                messages[-1].update(internal_date=message.get('internalDate'),
+                                    labels=message.get('labelIds', []),
+                                    rfc_message_id=values.get('message-id', '').strip())
             try:
                 parent = reply_headers(values, account, message.get('labelIds', []))
             except ValueError:
@@ -281,12 +305,16 @@ class GmailService:
             if parent:
                 parents[message_id] = parent
         subject = messages[0]['subject']
+        view = {'id': thread_id, 'subject': subject, 'messages': messages,
+                'reply_message_id': next(reversed(parents), None)}
+        if with_metadata:
+            # Background case reads never enable an unrelated standalone reply draft.
+            return {**view, 'account': account, 'parents': parents}
         source = {'account': account, 'subject': subject, 'parents': parents}
         with self.transaction() as conn:
             conn.execute('INSERT INTO mail_threads VALUES (?,?,?) ON CONFLICT(session,thread) DO UPDATE '
                          'SET source=excluded.source', (session_id, thread_id, json.dumps(source)))
-        return {'id': thread_id, 'subject': subject, 'messages': messages,
-                'reply_message_id': next(reversed(parents), None)}
+        return view
 
     @staticmethod
     def _public(row):
@@ -303,7 +331,7 @@ class GmailService:
             self._save(conn, row)
         return row
 
-    def _load(self, conn, session_id, draft_id, version=None):
+    def _load(self, conn, session_id, draft_id, version=None, *, case_id=None):
         checked_session(session_id)
         if not isinstance(draft_id, str) or not DRAFT_ID.fullmatch(draft_id):
             raise ValueError('GMAIL_DRAFT_NOT_FOUND')
@@ -311,6 +339,8 @@ class GmailService:
         if not match:
             raise ValueError('GMAIL_DRAFT_NOT_FOUND')
         result = json.loads(match[0])
+        if result.get('case_id') != case_id:
+            raise ValueError('GMAIL_CASE_APPROVAL_REQUIRED')
         if version is not None and (type(version) is not int or result['version'] != version):
             raise ValueError('GMAIL_DRAFT_VERSION_CONFLICT')
         return self._view(conn, result)
@@ -318,7 +348,8 @@ class GmailService:
     def list_drafts(self, session_id):
         checked_session(session_id)
         with self.transaction() as conn:
-            matches = conn.execute('SELECT draft FROM mail_drafts WHERE session=? ORDER BY rowid DESC LIMIT 50', (session_id,)).fetchall()
+            matches = conn.execute("SELECT draft FROM mail_drafts WHERE session=? AND json_extract(draft,'$.case_id') IS NULL "
+                                   "ORDER BY rowid DESC LIMIT 50", (session_id,)).fetchall()
             return [self._public(self._view(conn, json.loads(row[0]))) for row in matches]
 
     def get_draft(self, session_id, draft_id):
@@ -341,7 +372,10 @@ class GmailService:
             existing = conn.execute('SELECT draft FROM mail_drafts WHERE session=? AND account=? AND thread=? AND parent=?',
                                     (session_id, source['account'], thread_id, message_id)).fetchone()
             if existing:
-                return self._public(self._view(conn, json.loads(existing[0])))
+                result = json.loads(existing[0])
+                if result.get('case_id') is not None:
+                    raise ValueError('GMAIL_CASE_APPROVAL_REQUIRED')
+                return self._public(self._view(conn, result))
             draft = {**parent, 'id': uuid4().hex, 'session_id': session_id, 'version': 1, 'status': 'DRAFT',
                      'thread_id': thread_id, 'message_id': message_id, 'body': body, 'account': source['account'],
                      'subject': source['subject'] or parent['parent_subject'], 'sent_message_id': None,
@@ -349,6 +383,98 @@ class GmailService:
             conn.execute('INSERT INTO mail_drafts VALUES (?,?,?,?,?,?)',
                          (draft['id'], session_id, draft['account'], thread_id, message_id, json.dumps(draft)))
             return self._public(draft)
+
+    def prepare_case_draft(self, session_id, case_id, draft, *, thread_id, account):
+        """Stage the exact revision owned by a case. Normal Gmail actions cannot send it."""
+        draft_id, version = draft['id'], draft['version']
+        if not isinstance(draft_id, str) or not DRAFT_ID.fullmatch(draft_id) or type(version) is not int:
+            raise ValueError('GMAIL_DRAFT_VERSION_CONFLICT')
+        identifier(case_id)
+        recipient = case_recipient(draft['recipient'])
+        checked_body(draft['body'])
+        if thread_id:
+            view = self.read_thread(session_id, thread_id, expected_account=account, with_metadata=True)
+            mailbox = view['account']
+            parent_id = identifier(draft['parent_message_id'])
+            parent_message = next((row for row in view['messages'] if row['id'] == parent_id), None)
+            if not parent_message or case_recipient(parent_message['from']).casefold() != recipient.casefold():
+                raise ValueError('GMAIL_CASE_CORRESPONDENT_CHANGED')
+            parent = view['parents'].get(parent_id)
+            subject = str(clean_header('Subject', draft['subject']))
+            if not parent:
+                raise ValueError('GMAIL_REPLY_TARGET_INVALID')
+            if parent['parent_subject'] != subject:
+                raise ValueError('GMAIL_CASE_SUBJECT_CHANGED')
+        else:
+            self.enter_session(session_id)
+            mailbox, parent_id = self._account(), None
+            subject = case_subject(draft['subject'])
+            parent = {'parent_subject': subject, 'parent_message_id': None, 'references': []}
+        if account and account != mailbox:
+            raise ValueError('GMAIL_ACCOUNT_CHANGED')
+
+        with self.transaction() as conn:
+            row = {**parent, 'id': draft_id, 'session_id': session_id, 'case_id': case_id, 'account': mailbox,
+                   'recipient': recipient, 'subject': subject, 'version': version, 'status': 'DRAFT',
+                   'thread_id': thread_id, 'message_id': parent_id, 'body': draft['body'], 'sent_message_id': None,
+                   'outgoing_message_id': None, 'error': None}
+            # The SQL columns retain the original send lock even after an initial
+            # draft has acquired a provider thread id in the JSON receipt.
+            existing = conn.execute('SELECT draft FROM mail_drafts WHERE id=?', (draft_id,)).fetchone()
+            if existing:
+                current = self._load(conn, session_id, draft_id, case_id=case_id)
+                if current['account'] != mailbox:
+                    raise ValueError('GMAIL_ACCOUNT_CHANGED')
+                if current['version'] >= version:
+                    if current['version'] != version or current['body'] != row['body']:
+                        raise ValueError('GMAIL_DRAFT_VERSION_CONFLICT')
+                    return
+                if current['status'] not in {'DRAFT', 'SEND_REJECTED'}:
+                    raise ValueError('GMAIL_DRAFT_NOT_EDITABLE')
+                self._save(conn, row)
+                return
+            if parent_id and conn.execute(
+                'SELECT 1 FROM mail_drafts WHERE session=? AND account=? AND thread=? AND parent=?',
+                (session_id, mailbox, thread_id, parent_id),
+            ).fetchone():
+                raise ValueError('GMAIL_REPLY_DRAFT_ALREADY_EXISTS')
+            conn.execute('INSERT INTO mail_drafts VALUES (?,?,?,?,?,?)',
+                         (draft_id, session_id, mailbox, thread_id, parent_id, json.dumps(row)))
+
+    def case_send_receipt(self, session_id, case_id, draft_id, version):
+        with self.transaction() as conn:
+            row = self._load(conn, session_id, draft_id, version, case_id=case_id)
+            return {**self._public(row), 'account': row['account']}
+
+    def reconcile_case_send(self, session_id, case_id, draft_id, version):
+        receipt = self.case_send_receipt(session_id, case_id, draft_id, version)
+        outgoing_id = receipt['outgoing_message_id']
+        if receipt['status'] != 'SEND_UNKNOWN' or not outgoing_id or not MESSAGE_ID.fullmatch(outgoing_id):
+            return receipt
+        account = receipt['account']
+        if receipt['thread_id']:
+            thread_id = receipt['thread_id']
+        else:
+            if self._account() != account:
+                raise ValueError('GMAIL_ACCOUNT_CHANGED')
+            matches = self.search(session_id, f'in:sent rfc822msgid:{outgoing_id[1:-1]}')
+            if len(matches['threads']) != 1 or matches['next_page_token']:
+                return receipt
+            thread_id = matches['threads'][0]['id']
+
+        thread = self.read_thread(session_id, thread_id, expected_account=account, with_metadata=True)
+        matching = [row for row in thread['messages']
+                    if 'SENT' in row['labels'] and row['rfc_message_id'] == outgoing_id
+                    and case_recipient(row['from']).casefold() == account
+                    and case_recipient(row['to']).casefold() == receipt['recipient'].casefold()]
+        if len(matching) != 1:
+            return receipt
+        with self.transaction() as conn:
+            current = self._load(conn, session_id, draft_id, version, case_id=case_id)
+            if current['status'] == 'SEND_UNKNOWN' and current['outgoing_message_id'] == outgoing_id:
+                current.update(status='SENT', error=None, sent_message_id=matching[0]['id'], thread_id=thread_id)
+                self._save(conn, current)
+            return {**self._public(current), 'account': current['account']}
 
     def edit_draft(self, session_id, draft_id, version, body):
         self.enter_session(session_id)
@@ -369,18 +495,22 @@ class GmailService:
         message['From'] = draft['account']
         message['To'] = draft['recipient']
         message['Subject'] = draft['parent_subject']
-        message['In-Reply-To'] = draft['parent_message_id']
-        message['References'] = ' '.join(draft['references'])
+        if draft['parent_message_id']:
+            message['In-Reply-To'] = draft['parent_message_id']
+            message['References'] = ' '.join(draft['references'])
         message['Message-ID'] = outgoing_id
         message['Date'] = formatdate(usegmt=True)
         message.set_content(draft['body'])
-        return {'threadId': draft['thread_id'], 'raw': base64.urlsafe_b64encode(message.as_bytes()).decode('ascii')}
+        encoded = {'raw': base64.urlsafe_b64encode(message.as_bytes()).decode('ascii')}
+        if draft['thread_id']:
+            encoded['threadId'] = draft['thread_id']
+        return encoded
 
-    def approve_send(self, session_id, draft_id, version):
+    def approve_send(self, session_id, draft_id, version, *, case_id=None):
         if type(version) is not int:
             raise ValueError('GMAIL_DRAFT_VERSION_CONFLICT')
         with self.transaction() as conn:
-            draft = self._load(conn, session_id, draft_id, version)
+            draft = self._load(conn, session_id, draft_id, version, case_id=case_id)
             if draft['status'] != 'DRAFT':
                 raise ValueError('GMAIL_DRAFT_NOT_SENDABLE')
         self.enter_session(session_id)
@@ -389,7 +519,7 @@ class GmailService:
         outgoing_id = f'<{uuid4().hex}@wisp.local>'
         body = self._encode(draft, outgoing_id)
         with self.transaction() as conn:
-            current = self._load(conn, session_id, draft_id, version)
+            current = self._load(conn, session_id, draft_id, version, case_id=case_id)
             if current['status'] != 'DRAFT':
                 raise ValueError('GMAIL_DRAFT_NOT_SENDABLE')
             # Refuse another version or another chat's card whose reply to the same
@@ -402,10 +532,13 @@ class GmailService:
             self._save(conn, current)
 
         status, sent_id, error_code = 'SEND_UNKNOWN', None, 'GMAIL_SEND_RECEIPT_UNKNOWN'
+        thread_id = current['thread_id']
         try:
             response = self.client.request('POST', '/users/me/messages/send', body)
-            if isinstance(response, dict) and response.get('threadId') == current['thread_id']:
+            if isinstance(response, dict) and (thread_id is None or response.get('threadId') == thread_id):
+                candidate_thread = identifier(response.get('threadId'))
                 sent_id = identifier(response.get('id'))
+                thread_id = candidate_thread
                 status, error_code = 'SENT', None
         except (ValueError, OSError) as error:
             if getattr(error, 'dispatched', True) is False:
@@ -413,7 +546,13 @@ class GmailService:
             elif getattr(error, 'status_code', None) in {400, 401, 403, 404, 413, 429}:
                 status, error_code = 'SEND_REJECTED', 'GMAIL_SEND_PROVIDER_REJECTED'
         with self.transaction() as conn:
-            current = self._load(conn, session_id, draft_id, version)
-            current.update(status=status, error=error_code, sent_message_id=sent_id)
+            current = self._load(conn, session_id, draft_id, version, case_id=case_id)
+            if current['outgoing_message_id'] != outgoing_id:
+                raise ValueError('GMAIL_SEND_RECEIPT_CONFLICT')
+            if current['status'] == 'SENT':
+                # An exact inbox reconciliation can finish while the original
+                # POST is still pending. A later network error is weaker evidence.
+                return self._public(current)
+            current.update(status=status, error=error_code, sent_message_id=sent_id, thread_id=thread_id)
             self._save(conn, current)
             return self._public(current)

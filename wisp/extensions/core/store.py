@@ -83,17 +83,21 @@ class Store:
 
     def create(self, task):
         with self.connection() as conn:
-            # Check and insert under one write transaction. A second model turn
-            # cannot open a runnable side card while the user is discussing a draft.
-            if conn.execute("SELECT 1 FROM tasks WHERE session=? AND json_extract(body,'$.status')='DRAFT' LIMIT 1",
-                            (task['session_id'],)).fetchone():
-                raise ValueError('UPDATE_EXISTING_DRAFT')
-            if self._waiting_checkpoint(conn, task['session_id']):
-                raise ValueError('CHECKPOINT_DECISION_REQUIRED')
-            if self._scope_waiter(conn, task['session_id']):
-                raise ValueError('SCOPE_DECISION_PENDING')
-            conn.execute('INSERT INTO tasks VALUES (?,?,?)', (task['objective_id'], task['session_id'], json.dumps(task)))
-            self.event(conn, task['objective_id'], 'draft-created' if task['status']=='DRAFT' else 'proposed', {'version': 1})
+            self.insert_task(conn, task)
+
+    @staticmethod
+    def insert_task(conn, task):
+        # Check and insert under one write transaction. A second model turn
+        # cannot open a runnable side card while the user is discussing a draft.
+        if conn.execute("SELECT 1 FROM tasks WHERE session=? AND json_extract(body,'$.status')='DRAFT' LIMIT 1",
+                        (task['session_id'],)).fetchone():
+            raise ValueError('UPDATE_EXISTING_DRAFT')
+        if Store._waiting_checkpoint(conn, task['session_id']):
+            raise ValueError('CHECKPOINT_DECISION_REQUIRED')
+        if Store._scope_waiter(conn, task['session_id']):
+            raise ValueError('SCOPE_DECISION_PENDING')
+        conn.execute('INSERT INTO tasks VALUES (?,?,?)', (task['objective_id'], task['session_id'], json.dumps(task)))
+        Store.event(conn, task['objective_id'], 'draft-created' if task['status']=='DRAFT' else 'proposed', {'version': 1})
 
     @staticmethod
     def event(conn, ident, kind, data):

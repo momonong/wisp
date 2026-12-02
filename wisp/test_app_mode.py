@@ -1,4 +1,5 @@
 """Exercise native Wisp launch with isolated systemd, Hermes and browser fixtures."""
+import argparse
 from contextlib import redirect_stderr, redirect_stdout
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,11 +15,36 @@ import unittest
 from unittest.mock import patch
 
 from wisp import launcher
+if sys.platform == 'linux':
+    from wisp import app_mode, native_desktop
 
 
 ORIGIN = 'http://127.0.0.1:18766'
 TICKET = 'T' * 43
 LAUNCH_URL = f'{ORIGIN}/webapp/launch#ticket={TICKET}'
+
+
+@unittest.skipUnless(sys.platform == 'linux', 'Native Wisp app mode uses Linux peer credentials')
+class GatedAppModeTests(unittest.TestCase):
+    def test_gated_webapp_starts_the_same_profiles_native_desktop_without_chromium(self):
+        config = {'hermes_home': '/synthetic/wisp-profile', 'desktop_data':'/old/hermes', 'desktop': {'version': '0.23.2'}}
+        with patch.dict(os.environ, {'DISPLAY': ':fixture'}), patch.object(app_mode, 'ready_gateway', return_value=42), \
+                patch.object(app_mode, 'gateway_control', side_effect=AssertionError('native app requested a browser ticket')), \
+                patch.object(app_mode.shutil, 'which', return_value=None), \
+                patch.object(native_desktop, 'launch', return_value=0) as launched:
+            args = argparse.Namespace(app_mode=True, command='open')
+            self.assertEqual(launcher.run_command(args, None, config), 0)
+        self.assertIs(launched.call_args.args[0], config)
+
+    def test_gated_webapp_without_a_native_desktop_has_an_explicit_error(self):
+        config = {'hermes_home': '/synthetic/wisp-profile'}
+        launch = {'url': 'https://example.test/wisp/', 'private': False, 'expires_in_seconds': None, 'sign_in': True}
+        with patch.dict(os.environ, {'DISPLAY': ':fixture'}), patch.object(app_mode, 'ready_gateway', return_value=42), \
+                patch.object(app_mode, 'gateway_control', return_value=launch), \
+                patch.object(app_mode.shutil, 'which', return_value='/synthetic/chromium'):
+            args = argparse.Namespace(app_mode=True, command='open')
+            with self.assertRaisesRegex(ValueError, '原生 Wisp 桌面'):
+                launcher.run_command(args, None, config)
 
 
 @unittest.skipUnless(sys.platform == 'linux', 'Native Wisp app mode uses Linux peer credentials')

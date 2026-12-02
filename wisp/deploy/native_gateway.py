@@ -10,29 +10,29 @@ from urllib.parse import urlsplit
 # systemd invokes this with the pinned Hermes interpreter in isolated mode.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from launcher import engine_env, load_config
-from private_access import origin_url
+from private_access import public_url
 from profile_migration import launch_guard
 
 
-def main(config_path, expected_origin, expected_port):
+def main(config_path, expected_url, expected_port):
     try:
         path = Path(config_path)
         if not path.is_absolute():
             raise ValueError('Wisp config path must be absolute')
         with launch_guard(path, load_config, inherit_home_lock=True) as config:
-            start_gateway(config, expected_origin, expected_port)
+            start_gateway(config, expected_url, expected_port)
     except (ImportError, OSError, ValueError):
         print('Wisp gateway preflight failed. Check the pinned interpreter, Wisp config, '
-              'loopback listener, port and HTTPS origin locally.', file=sys.stderr)
+              'loopback listener, port and HTTPS address locally.', file=sys.stderr)
         return 78
 
 
-def start_gateway(config, expected_origin, expected_port):
+def start_gateway(config, expected_url, expected_port):
     home = Path(config['hermes_home']).resolve()
-    origin = origin_url(expected_origin)
+    url = public_url(expected_url)
     port = int(expected_port)
-    if home == (Path.home() / '.hermes').resolve() or urlsplit(origin).port or not 1 <= port <= 65535:
-        raise ValueError('A dedicated Wisp profile and a canonical HTTPS origin are required')
+    if home == (Path.home() / '.hermes').resolve() or urlsplit(url).port or not 1 <= port <= 65535:
+        raise ValueError('A dedicated Wisp profile and a canonical HTTPS address are required')
 
     env = engine_env(config)
     env.update(HERMES_HOME=str(home), HERMES_GATEWAY_EXTERNAL_SUPERVISOR='1')
@@ -52,7 +52,7 @@ def start_gateway(config, expected_origin, expected_port):
 
     settings = webapp_settings(home)
     if (settings.enabled is not True or settings.host != '127.0.0.1'
-            or settings.port != port or settings.public_url != origin):
+            or settings.port != port or settings.public_url != url):
         raise ValueError('The effective Webapp listener does not match this unit')
     engine = config['hermes']
     os.execve(engine, [engine, 'gateway', 'run', '--no-supervise', '--external-supervisor'], env)
@@ -60,5 +60,5 @@ def start_gateway(config, expected_origin, expected_port):
 
 if __name__ == '__main__':
     if len(sys.argv) != 4:
-        sys.exit('Usage: native_gateway.py WISP_CONFIG HTTPS_ORIGIN WEBAPP_PORT')
+        sys.exit('Usage: native_gateway.py WISP_CONFIG HTTPS_URL WEBAPP_PORT')
     sys.exit(main(*sys.argv[1:]))

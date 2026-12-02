@@ -29,7 +29,7 @@ try {
         -not (Test-Path -LiteralPath (Join-Path $config.webapp_dist 'index.html') -PathType Leaf))) { throw 'Configured Webapp bundle is missing.' }
     foreach ($key in $keys) {
         $saved[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
-        [Environment]::SetEnvironmentVariable($key, $null, 'Process')
+        if (Test-Path -LiteralPath "Env:$key") { Remove-Item -LiteralPath "Env:$key" }
     }
     $env:HERMES_HOME = $config.hermes_home
     $env:HERMES_DESKTOP_USER_DATA_DIR = $config.desktop_data
@@ -92,5 +92,11 @@ try {
     Write-Error ("Wisp stopped: " + $message) -ErrorAction Continue
     exit 1
 } finally {
-    foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key], 'Process') }
+    foreach ($key in $saved.Keys) {
+        if ($null -eq $saved[$key]) {
+            if (Test-Path -LiteralPath "Env:$key") { Remove-Item -LiteralPath "Env:$key" }
+        } else {
+            [Environment]::SetEnvironmentVariable($key, $saved[$key], 'Process')
+        }
+    }
 }

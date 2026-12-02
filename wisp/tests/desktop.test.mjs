@@ -4,8 +4,8 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
 
-async function load({revealPane,initialSession='chat-a',request,openSession,openWorkspace,composerHost,document,viewport={width:1400,height:900,narrow:false},touch=false}={}){
-  let session=initialSession,epoch=1;
+async function load({revealPane,initialSession='chat-a',request,openSession,openWorkspace,composerHost,document,streamdown,viewport={width:1400,height:900,narrow:false},touch=false}={}){
+  let session=initialSession,profile='',epoch=1;
   let hookIndex=0,states,effects,pendingEffects;
   const timers=new Set();
   const useState=initial=>{
@@ -21,9 +21,10 @@ async function load({revealPane,initialSession='chat-a',request,openSession,open
   };
   const useRef=initial=>useState({current:initial})[0];
   const atom=get=>({get});
-  const sdk={host:{revealPane,request,openSession,openWorkspace,composer:composerHost,state:{focusedStoredSessionId:atom(()=>session),profile:atom(()=>''),focusedSessionProfile:atom(()=>''),viewport:atom(()=>viewport)}},gatewayActivationEpoch:()=>epoch,
+  const sdk={host:{revealPane,request,openSession,openWorkspace,composer:composerHost,state:{focusedStoredSessionId:atom(()=>session),profile:atom(()=>profile),focusedSessionProfile:atom(()=>profile),viewport:atom(()=>viewport)}},gatewayActivationEpoch:()=>epoch,
     useGatewayActivationEpoch:()=>epoch,useValue:a=>a.get(),Button:'button',Textarea:'textarea',TRANSCRIPT_DIRECTIVE_AREA:'transcript.directives',
-    Dialog:'dialog-shell',DialogContent:'dialog-content',DialogTitle:'dialog-title',DialogTrigger:'dialog-trigger'};
+    Popover:'popover-shell',PopoverContent:'popover-content',PopoverTrigger:'popover-trigger',Dialog:'dialog-shell',DialogContent:'dialog-content',DialogTitle:'dialog-title',DialogTrigger:'dialog-trigger',
+    ...(streamdown?{Streamdown:streamdown}:{})};
   const window={matchMedia:()=>({matches:touch})};
   const context=vm.createContext({console,crypto:webcrypto,window,document,setTimeout,clearTimeout,setInterval:fn=>{timers.add(fn);return fn;},clearInterval:fn=>timers.delete(fn),URLSearchParams});
   const jsx=(type,props,...children)=>({type,props:{...props,children:children.length?children:props?.children}});
@@ -42,9 +43,9 @@ async function load({revealPane,initialSession='chat-a',request,openSession,open
       const tree=element.type(element.props);
       while(pendingEffects.length)pendingEffects.shift()();
       return tree;
-    },poll:async()=>{for(const timer of timers)await timer();},flush:()=>new Promise(resolve=>setImmediate(resolve))};
+    },poll:async()=>{for(const timer of [...timers])await timer();},flush:()=>new Promise(resolve=>setImmediate(resolve))};
   };
-  return {api:module.namespace,switchSession:()=>{session='chat-b';epoch++;},focusSession:next=>{session=next;},mount:ctx=>{
+  return {api:module.namespace,switchProfile:next=>{profile=next;epoch++;},switchSession:()=>{session='chat-b';epoch++;},focusSession:next=>{session=next;},mount:ctx=>{
     const contributions=[];module.namespace.default.register({...ctx,register:c=>contributions.push(c)});
     return mountElement(contributions[0].render());
   },mountElement,mountDirective:(ctx,id)=>{
@@ -58,6 +59,16 @@ async function load({revealPane,initialSession='chat-a',request,openSession,open
   },mountMemories:ctx=>{
     const contributions=[];module.namespace.default.register({...ctx,register:c=>contributions.push(c)});
     return mountElement(contributions.find(c=>c.id==='memories').render());
+  },mountCase:(ctx,id)=>{
+    const contributions=[];module.namespace.default.register({...ctx,register:c=>contributions.push(c)});
+    const entry=contributions.find(c=>c.id==='case-card');
+    assert(entry,'Register the Wisp case transcript directive');
+    return mountElement(entry.data.render({attrs:id?{id}:{},sessionId:session}));
+  },mountNotices:ctx=>{
+    const contributions=[];module.namespace.default.register({...ctx,register:c=>contributions.push(c)});
+    const entry=contributions.find(c=>c.id==='case-notices');
+    assert.equal(entry?.area,'titleBar.center');
+    return mountElement(entry.render());
   },mountOverview:ctx=>mountElement({type:module.namespace.SourceOverview,props:{ctx}}),
     mountCard:props=>mountElement({type:module.namespace.TaskCard,props}),
     mountGeneralGoal:props=>mountElement({type:module.namespace.GeneralGoalForm,props}),
@@ -71,6 +82,122 @@ function nodes(tree){
 }
 function content(tree){return nodes(tree).flatMap(node=>(node.props?.children??[]).filter(child=>typeof child==='string')).join(' ');}
 function card(tree){return nodes(tree).find(node=>node.props?.task)?.props;}
+
+const caseId='c'.repeat(32);
+const caseDraft={id:'d'.repeat(32),version:1,status:'DRAFT',recipient:'support@example.invalid',
+  subject:'商品保固申請',body:'您好，使用情境為【待補】。'};
+const waitingCase={task_id:caseId,session_id:'chat-a',thread_id:'synthetic-thread',
+  subject:'商品保固申請',lifecycle_state:'WAITING_EXTERNAL',next_action:'WAIT_FOR_REPLY',
+  updated_at:1796170000,next_check_at:Date.now()/1000+3600,last_checked_at:1796170100,version:2};
+const needsReply={...waitingCase,lifecycle_state:'ACTION_REQUIRED_USER',next_action:'CONFIRM_DRAFT',version:3,
+  next_check_at:1,draft:caseDraft,questions:['請問是在什麼情境下使用？']};
+test('global pending notices survive chat switches but never show a prior profile result',async()=>{
+  const calls=[],opened=[];
+  let delayed;
+  const {mountNotices,switchProfile,focusSession}=await load({initialSession:null,
+    openSession:async (...args)=>opened.push(args)});
+  const response={count:1,pending:[{task_id:caseId,session_id:'original-case',
+    kind:'REPLY_RECEIVED',case_version:3,occurred_at:1796170100}]};
+  const view=mountNotices({rest:async path=>{
+    calls.push(path);
+    if(calls.length===2)return new Promise(resolve=>{delayed=resolve;});
+    return calls.length===1?response:{count:0,pending:[]};
+  }});
+  view.render();await view.flush();
+  assert.match(content(view.render()),/案件待辦 1/);
+  focusSession('chat-b');
+  let tree=view.render();
+  assert.match(content(tree),/案件待辦 1/);
+  nodes(tree).find(n=>n.type==='popover-shell').props.onOpenChange(true);
+  tree=view.render();
+  await nodes(tree).find(n=>n.type==='button'&&content(n).includes('收到回信')).props.onClick();
+  assert.equal(opened[0][0],'original-case');
+  const ticking=view.poll();
+  switchProfile('separate-profile');
+  assert.equal(view.render(),null);
+  delayed(response);
+  await ticking;
+  await view.flush();
+  assert.equal(view.render(),null);
+  assert.deepEqual(calls,['/case-notifications','/case-notifications','/case-notifications']);
+});
+
+test('the original case directive shows who is waiting and updates after checking mail',async()=>{
+  const {mountCase}=await load();
+  const calls=[];
+  const flow=mountCase({rest:async(path,options)=>{
+    calls.push({path,options});return {case:options?.method==='POST'?needsReply:waitingCase};
+  }},caseId);
+  flow.render();await flow.flush();
+  const waiting=content(flow.render());
+  for(const text of ['等待對方回覆','最後更新','下次排程查信','上次查信'])assert.match(waiting,new RegExp(text));
+  assert.equal(calls[0].path,`/cases/${caseId}?session_id=chat-a`);
+  await findButton(flow.render(),'立即檢查最新來信').props.onClick();
+  const latest=content(flow.render());
+  assert.match(latest,/等待你確認/);
+  assert.match(latest,/排程已到，待查信/);
+  assert.match(latest,/請問是在什麼情境下使用/);
+  assert.match(latest,/使用情境為【待補】/);
+  assert.equal(calls[1].path,`/cases/${caseId}/check`);
+  assert.equal(calls[1].options.body.session_id,'chat-a');
+});
+
+test('a reopened case shows the draft and sends only the explicitly confirmed version',async()=>{
+  const {mountCase}=await load();
+  const calls=[];
+  const flow=mountCase({rest:async(path,options)=>{
+    calls.push({path,options});return {case:options?.method==='POST'?waitingCase:needsReply};
+  }});
+  flow.render();await flow.flush();
+  assert.equal(calls[0].path,'/sessions/chat-a/case');
+  const begin=findButton(flow.render(),'檢閱並寄出');
+  await begin.props.onClick();
+  assert.equal(calls.length,1);
+  const confirm=findButton(flow.render(),'確認寄出');
+  assert(confirm);
+  await confirm.props.onClick();
+  assert.equal(calls[1].path,`/cases/${caseId}/send`);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[1].options.body)),{
+    session_id:'chat-a',draft_id:caseDraft.id,version:caseDraft.version,
+  });
+  assert.match(content(flow.render()),/等待對方回覆/);
+});
+
+test('a suspended mail connection preserves draft and prevents actions from another conversation',async()=>{
+  const {mountCase,switchSession}=await load();
+  const calls=[];
+  const flow=mountCase({rest:async(path,options)=>{
+    calls.push({path,options});return {case:{...needsReply,last_check_error:'GMAIL_NOT_READY'}};
+  }},caseId);
+  flow.render();await flow.flush();
+  assert.match(content(flow.render()),/本機暫時無法查信/);
+  assert.match(content(flow.render()),/使用情境為【待補】/);
+  const check=findButton(flow.render(),'立即檢查最新來信');
+  switchSession();
+  await check.props.onClick();
+  assert.equal(calls.length,1);
+  assert.doesNotMatch(content(flow.render()),/使用情境/);
+});
+
+test('new mail cancels the stale close confirmation',async()=>{
+  const {mountCase}=await load();
+  const calls=[];
+  let current=waitingCase;
+  const flow=mountCase({rest:async(path,options)=>{
+    calls.push({path,options});
+    return {case:options?.method==='POST'?{...current,lifecycle_state:'RESOLVED',draft:null}:current};
+  }},caseId);
+  flow.render();await flow.flush();
+  findButton(flow.render(),'結案').props.onClick();
+  assert(findButton(flow.render(),'確認結案'));
+  current=needsReply;
+  await flow.poll();
+  assert.equal(findButton(flow.render(),'確認結案'),undefined);
+  findButton(flow.render(),'結案').props.onClick();
+  await findButton(flow.render(),'確認結案').props.onClick();
+  assert.equal(calls.at(-1).path,'/cases/'+caseId+'/resolve');
+  assert.equal(calls.at(-1).options.body.version,needsReply.version);
+});
 
 const overviewFixture={sources:{hermes_default:{provider:'agy',model:'hydrogen'},config_status:'read',
   development_sources:[{id:'hermes-openai-codex',label:'ChatGPT／Codex 訂閱',protocol:'responses'}],authentication_checked:false,
@@ -261,10 +388,11 @@ test('unknown and failed checks never enable acceptance',async()=>{
     {...task,requests:[{status:'unknown'}]}])assert.equal(api.canAccept(changed),false);
 });
 
-test('desktop registers development, Gmail and memory panes with chat contributions',async()=>{
+test('desktop registers development, Gmail and memory panes and scoped chat contributions',async()=>{
   const {api}=await load();const contributions=[];
   api.default.register({register:c=>contributions.push(c)});
-  assert.deepEqual(Array.from(contributions,c=>c.area),['panes','transcript.directives','composer.middleware','panes','panes','transcript.directives','composer.actions']);
+  assert.deepEqual(Array.from(contributions,c=>c.area),['panes','transcript.directives','composer.middleware','panes','panes',
+    'transcript.directives','transcript.directives','composer.top','composer.actions']);
   assert.equal(contributions[0].title,'Wisp 任務');
   assert.equal(contributions[1].data.name,'wisp-task');
   assert.equal(typeof contributions[2].data.handler,'function');
@@ -272,6 +400,8 @@ test('desktop registers development, Gmail and memory panes with chat contributi
   assert.equal(contributions[4].title,'記憶管理');
   assert.equal(contributions[5].data.name,'wisp-mail');
   assert.equal(contributions[5].data.render({attrs:{id:'invalid'},sessionId:'chat-a'}),null);
+  assert.equal(contributions[6].data.name,'wisp-case');
+  assert.equal(contributions[6].data.render({attrs:{id:'invalid'},sessionId:'chat-a'}),null);
 });
 
 function composer(api,rest){
@@ -1426,6 +1556,31 @@ test('general directive renders the draft in place and opens work only once on e
   assert.deepEqual(workspaces,[]);
 });
 
+test('an old daily draft can explicitly select the profile subscription and still needs approval',async()=>{
+  const actions=[];
+  let task={...intakeDraft,provider:'hermes-openai-api',model:'gpt-6.2-sol',
+    subscription_choice:{model:'gpt-6.2-astra',reasoning_effort:'xhigh'}};
+  const loadResult=await load();
+  const ctx={rest:async(path,options)=>{
+    if(options){
+      actions.push(options.body);
+      if(options.body.action==='select_subscription'){
+        task={...task,provider:'hermes-openai-codex',model:'gpt-6.2-astra',approval_version:4,subscription_choice:null};
+      }
+    }
+    return task;
+  }};
+  const {flow,tree}=await inlineContent(loadResult,task,ctx);
+  assert.match(content(tree),/OpenAI API/);
+  await findButton(tree,'草稿改用訂閱 · gpt-6.2-astra').props.onClick();
+  assert.deepEqual(actions.map(({action,version})=>[action,version]),[['select_subscription',3]]);
+  const updated=flow.render();
+  assert.match(content(updated),/ChatGPT／Codex 訂閱 · gpt-6.2-astra/);
+  assert.ok(findButton(updated,'確認開工'));
+  await findButton(updated,'確認開工').props.onClick();
+  assert.deepEqual(actions.map(({action,version})=>[action,version]),[['select_subscription',3],['lock_goal',4]]);
+});
+
 test('draft adjustment inserts into the origin composer without submitting or overwriting typed text',async()=>{
   const inserts=[],focuses=[];let current='原本已打好的文字';
   const loadResult=await load({composerHost:{getDraft:async id=>{assert.equal(id,'chat-a');return current;},
@@ -1482,6 +1637,51 @@ test('a file opens as a main workspace with its own Diff, token-bound sign-off a
   assert.match(reads[0],/path=letter.md/);
   findButton(view.render(),'返回對話').props.onClick();
   assert.equal(closed,1);
+});
+
+test('saved document starts one explicit targeted revision and reopens the signed prior version',async()=>{
+  let workspace;
+  const comment='追加已確認的保固案件號 TW-4821。';
+  const signed={id:'signed-letter',review_id:'letter',approval_version:3,verdict:'passed',comment:''};
+  const saved={...intakeReview,status:'ACCEPTED',integration:{kind:'profile_delivery',status:'APPLIED',approval_version:3},
+    acceptance_results:[{...intakeReview.acceptance_results[0],result:'passed',evidence:signed},
+      intakeReview.acceptance_results[1]]};
+  const prior={approval_version:3,completion:{artifacts:intakeArtifacts,manual_reviews:[signed]},
+    integration:saved.integration};
+  let task=saved;
+  const actions=[];
+  const {mountElement,...loadResult}=await load({openWorkspace:(_id,options)=>{workspace=options;return ()=>{};}});
+  const ctx={rest:async(path,options)=>{
+    if(path.startsWith('/artifacts')){
+      const version=Number(new URLSearchParams(path.split('?')[1]).get('version'));
+      return {...documentResult({...intakeArtifacts[0],version}),content:version===3?'已保存原文':'新版文件'};
+    }
+    if(options){
+      actions.push(options.body);
+      task={...task,status:'RUNNING',approval_version:4,artifacts:[],integration:null,delivery_history:[prior],
+        document_revision:{path:'letter.md',from_version:3}};
+    }
+    return task;
+  }};
+  const {flow,tree}=await inlineContent(loadResult,task,ctx);
+  await openDocument(tree);
+  const view=mountElement(workspace.render());
+  view.render();await view.flush();
+  assert.equal(findButton(view.render(),'確認簽核'),undefined);
+  findButton(view.render(),'提出修訂').props.onClick();
+  assert.deepEqual(actions,[]);
+  nodes(view.render()).find(node=>node.type==='textarea').props.onChange({target:{value:comment}});
+  const send=findButton(view.render(),'送出並開始修訂').props.onClick;
+  await Promise.all([send(),send()]);
+  assert.deepEqual(JSON.parse(JSON.stringify(actions)),[{session_id:'chat-a',task_id:inlineId,version:3,
+    action:'revise_saved_document',review_id:'letter',review_token:letterToken,comment}]);
+  assert.match(content(view.render()),/已開始修改/);
+  await flow.poll();
+  await openDocument(flow.render());
+  const archive=mountElement(workspace.render());
+  archive.render();await archive.flush();
+  assert.match(content(archive.render()),/第 3 版.*已簽核.*已保存原文/s);
+  assert.equal(findButton(archive.render(),'提出修訂'),undefined);
 });
 
 test('return for revision records spoken feedback for one file and resumes from its saved receipt after a lost reply',async()=>{
@@ -1732,4 +1932,40 @@ test('static document tables render with local readable styling before the raw H
   assert.equal(node('table').props.style.color,undefined);
   assert.ok(previewNodes.indexOf(node('table'))<previewNodes.indexOf(node('details')));
   assert.match(content(node('details')),/查看完整 HTML 原文/);
+});
+
+
+test('Markdown document preview uses the host GFM renderer in a static, inert document surface',async()=>{
+  function HostMarkdown(){}
+  const source=['# 費用估算', '', '| 方案 | 自付金額 |', '| :--- | ---: |',
+    '| **轉讓** | `300` 元 |', '| 解約 | 待確認 |'].join('\n');
+  const artifact={...intakeArtifacts[0],media_type:'text/markdown'};
+  const task={...intakeReview,artifacts:[artifact,intakeArtifacts[1]]};
+  const loadResult=await load({streamdown:HostMarkdown});
+  const review=await inlineContent(loadResult,task,{rest:async path=>path.startsWith('/artifacts')?
+    {...documentResult(artifact),content:source}:task});
+  await openDocument(review.tree);
+  const view=loadResult.mountElement(nodes(review.flow.render()).find(node=>node.type?.name==='DocumentReview'));
+  view.render();await view.flush();
+  const markdown=nodes(view.render()).find(node=>node.type===HostMarkdown);
+  assert.ok(markdown,'the document preview should use the host GFM renderer');
+  assert.equal(markdown.props.children[0],source);
+  assert.equal(markdown.props.mode,'static');
+  assert.equal(markdown.props.controls,false);
+  assert.equal(markdown.props.rehypePlugins.length,0);
+  const {table,th,td,a,img}=markdown.props.components;
+  const header=th({style:{textAlign:'right'},children:'自付金額'});
+  assert.equal(header.props.scope,'col');
+  assert.equal(header.props.style.textAlign,'right');
+  assert.equal(td({align:'center',children:'方案'}).props.style.textAlign,'center');
+  const frame=table({children:header});
+  assert.equal(frame.props.tabIndex,0);
+  assert.equal(frame.props.style.overflowX,'auto');
+  assert.equal(frame.props.children[0].type,'table');
+  const link=a({href:'https://example.test',children:'來源'});
+  assert.equal(link.type,'span');
+  assert.equal(link.props.href,undefined);
+  const image=img({src:'https://example.test/image.png',alt:'圖例'});
+  assert.equal(image.type,'span');
+  assert.equal(image.props.src,undefined);
 });

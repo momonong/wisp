@@ -220,6 +220,100 @@ print(json.dumps([card, previews]))
         self.assertEqual((workspace / checklist).read_text(encoding='utf-8'), CHECKLIST + UPDATE)
         self.assertEqual((workspace / letter).read_text(encoding='utf-8'), LETTER)
 
+    def test_signed_delivery_can_revise_one_document_and_keep_both_saved_versions(self):
+        started = self.action(self.create('focused_goal'), 'lock_goal')
+        ident = started['objective_id']
+        checklist, letter = [row['path'] for row in started['locked_spec']['artifacts']]
+        self.write(started, checklist, CHECKLIST)
+        self.write(started, letter, LETTER)
+        review = self.finish(started)
+        for row in review['acceptance_results']:
+            review = self.sign(review, row, 'passed')
+        saved = self.action(review, 'accept')
+        first, second = saved['acceptance_results']
+        options = {'review_id': first['id'], 'review_token': first['review_token'],
+                   'comment': '保固案件號 TW-4821。' + COMMENT}
+        self.assertEqual(saved['integration']['status'], 'APPLIED')
+        self.assertNotIn('delivery_history', saved)
+        self.assertEqual(self.sign(saved, first, 'changes_requested', COMMENT, status=409)['detail'],
+                         'STATE_CONFLICT')
+        self.assertEqual(self.action(saved, 'revise_saved_document', 409, **dict(options, comment=' '))['detail'],
+                         'FEEDBACK_REQUIRED')
+        self.assertEqual(self.action(saved, 'revise_saved_document', 409, **dict(options, review_token='0' * 64))['detail'],
+                         'MANUAL_REVIEW_STALE')
+        self.action(saved, 'revise_saved_document', 422, **options, scope={'additional_requests': 1})
+        with self.assertRaisesRegex(ValueError, 'MANUAL_REVIEW_REQUIRES_HUMAN'):
+            self.service.revise_saved_document(SESSION, ident, saved['approval_version'], **options,
+                                               actor='delegated-operator')
+        response = self.client.post('/action', json={'session_id': 'other', 'task_id': ident,
+            'version': saved['approval_version'], 'action': 'revise_saved_document', **options})
+        self.assertEqual(response.json()['detail'], 'SESSION_MISMATCH')
+        self.assertEqual(len(self.launches), 1)
+        workspace = self.service.task_workspace(started)
+        before = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in workspace.iterdir()}
+
+        def send():
+            response = self.client.post('/action', json={'session_id': SESSION, 'task_id': ident,
+                'version': saved['approval_version'], 'action': 'revise_saved_document', **options})
+            return response.status_code, response.json()
+
+        with ThreadPoolExecutor(2) as pool:
+            attempts = list(pool.map(lambda _: send(), range(2)))
+        self.assertEqual(sorted(code for code, _ in attempts), [200, 409])
+        running = next(body for code, body in attempts if code == 200)
+        self.assertEqual(next(body for code, body in attempts if code == 409)['detail'], 'VERSION_CONFLICT')
+        self.assertEqual(send(), (409, {'detail': 'VERSION_CONFLICT'}))
+        self.assertEqual(len(self.launches), 2)
+        self.assertEqual(running['objective_id'], ident)
+        self.assertEqual(running['session_id'], SESSION)
+        self.assertEqual(running['native_session'], 'session-native')
+        self.assertEqual(running['status'], 'RUNNING')
+        self.assertEqual(running['approval_version'], saved['approval_version'] + 1)
+        self.assertIsNone(running['completion'])
+        self.assertNotEqual((running.get('integration') or {}).get('status'), 'APPLIED')
+        self.assertEqual(running['feedback'][-1]['text'], options['comment'])
+        self.assertEqual(running['document_revision']['path'], checklist)
+        self.assertEqual(running['acceptance_results'][1]['evidence'], second['evidence'])
+        archived = running['delivery_history'][0]
+        self.assertEqual(archived['completion'], saved['completion'])
+        self.assertEqual(archived['integration'], saved['integration'])
+        self.assertEqual(self.preview(saved, saved['artifacts'][0])['content'], CHECKLIST)
+        self.assertEqual(self.preview(saved, saved['artifacts'][0], session='other', status=409)['detail'],
+                         'SESSION_MISMATCH')
+        self.assertEqual(self.preview(saved, dict(saved['artifacts'][0], sha256='0' * 64), status=409)['detail'],
+                         'ARTIFACT_PREVIEW_CHANGED')
+        with self.assertRaisesRegex(ValueError, 'WRITE_NOT_ALLOWED'):
+            self.write(running, letter, '<p>Attempted overwrite</p>')
+        self.assertEqual({p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in workspace.iterdir()}, before)
+        updated = CHECKLIST + UPDATE + '- [ ] 核對保固案件號 TW-4821\n'
+        self.write(running, checklist, updated)
+        revised = self.finish(running)
+        self.assertEqual(revised['round_changes'], [checklist])
+        self.assertEqual([r['result'] for r in revised['acceptance_results']], ['pending', 'passed'])
+        self.assertEqual(revised['acceptance_results'][1]['evidence'], second['evidence'])
+        self.assertEqual(self.action(revised, 'accept', 409)['detail'], 'MANUAL_REVIEWS_REQUIRED')
+        signed = self.sign(revised, revised['acceptance_results'][0], 'passed')
+        saved_again = self.action(signed, 'accept')
+        self.assertEqual(saved_again['integration']['status'], 'APPLIED')
+        self.assertEqual(saved_again['integration']['approval_version'], revised['approval_version'])
+        self.assertEqual(saved_again['integration']['artifact_sha256'][letter], saved['integration']['artifact_sha256'][letter])
+        self.assertEqual((workspace / letter).stat().st_mtime_ns, before[letter][1])
+
+        script = """import json, sys
+from test_core import load_core
+service = load_core()(sys.argv[1])
+card = service.snapshot(sys.argv[2], sys.argv[3])
+old = card['delivery_history'][0]
+versions = [(row['approval_version'], row['completion']['artifacts']) for row in (old, card)]
+previews = [[service.open_artifact(sys.argv[2], sys.argv[3], version, a['path'], a['sha256'])['content']
+             for a in artifacts] for version, artifacts in versions]
+print(json.dumps([old, card['integration'], previews]))
+"""
+        self.assertEqual(json.loads(subprocess.check_output(
+            [sys.executable, '-B', '-c', script, str(self.root), SESSION, ident],
+            cwd=Path(__file__).resolve().parent, text=True, timeout=10)),
+            [archived, saved_again['integration'], [[CHECKLIST, LETTER], [updated, LETTER]]])
+
     def test_targeted_attempt_requires_a_current_return_and_cannot_launch_twice(self):
         started = self.action(self.create('focused_goal'), 'lock_goal')
         checklist, letter = [row['path'] for row in started['locked_spec']['artifacts']]

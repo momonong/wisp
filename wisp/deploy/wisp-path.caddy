@@ -1,0 +1,51 @@
+# Import inside the existing HP cloudflared-facing loopback site.
+@wisp_path path /wisp /wisp/*
+handle @wisp_path {
+	route {
+		log_skip
+		@wisp_bad_host not host momonong.me
+		respond @wisp_bad_host 403
+		@wisp_bad_peer not remote_ip 127.0.0.1 ::1
+		respond @wisp_bad_peer 403
+		@wisp_bad_scheme expression `{http.request.header.X-Forwarded-Proto} != "https"`
+		respond @wisp_bad_scheme 403
+		@wisp_bad_origin expression `header({'Origin':'*'}) && {http.request.header.Origin} != 'https://momonong.me'`
+		respond @wisp_bad_origin 403
+		@wisp_socket_without_origin {
+			header_regexp Upgrade (?i)(^|,\s*)websocket($|,)
+			not header Origin *
+		}
+		respond @wisp_socket_without_origin 403
+		header Cache-Control "private, no-store"
+		basic_auth bcrypt "Wisp" {
+			import /etc/caddy/secrets/wisp.users
+		}
+		@wisp_bare path /wisp
+		redir @wisp_bare /wisp/ 308
+		vars wisp_client {http.request.remote.host}
+		@wisp_edge_ip header_regexp CF-Connecting-IP ^[0-9A-Fa-f:.]+$
+		vars @wisp_edge_ip wisp_client {http.request.header.CF-Connecting-IP}
+		uri strip_prefix /wisp
+		request_header -X-Forwarded-*
+		reverse_proxy 127.0.0.1:18767 {
+			header_up -Authorization
+			header_up -Proxy-Authorization
+			header_up -Forwarded
+			header_up -True-Client-IP
+			header_up -CF-*
+			header_up -Remote-User
+			header_up -X-Remote-User
+			header_up -X-Auth-*
+			header_up -X-Original-*
+			header_up -X-Rewrite-*
+			header_up Host momonong.me
+			header_up X-Real-IP {http.vars.wisp_client}
+			header_up X-Forwarded-For {http.vars.wisp_client}
+			header_up X-Forwarded-Host momonong.me
+			header_up X-Forwarded-Proto https
+			header_up X-Forwarded-Port 443
+			header_up X-Forwarded-Prefix /wisp
+			header_down Cache-Control "private, no-store"
+		}
+	}
+}

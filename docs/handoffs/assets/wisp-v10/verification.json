@@ -1,0 +1,56 @@
+{
+  "captured_at": "2026-12-02T14:10:23+08:00",
+  "code_commit": "c318e5f19f9939c72e25978c94e5edce9a05ecfb",
+  "source_tree": "7dbef5afc64c095f603b4f15d61a007fbc69d58a",
+  "regression": {
+    "core_python": {
+      "passed": 343,
+      "failed": 0,
+      "skipped": 0
+    },
+    "desktop_sdk_cli": {
+      "passed": 86,
+      "failed": 0,
+      "skipped": 0
+    },
+    "launcher": {
+      "passed": 115,
+      "failed": 0,
+      "skipped": 0
+    }
+  },
+  "total_passed": 544,
+  "installed_doctor": {
+    "engine": "ok",
+    "listener": "ok",
+    "frontend": "ok",
+    "runtime": "ok",
+    "env_permissions": "ok",
+    "database": "ok"
+  },
+  "installed_offline_smoke": {
+    "reopened": "APPLIED",
+    "model_requests": 0
+  },
+  "gateway": "127.0.0.1:18766",
+  "profile_env_mode": "0600",
+  "case_timer": "enabled, active",
+  "timer_last_result": "success",
+  "production_case": {
+    "legacy_task_count": 11,
+    "worker": "TERMINATION_UNKNOWN",
+    "state": "ACTION_REQUIRED_USER",
+    "thread_receipts": {
+      "inbound": 1,
+      "outbound": 1
+    },
+    "open_questions": 2,
+    "original_draft": "preserved",
+    "original_status_turn": "persisted",
+    "status_turn_model_requests": 0,
+    "manual_native_check": "GMAIL_AUTH_REQUIRED",
+    "verified_connector_receipt": true,
+    "remote_follow_up": "existing schedule at 10:00 and 16:00 Asia/Taipei",
+    "new_outbound_mail": 0
+  }
+}

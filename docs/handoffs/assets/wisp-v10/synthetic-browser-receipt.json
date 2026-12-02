@@ -1,0 +1,16 @@
+{
+  "beforeRestart": {
+    "pid": 30,
+    "clock": 1796193000,
+    "send_count": 1,
+    "thread_read_count": 1,
+    "session_id": "wisp-browser-fixture-case"
+  },
+  "afterRestart": {
+    "pid": 193,
+    "clock": 1796279400,
+    "send_count": 1,
+    "thread_read_count": 1,
+    "session_id": "wisp-browser-fixture-case"
+  }
+}

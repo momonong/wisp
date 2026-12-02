@@ -1,5 +1,6 @@
 """Approved Goal deliverables are immutable versioned previews, never filesystem URLs."""
 import base64
+import copy
 import hashlib
 from pathlib import PurePosixPath
 import re
@@ -207,8 +208,15 @@ def capture(task, after):
 
 def open_preview(task, version, path, sha256):
     _media_type(path)
+    if type(version) is not int:
+        raise ValueError('ARTIFACT_PREVIEW_CHANGED')
+    if version != task['approval_version']:
+        archived = (task.get('_artifact_delivery_history') or {}).get(str(version))
+        if archived is None:
+            raise ValueError('ARTIFACT_PREVIEW_CHANGED')
+        task = archived
     saved = task.get('_artifact_snapshot') or {}
-    if (type(version) is not int or version != task['approval_version'] or version != saved.get('version') or
+    if (version != task['approval_version'] or version != saved.get('version') or
             saved.get('fingerprint') != task.get('candidate_fingerprint')):
         raise ValueError('ARTIFACT_PREVIEW_CHANGED')
     item = next((row for row in task.get('artifacts', []) if row['path'] == path), None)
@@ -227,3 +235,22 @@ def open_preview(task, version, path, sha256):
     elif revision and 'carried_from_version' in item:
         result['carried_from_version'] = item['carried_from_version']
     return result
+
+
+def archive_delivery(task):
+    version = task['approval_version']
+    signed = task['integration']['artifact_sha256']
+    if signed != {item['path']: item['sha256'] for item in task['artifacts']}:
+        raise ValueError('ARTIFACT_PREVIEW_CHANGED')
+    for path, digest in signed.items():
+        open_preview(task, version, path, digest)
+    task.setdefault('_artifact_delivery_history', {})[str(version)] = {
+        key: copy.deepcopy(task[key]) for key in (
+            'approval_version', 'candidate_fingerprint', 'artifacts', '_artifact_snapshot',
+            'completion', 'integration', 'round_diff', 'document_revision') if key in task
+    }
+
+
+def delivery_history(task):
+    return [{key: copy.deepcopy(delivery[key]) for key in ('approval_version', 'completion', 'integration')}
+            for delivery in (task.get('_artifact_delivery_history') or {}).values()]

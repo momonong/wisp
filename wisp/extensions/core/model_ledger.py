@@ -20,11 +20,11 @@ def token_usage(value):
     return usage or None
 
 
-def response_usage(result):
-    """Read the Responses terminal payload without retaining content or IDs."""
+def response_terminal(result):
+    """Read a Responses SSE terminal event without retaining content or IDs."""
     body = result.get('body')
     if not isinstance(body, str):
-        return None
+        return 'unknown', None
     # The transports return SSE. Each block may contain multiple data lines.
     events = body.replace('\r\n', '\n').split('\n\n')
     for block in reversed(events):
@@ -35,11 +35,14 @@ def response_usage(result):
             event = json.loads('\n'.join(payload))
         except (ValueError, RecursionError):
             continue
-        if isinstance(event, dict) and event.get('type') in (
-                'response.completed', 'response.incomplete', 'response.failed'):
+        if not isinstance(event, dict):
+            continue
+        kind = event.get('type')
+        if kind in ('response.completed', 'response.incomplete', 'response.failed', 'error'):
             response = event.get('response')
-            return token_usage(response.get('usage')) if isinstance(response, dict) else None
-    return None
+            usage = token_usage(response.get('usage')) if isinstance(response, dict) else None
+            return ('completed' if kind == 'response.completed' else 'failed'), usage
+    return 'unknown', None
 
 
 def _counters():

@@ -35,7 +35,7 @@ class PluginTests(unittest.TestCase):
         self.assertEqual({t['name'] for t in ctx.tools},{'wisp_propose','wisp_status','wisp_gmail','wisp_agy_handoff'})
         self.assertTrue(all('approve' not in t['schema']['parameters'].get('properties',{}) for t in ctx.tools))
         gmail=next(t for t in ctx.tools if t['name']=='wisp_gmail')
-        self.assertEqual(set(gmail['schema']['parameters']['properties']['action']['enum']), {'status','search','read','draft'})
+        self.assertEqual(set(gmail['schema']['parameters']['properties']['action']['enum']), {'status','search','read','draft','case_status','case_draft'})
 
     def test_agy_handoff_returns_a_local_markdown_attachment_without_starting_a_task(self):
         import wisp_test_core as core

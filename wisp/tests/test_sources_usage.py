@@ -118,6 +118,19 @@ class SourcesUsageTests(unittest.TestCase):
             self.assertIn('error', json.loads(wisp_test_core.propose(brief)))
         self.assertEqual(len(self.service.store.list('chat-a')), 3)
 
+    def test_codex_task_route_matches_the_profile_selection(self):
+        from wisp_test_core import runtime
+        fake = types.ModuleType('hermes_cli.config')
+        config = {'model': {'provider': 'openai-codex', 'default': 'fixture-model',
+                            'base_url': 'https://chatgpt.com/backend-api/codex'}}
+        fake.load_config_readonly = lambda: config
+        with patch.dict(sys.modules, {'hermes_cli.config': fake}):
+            self.assertEqual(runtime.current_development_route(),
+                             ('hermes-openai-codex', 'fixture-model', None))
+            config['model']['base_url'] = 'https://proxy.example/v1'
+            with self.assertRaisesRegex(ValueError, 'OFFICIAL_MODEL_ENDPOINT_REQUIRED'):
+                runtime.current_development_route()
+
     def test_usage_counts_all_history_and_never_includes_other_sessions(self):
         self.assertTrue(callable(getattr(self.service,'usage',None)))
         for _ in range(51):self.proposal()

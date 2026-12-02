@@ -1,0 +1,10 @@
+[Unit]
+Description=Wake Wisp to check pending email threads
+
+[Timer]
+OnCalendar=*-*-* 10,16:00:00 Asia/Taipei
+Persistent=true
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

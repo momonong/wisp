@@ -17,7 +17,8 @@ import tempfile
 VERSION='0.1.4'
 NATIVE_FILES={'host_doctor.py','platform_support.py','launcher.py','profile_migration.py','smoke.py','install.py',
               'app_mode.py','wisp-icon-512.png'}
-PAYLOAD_FILES=NATIVE_FILES | {'wisp.ps1','wisp.cmd','README.md'}
+DESKTOP_FILES={'native_desktop.py','wisp-main.cjs','wisp-home.js','wisp-home.css'}
+PAYLOAD_FILES=NATIVE_FILES | DESKTOP_FILES | {'wisp.ps1','wisp.cmd','README.md'}
 
 
 def digest(data): return hashlib.sha256(data).hexdigest()
@@ -48,6 +49,8 @@ def payload(source):
         data=path.read_bytes()
         if digest(data)!=expected: raise ValueError(f'安裝包校驗失敗：{name}')
         result[name]=data
+    if b'from . import native_desktop' in result['launcher.py'] and not DESKTOP_FILES <= result.keys():
+        raise ValueError('安裝包缺少 Wisp 原生桌面檔案。')
     return manifest,result
 
 

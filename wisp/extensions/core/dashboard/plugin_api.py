@@ -33,6 +33,7 @@ def private_response(response: Response):
 router = APIRouter(dependencies=[Depends(private_response)])
 memory_api.mount(router, lambda: get_service())
 workspace_picker_api.mount(router, lambda: get_service())
+importlib.import_module(name + '.case_api').mount(router, lambda: get_service())
 
 
 @router.get('/overview')
@@ -82,7 +83,7 @@ class Action(BaseModel):
     session_id: str = Field(min_length=1, max_length=256)
     task_id: str = Field(pattern='^[a-f0-9]{32}$')
     version: int = Field(ge=1, strict=True)
-    action: Literal['approve','reject','revise','approve_scope','reject_scope','checkpoint','manual_review','revise_manual','cancel','accept','check','preview_apply','apply','rollback','project_context','share_project','preview_verify','verify','record_note','update_note','lock_goal','discuss','switch_mode']
+    action: Literal['approve','reject','revise','approve_scope','reject_scope','checkpoint','manual_review','revise_manual','revise_saved_document','cancel','accept','check','preview_apply','apply','rollback','project_context','share_project','preview_verify','verify','record_note','update_note','lock_goal','discuss','switch_mode','select_subscription']
     mode: Literal['daily','quick_fix','focused_goal','full_goal'] | None = None
     feedback: str = Field(default='', max_length=8000)
     scope: RevisionScope | None = None
@@ -103,6 +104,8 @@ class Action(BaseModel):
 
     @model_validator(mode='after')
     def validate_review_action(self):
+        if self.action == 'select_subscription' and self.model_fields_set != {'session_id', 'task_id', 'version', 'action'}:
+            raise ValueError('A subscription change uses the current profile route.')
         if self.scope is not None and self.action != 'revise':
             raise ValueError('Scope proposals are only accepted when requesting a revision.')
         if self.action in ('approve_scope', 'reject_scope'):
@@ -122,8 +125,10 @@ class Action(BaseModel):
         elif self.decision is not None:
             raise ValueError('Checkpoint decisions require the checkpoint action.')
         review_fields = {'review_id', 'review_token', 'verdict', 'comment'}
-        if self.action in ('manual_review', 'revise_manual'):
+        if self.action in ('manual_review', 'revise_manual', 'revise_saved_document'):
             allowed = {'action', 'session_id', 'task_id', 'version', 'review_id', 'review_token'}
+            if self.action == 'revise_saved_document':
+                allowed.add('comment')
             if self.action == 'manual_review':
                 allowed |= {'verdict', 'comment'}
                 if self.verdict is None:
@@ -257,6 +262,8 @@ def action(body: Action):
     service=get_service()
     try:
         args=(body.session_id,body.task_id,body.version)
+        if body.action=='select_subscription':
+            return service.select_subscription(*args, runtime.current_development_route())
         if body.action=='switch_mode':
             return service.switch_mode(*args, body.mode)
         if body.action=='record_note':
@@ -273,6 +280,8 @@ def action(body: Action):
             return service.decide_manual(*args,body.review_id,body.review_token,body.verdict,body.comment)
         if body.action=='revise_manual':
             return service.revise_manual(*args,body.review_id,body.review_token)
+        if body.action=='revise_saved_document':
+            return service.revise_saved_document(*args,body.review_id,body.review_token,body.comment)
         if body.action=='revise':
             if body.scope is None:
                 return service.revise(*args,body.feedback)

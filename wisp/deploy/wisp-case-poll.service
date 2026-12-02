@@ -1,0 +1,10 @@
+[Unit]
+Description=Check due Wisp customer service cases
+
+[Service]
+Type=oneshot
+EnvironmentFile=%E/wisp/native-gateway.env
+ExecStart=/usr/bin/env "${WISP_HERMES_PYTHON}" -IB %h/.local/share/wisp/profile/plugins/wisp-core/case_runner.py poll
+UMask=0077
+NoNewPrivileges=true
+TimeoutStartSec=infinity

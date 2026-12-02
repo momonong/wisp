@@ -105,7 +105,7 @@ bash "$(cygpath -u "$LOCALAPPDATA")/Wisp/bin/wisp" doctor
 
 ### Ubuntu 桌面入口
 
-裸指令使用 Ubuntu 本機的使用者層 `wisp-gateway.service`。該服務須以相同的 Wisp profile 在 `127.0.0.1:18766` 提供 Webapp，並支援 Hermes 的本機登入票券。請在有 X11 或 XWayland 的 Ubuntu 桌面使用已安裝的 Chrome 或 Chromium。登入由使用者專用的短暫本機頁面交給 Hermes，完成後停在同一個 Wisp 視窗。關閉視窗後，背景服務會繼續運行。
+在已設定桌面引擎的 4090，點選 Wisp 圖示或輸入 `wisp` 會開啟 Wisp 獨立桌面應用程式。首頁的「我的任務」讀取正式 profile 的任務卡，點選有聊天紀錄的卡片即可在同一視窗接續原對話。「進入對話」開啟本機對話介面，下方的「我的任務」可回首頁。Wisp 沿用 Hermes 的原生對話元件，另有自己的視窗身分與桌面偏好。`wisp webapp` 仍可明確開啟網頁入口。
 
 4090 本機服務使用獨立 profile 和回環介面。可用 `systemctl --user status wisp-gateway.service` 檢查服務，並用 `wisp doctor --json` 核對六項狀態。[4090 本機服務交接](../docs/handoffs/wisp-v7-daily-launch-4090.md#4090-正式版)
 

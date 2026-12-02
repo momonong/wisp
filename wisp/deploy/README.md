@@ -25,3 +25,17 @@ Wisp Webapp 的首頁、靜態資源、API、OAuth 回呼、unknown path 與 `/a
 ## 本機驗證
 
 在 repo 根目錄執行 `python -B -m unittest discover -s wisp -p test_native_gateway.py -v`。測試系統需有 `systemd-analyze`、Caddy，並能建立隔離 loopback socket。它會離線驗證使用者層 unit，以臨時 profile 模擬前景引擎的啟動／拒絕，並實際跑 Caddy、共用首頁、合成帳號及測試上游，檢查 HTTP 和 WebSocket 傳輸。真實 HP 設定載入、跨主機轉送、Cloudflare HTTPS、Nous 登入與實體瀏覽器操作屬上線驗收。
+
+## 4090 與 HP 的子路徑部署
+
+正式網址是 `https://momonong.me/wisp/`。Hermes 的 `webapp.public_url` 和服務的 `WISP_PUBLIC_ORIGIN` 都使用 `https://momonong.me/wisp`。瀏覽器的 Origin 是 `https://momonong.me`。同網域其他服務與 Wisp 共用這個安全邊界。Caddy 的站點帳密與 Hermes 的登入帳密分開，兩道驗證都通過後，Webapp 才能取得一次性 WebSocket 票券。
+
+HP 的既有 Cloudflare Tunnel 連到 loopback 上的 Caddy。將 `wisp-path.caddy` 匯入該站點後，Caddy 會先驗證 Origin 與站點帳密，再移除 `/wisp` 路徑前綴與外層授權標頭，把請求送往 HP 的 `127.0.0.1:18767`。4090 上的 `wisp-hp-forward.service` 用專用金鑰把此埠轉送至 4090 的 `127.0.0.1:18766`。HP 的專用帳號使用 `nologin`，設定 `MaxSessions 0`、`AllowTcpForwarding remote`、`PermitListen 127.0.0.1:18767` 與 `GatewayPorts no`。金鑰、登入資料與 Caddy 密碼檔均在版本庫外維護。
+
+更新 Caddy 前，先保存原設定的帶時間戳 `.bak`，再對完整候選設定執行 `caddy validate`。reload 後核對首頁、Notes 及 Wisp 的匿名拒絕、Origin 拒絕與授權 WebSocket 升級。驗證失敗時恢復該次備份、重新驗證並 reload。變更 SSH 限制前後以 `sshd -t` 和 `sshd -T -C` 檢查專用帳號的生效值。
+
+## 案件輪詢
+
+安裝同目錄的 `wisp-case-poll.service` 與 `wisp-case-poll.timer` 作為使用者單元，再啟用 timer。它在台北時間 10:00、16:00 喚起一次；主機錯過時段後，systemd 會補跑已到期案件。按卡上的「立即檢查」可隨時讀取同一信串。
+
+已連接 Wisp Gmail OAuth 的 profile 直接使用 Gmail。Linux 使用者也可在私有的 `native-gateway.env` 設定 `WISP_CASE_CODEX_BIN` 為已登入且連接 Gmail 的 Codex 執行檔絕對路徑，讓缺少本機 OAuth 的 profile 使用該帳號查信。Wisp 利用 Codex app-server 的暫存連線核對帳號、指定信串及原寄件收據。讀取器只呼叫 `gmail.get_profile` 與 `gmail.read_email_thread`。授權失效或收據不符時，案件會記錄查信失敗並保留原草稿。送信仍使用原本的逐版確認流程。

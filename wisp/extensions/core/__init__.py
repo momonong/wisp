@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 import sqlite3
 
-from . import collaboration, handoff, model_ledger, revision_scope, runtime, workspace_context
+from . import case_context, collaboration, handoff, model_ledger, revision_scope, runtime, workspace_context
 from .workspace_picker import WorkspacePicker
 
 from .runtime import get_service, current_session, current_development_route, current_project, snapshots, overview
@@ -88,7 +88,10 @@ STATUS = {'name':'wisp_status','description':'唯讀取得當前對話的 Wisp �
 
 GMAIL = {'name':'wisp_gmail', 'description':'查詢 Gmail 設定、搜尋、讀取整串或擬回覆。草稿須由使用者在授權卡點擊寄出。',
     'parameters':{'type':'object', 'required':['action'], 'additionalProperties':False, 'properties':{
-        'action':{'type':'string','enum':['status','search','read','draft']},
+        'action':{'type':'string','enum':['status','search','read','draft','case_status','case_draft']},
+        'recipient':{'type':'string','maxLength':320,'description':'客服案件唯一收件人。'},
+        'subject':{'type':'string','maxLength':240}, 'objective':{'type':'string','maxLength':8000},
+        'task_id':{'type':'string','pattern':'^[0-9a-f]{32}$','description':'已有同一生活任務時指定原卡。'},
         'query':{'type':'string','maxLength':500},
         'thread_id':{'type':'string','description':'搜尋結果回傳的郵件串 ID。'},
         'message_id':{'type':'string','description':'從整串讀取結果選取的可回覆郵件 ID，通常是 reply_message_id。'},
@@ -99,6 +102,10 @@ MAIL_POLICY = ('Gmail 日常交辦使用 wisp_gmail。先 search 找到郵件，
     '只把草稿呈現給人審閱，獨立一行原樣輸出工具回傳的 ::wisp-mail 指令。'
     '使用者口頭要求寄出時，指出卡上的「授權寄出」。修改已擬草稿請點「修改草稿」。'
     '無法讀取時說明設定路徑並顯示 ::wisp-mail{}。')
+MAIL_POLICY += (' 使用者要請客服協助並持續追蹤時，先用 action=case_draft 在原對話擬第一封信，'
+    '附 recipient、subject、body，既有日常卡附 task_id。尚不知道收件人時先詢問。'
+    '此擬稿無需本機 Gmail 登入。沿用既有案件時，先用 case_status 讀原案件與草稿，'
+    '輸出工具傳回的 ::wisp-case 指令。帳號連線只影響新查信與寄件。')
 POLICY += '\n' + MAIL_POLICY
 
 
@@ -110,6 +117,12 @@ def gmail_tool(args, **kwargs):
         session = current_session()
         mail = runtime.get_gmail_service()
         mail.enter_session(session)
+        if action in ('case_status', 'case_draft'):
+            service = get_service()
+            cases = runtime.get_case_store(service)
+            case = (case_context.propose_initial(service, cases, session, args, current_development_route)
+                    if action == 'case_draft' else cases.for_session(session))
+            return json.dumps({'case':case, 'card':case_context.directive(case) if case else None}, ensure_ascii=False)
         if action == 'status':
             result = {'status':mail.status(), 'card':'::wisp-mail{}'}
         elif action == 'search':
@@ -206,9 +219,15 @@ def status(args, **kwargs):
             return json.dumps({'overview':overview(get_service(),current_session())},ensure_ascii=False)
         if args.get('project') is True:
             return json.dumps({'project':get_service().project_context(current_session(),current_project())},ensure_ascii=False)
-        result = snapshots(get_service(), current_session(), args.get('objective_id'))
+        service, session = get_service(), current_session()
+        result = snapshots(service, session, args.get('objective_id'))
         cards = [model_card(card) for card in result] if isinstance(result, list) else model_card(result)
-        return json.dumps({'tasks':cards}, ensure_ascii=False)
+        from .case_lifecycle import CaseStore
+        case = CaseStore.read_session(service.store.db, session)
+        payload = {'tasks':cards}
+        if case and args.get('objective_id') in (None, case['task_id']):
+            payload.update(case=case, card=case_context.directive(case))
+        return json.dumps(payload, ensure_ascii=False)
     except (ValueError, OSError) as error:
         return json.dumps({'error':str(error)}, ensure_ascii=False)
 
@@ -265,13 +284,21 @@ def protect_draft(tool_name='', **kwargs):
         return {'action':'block','message':'無法核對 Wisp 任務狀態，請先恢復任務資料連線。'}
 
 
-def mail_context(session, original):
+def mail_context(session, original, *, platform='', parent_session_id=''):
     # Mark a mail turn before the first model call, then retain the tool boundary
     # when later turns only say e.g. "send it". Coding discussions stay in development.
     text = original if isinstance(original, str) else ''
     wants_mail = re.search(r'Gmail|\be-?mails?\b|\binbox\b|[讀寄回收]信|[那這一]封|郵件|信件|信箱|收件匣|串信', text, re.I)
     development = re.search(r'實作|開發|重構|撰寫測試|新增功能|\b(implement|refactor|unit test)\b', text, re.I)
     mail = runtime.get_gmail_service()
+    from .case_lifecycle import CaseStore
+    if not parent_session_id and isinstance(mail.profile_home, Path):
+        case = CaseStore.read_session(mail.profile_home / 'plugin-data/wisp-core/tasks.sqlite3', session)
+        if case:
+            response = case_context.for_turn(case, original, inline=platform in ('desktop','webapp'))
+            if response.get('action') != 'block':
+                mail.enter_session(session)
+            return response
     if wants_mail and not development:
         mail.enter_session(session)
     elif not mail.is_mail_session(session):
@@ -287,7 +314,8 @@ def recall(**kwargs):
     general = prefix == GENERAL_DRAFT_PREFIX
     try:
         session = kwargs.get('session_id') or current_session()
-        context = mail_context(session, original)
+        context = mail_context(session, original, platform=kwargs.get('platform'),
+                               parent_session_id=kwargs.get('parent_session_id'))
         if context:
             return context
         service = get_service()

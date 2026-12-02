@@ -110,7 +110,7 @@ try {
             $names = @($zip.Entries | ForEach-Object { $_.FullName })
             $allowed = @('launcher.py','profile_migration.py','install.py','wisp.ps1','wisp.cmd','README.md','manifest.json')
             if (@($allowed | Where-Object { $_ -notin $names }).Count -or @($names | Select-Object -Unique).Count -ne $names.Count) { throw 'Unexpected archive entries.' }
-            $allowed += @('smoke.py','host_doctor.py','platform_support.py','app_mode.py','wisp-icon-512.png')
+            $allowed += @('smoke.py','host_doctor.py','platform_support.py','app_mode.py','native_desktop.py','wisp-main.cjs','wisp-home.js','wisp-home.css','wisp-icon-512.png')
             foreach ($entry in $zip.Entries) { if ($entry.FullName -notin $allowed -or $entry.Length -gt 1048576) { throw 'Unexpected archive entry.' } }
         } finally { $zip.Dispose() }
         $Source = Join-Path $temporary 'payload'
@@ -122,7 +122,7 @@ try {
     $names = @($manifest.files.PSObject.Properties.Name)
     $expected = @('launcher.py','profile_migration.py','install.py','wisp.ps1','wisp.cmd','README.md')
     if ($manifest.version -ne $releaseVersion -or @($expected | Where-Object { $_ -notin $names }).Count) { throw 'Unexpected release manifest.' }
-    $expected += @('smoke.py','host_doctor.py','platform_support.py','app_mode.py','wisp-icon-512.png')
+    $expected += @('smoke.py','host_doctor.py','platform_support.py','app_mode.py','native_desktop.py','wisp-main.cjs','wisp-home.js','wisp-home.css','wisp-icon-512.png')
     foreach ($name in $names) {
         if ($name -notin $expected) { throw 'Unexpected manifest filename.' }
         $file = Join-Path $Source $name

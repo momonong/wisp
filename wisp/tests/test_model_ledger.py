@@ -79,6 +79,41 @@ class ModelLedgerTests(unittest.TestCase):
                 runtime.save_model_selection('hermes-openai-api', 'gpt-6.2-sol', 'high')
             self.assertEqual(options.read_bytes(), before)
 
+    def test_unapproved_api_card_switches_to_current_subscription_before_approval(self):
+        from fastapi import HTTPException
+        from wisp_test_core import runtime
+
+        draft = self.create_task('chat-a', ('hermes-openai-api', 'gpt-6.2-sol', 'high'))
+        api_path = CORE_PATH/'dashboard/plugin_api.py'
+        spec = importlib.util.spec_from_file_location('subscription_test_api', api_path)
+        api = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(api)
+        desired = ('hermes-openai-codex', 'gpt-6.2-astra', 'xhigh')
+        body = {'session_id':'chat-a','task_id':draft['objective_id'],'version':1}
+        with patch.object(api, 'get_service', return_value=self.service), \
+                patch.object(api.runtime, 'current_development_route', return_value=desired), \
+                patch.object(runtime, 'current_development_route', return_value=desired):
+            prior = runtime.snapshots(self.service, 'chat-a', draft['objective_id'])
+            self.assertEqual(prior['subscription_choice']['model'], 'gpt-6.2-astra')
+            with patch.object(self.service, 'launch') as launch:
+                selected = api.action(api.Action(**body, action='select_subscription'))
+                launch.assert_not_called()
+            self.assertEqual({k:selected[k] for k in ('provider','model','reasoning_effort')},
+                             dict(zip(('provider','model','reasoning_effort'), desired)))
+            for key in ('objective_id','session_id','status','allowed_paths','requests_used'):
+                self.assertEqual(prior[key],selected[key])
+            self.assertEqual(selected['approval_version'],2)
+            with self.assertRaises(HTTPException) as invalid:
+                api.action(api.Action(**body, action='approve'))
+            self.assertEqual(invalid.exception.detail,'VERSION_CONFLICT')
+            self.assertEqual(api.action(api.Action(**{**body,'version':2}, action='approve'))['status'],'RUNNING')
+
+        earlier = self.create_task('chat-b', ('hermes-openai-api', 'gpt-6.2-sol', 'high'))
+        self.service.approve('chat-b', earlier['objective_id'], 1)
+        with self.assertRaisesRegex(ValueError,'UNAPPROVED_API_DRAFT_REQUIRED'):
+            self.service.select_subscription('chat-b', earlier['objective_id'], 1, desired)
+        self.assertEqual(self.service.store.load(earlier['objective_id'])['provider'],'hermes-openai-api')
+
     def test_selection_write_route_binds_to_existing_protected_router_and_rejects_extra_fields(self):
         from fastapi import HTTPException
         from pydantic import ValidationError
@@ -178,8 +213,10 @@ class ModelLedgerTests(unittest.TestCase):
             'event: response.completed\n'
             'data: {"type":"response.completed","response":{"usage":{"input_tokens":12,'
             '"output_tokens":3,"total_tokens":15},"output":[{"text":"PRIVATE_RESPONSE"}]}}\n\n'}
-        self.assertEqual(model_ledger.response_usage(response), {
+        self.assertEqual(model_ledger.response_terminal(response), ('completed', {
             'input_tokens': 12, 'output_tokens': 3, 'total_tokens': 15,
-        })
-        self.assertIsNone(model_ledger.response_usage({'body':'data: {"type":"response.completed",'
-            '"response":{"usage":{"total_tokens":false,"output_tokens":-1}}}'}))
+        }))
+        self.assertEqual(model_ledger.response_terminal({'body':'data: {"type":"response.completed",'
+            '"response":{"usage":{"total_tokens":false,"output_tokens":-1}}}'}), ('completed', None))
+        self.assertEqual(model_ledger.response_terminal({'body':'data: {"type":"response.created"}\n\n'}),
+                         ('unknown', None))

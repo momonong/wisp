@@ -65,13 +65,13 @@ class NativeGatewayTest(unittest.TestCase):
         self.env = {'PATH': os.defpath, 'HOME': str(self.root), 'PYTHONPATH': str(self.root),
                     'HERMES_HOME': str(self.root / 'unrelated'), 'HERMES_PROFILE': 'another-profile'}
 
-    def run_gateway(self, **overrides):
+    def run_gateway(self, expected_url=ORIGIN, **overrides):
         settings = {'enabled': True, 'host': '127.0.0.1', 'port': int(self.port), 'public_url': ORIGIN}
         (self.profile / 'webapp.json').write_text(json.dumps(settings | overrides), encoding='utf-8')
         entrypoint = DEPLOY / 'native_gateway.py'
         self.assertTrue(entrypoint.is_file(), 'The foreground service entrypoint is missing')
         return subprocess.run(
-            [sys.executable, '-B', str(entrypoint), str(self.config), ORIGIN, self.port],
+            [sys.executable, '-B', str(entrypoint), str(self.config), expected_url, self.port],
             capture_output=True, text=True, env=self.env, timeout=5,
         )
 
@@ -90,6 +90,13 @@ class NativeGatewayTest(unittest.TestCase):
                 result = self.run_gateway(**overrides)
                 self.assertEqual(result.returncode, 78)
                 self.assertEqual(result.stdout, '')
+
+    def test_accepts_wisp_path_only_when_it_matches_the_profile_public_url(self):
+        url = 'https://example.test/wisp'
+        result = self.run_gateway(expected_url=url + '/', public_url=url)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.run_gateway(expected_url=url, public_url='https://example.test')
+        self.assertEqual(result.returncode, 78)
 
     def test_foreground_entrypoint_refuses_an_unfinished_profile_migration(self):
         self.config.with_name('.wisp.json.profile-migration.json').write_text('{}')

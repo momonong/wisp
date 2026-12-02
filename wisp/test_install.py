@@ -21,7 +21,8 @@ class InstallTests(unittest.TestCase):
         self.prefix=self.root/'app'; self.bin=self.root/'bin'; self.config=self.root/'config.json'
         self.source=self.root/'source'; self.source.mkdir()
         self.env=dict(os.environ,PATH=os.defpath)
-        for name in ['launcher.py','profile_migration.py','host_doctor.py','smoke.py','install.py','app_mode.py']:
+        for name in ['launcher.py','profile_migration.py','host_doctor.py','smoke.py','install.py','app_mode.py',
+                     'native_desktop.py','wisp-main.cjs','wisp-home.js','wisp-home.css']:
             shutil.copyfile(ROOT/name,self.source/name)
         shutil.copyfile(ROOT/'extensions/core/platform_support.py', self.source/'platform_support.py')
         shutil.copyfile(ROOT/'pwa/wisp-icon-512.png', self.source/'wisp-icon-512.png')
@@ -91,7 +92,7 @@ class InstallTests(unittest.TestCase):
             deadline = time.monotonic() + 2
             while not recorder.exists() and time.monotonic() < deadline:
                 time.sleep(.02)
-            self.assertEqual(recorder.read_text(), '[]')
+            self.assertEqual(recorder.read_text(), "['native-app']")
 
     @unittest.skipUnless(sys.platform == 'linux', 'XDG launcher is a native Linux feature')
     def test_desktop_install_refuses_foreign_entries_and_symlinks(self):

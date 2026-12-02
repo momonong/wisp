@@ -116,7 +116,7 @@ def safe_output(text: str) -> str:
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     parser=argparse.ArgumentParser(prog='wisp',description='開啟 Wisp：沿用 Hermes 的原生對話、工具與開發介面。')
-    parser.add_argument('command',nargs='?',choices=['open','desktop','webapp','status','doctor','prepare','smoke','migrate-profile','install-desktop'],default='open')
+    parser.add_argument('command',nargs='?',choices=['open','desktop','webapp','status','doctor','prepare','smoke','migrate-profile','install-desktop','native-app'],default='open')
     parser.add_argument('--no-open',action='store_true',help='只在自己的終端顯示一次性登入連結；請勿分享')
     parser.add_argument('--offline',action='store_true',help='執行 smoke 的隔離離線案例')
     parser.add_argument('--json', action='store_true', help='以 JSON 輸出 doctor 的主機就緒檢查')
@@ -156,14 +156,21 @@ def main(argv=None) -> int:
 
 
 def run_command(args, path, config):
-    if args.app_mode or args.command == 'install-desktop':
+    if args.app_mode or args.command in ('native-app', 'install-desktop'):
         if not native_linux():
             raise ValueError('install-desktop 目前支援原生 Linux 桌面。')
         if __package__:
             from . import app_mode
         else:
             import app_mode
-        return app_mode.open_app(config) if args.app_mode else app_mode.install_desktop()
+        if args.command == 'install-desktop':
+            return app_mode.install_desktop()
+        if __package__:
+            from . import native_desktop
+        else:
+            import native_desktop
+        return app_mode.open_app(config, lambda cfg: native_desktop.launch(cfg, engine_env(cfg)),
+                                 native_only=args.command == 'native-app')
     if args.command == 'doctor' and sys.platform == 'linux':
         if __package__:
             from .host_doctor import diagnose

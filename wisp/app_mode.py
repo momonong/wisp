@@ -135,14 +135,27 @@ def ready_gateway(home):
         state, pid = gateway_unit_state()
 
 
-def open_app(config):
+def open_app(config, native_desktop, *, native_only=False):
     if not os.environ.get('DISPLAY'):
         raise ValueError('請從 Ubuntu 桌面工作階段開啟 Wisp。')
+    home = Path(config['hermes_home']).resolve()
+    pid = ready_gateway(home)
+    if native_only or config.get('desktop'):
+        return native_desktop(config)
+    try:
+        launch = gateway_control(home, pid, 'webapp-launch')
+    except OSError:
+        raise ValueError('無法從 Hermes 取得本機登入票券。請檢查 gateway 狀態後再開啟 Wisp。') from None
+    if launch.get('sign_in') is True:
+        raise ValueError('遠端 Webapp 已啟用登入。請先為此 Wisp profile 設定原生 Wisp 桌面。')
+    url = launch.get('url')
+    if launch.get('private') is not False or not isinstance(url, str) or not LAUNCH_LINK.fullmatch(url):
+        raise ValueError('Hermes 未提供安全的本機登入連結。請檢查 Webapp 的本機驗證設定。')
+
     browser = next((path for name in ('google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser')
                     if (path := shutil.which(name))), None)
     if browser is None:
         raise ValueError('請安裝 Google Chrome 或 Chromium 後再開啟 Wisp。')
-    home = Path(config['hermes_home']).resolve()
     profile_id = hashlib.sha256(os.fsencode(home)).hexdigest()[:16]
     snap = Path('/snap/bin/chromium')
     if browser in (str(snap), '/usr/bin/chromium-browser') and snap.exists():
@@ -153,14 +166,6 @@ def open_app(config):
         root = desktop_state_root(user_data_home())
     data = root / 'chromium-app' / profile_id
     private_directory(data)
-    pid = ready_gateway(home)
-    try:
-        launch = gateway_control(home, pid, 'webapp-launch')
-    except OSError:
-        raise ValueError('無法從 Hermes 取得本機登入票券。請檢查 gateway 狀態後再開啟 Wisp。') from None
-    url = launch.get('url')
-    if launch.get('private') is not False or not isinstance(url, str) or not LAUNCH_LINK.fullmatch(url):
-        raise ValueError('Hermes 未提供安全的本機登入連結。請檢查 Webapp 的本機驗證設定。')
 
     return launch_browser(browser, data, url)
 
@@ -315,16 +320,20 @@ def install_desktop():
     icon_source = Path(__file__).with_name('wisp-icon-512.png')
     # GIO checks the first Exec word before expanding field codes. env keeps
     # an embedded percent in the actual command path out of that early check.
-    entry = ('[Desktop Entry]\nType=Application\nName=Wisp\n'
-             f'Exec=/usr/bin/env {desktop_exec(command)}\nIcon=wisp\nStartupWMClass={WM_CLASS}\n'
-             'Terminal=false\nCategories=Utility;\n').encode()
+    def entry_for(argument):
+        return ('[Desktop Entry]\nType=Application\nName=Wisp\n'
+                f'Exec=/usr/bin/env {desktop_exec(command)}{argument}\nIcon=wisp\nStartupWMClass={WM_CLASS}\n'
+                'Terminal=false\nCategories=Utility;\n').encode()
+
+    entry = entry_for(' native-app')
+    previous_entry = entry_for('')
     icon_data = icon_source.read_bytes()
     desktop.parent.mkdir(parents=True, exist_ok=True)
     with directory_lock(desktop.parent, fcntl.LOCK_EX):
         icon_exists = existing_desktop_file(icon, icon_data)
         current = desktop_file(desktop)
         legacy = current is not None and current == legacy_desktop_entry(command)
-        if current not in (None, entry) and not legacy:
+        if current not in (None, entry, previous_entry) and not legacy:
             raise ValueError(f'已保留同名捷徑或圖示：{desktop}')
         if legacy:
             backup = desktop_state_root(data_root) / 'backups/wisp.desktop.hermes'

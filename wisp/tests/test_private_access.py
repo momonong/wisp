@@ -38,6 +38,21 @@ class PrivateAccessTests(unittest.TestCase):
             with self.subTest(inputs=list(inputs)), self.assertRaises(ValueError):
                 verify(**inputs)
 
+    def test_public_proxy_uses_the_wisp_path_without_widening_origin_validation(self):
+        url = 'https://momonong.me/wisp'
+        self.assertEqual(access.public_url(url + '/'), url)
+        with self.assertRaises(ValueError):
+            access.origin_url(url)
+        for suffix in ('/other', '/wisp//', '/wisp/child', '/wisp?query=1', '/wisp#fragment', '/%77isp'):
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                access.public_url('https://momonong.me' + suffix)
+        bind = 'LISTEN 0 256 127.0.0.1:18769 0.0.0.0:*'
+        sign_in = 'Open the Webapp and sign in with your dashboard account: '
+        access.verify_gateway(url, self.backend, 'Serving at ' + self.backend, bind, True, sign_in + url + '/', 401)
+        with self.assertRaises(ValueError):
+            access.verify_gateway(url, self.backend, 'Serving at ' + self.backend, bind, True,
+                                  sign_in + 'https://momonong.me/', 401)
+
     def test_serve_is_tailnet_only_idempotent_and_preserves_other_routes(self):
         dns = 'workstation.example.ts.net'
         status = {'BackendState':'Running', 'Self':{'DNSName':dns+'.'}}

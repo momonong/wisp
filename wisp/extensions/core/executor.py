@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 
-from .model_ledger import response_usage
+from .model_ledger import response_terminal
 from .provider import MAX_WIRE, OpenAIAPITransport, create_transport, read_openai_api_key, supports_provider
 from .service import ACTIVE, Service, require
 from .platform_support import require_support
@@ -301,8 +301,9 @@ def run_task(service, ident, version, runtime, transport=None):
     terminal = None
     host_stop = None
     try:
+        protocol = getattr(transport, 'protocol', runtime.get('protocol', 'chat'))
         send({'kind':'start','data':{**locations, 'references':workspace_context.worker_references(task),
-            'protocol':getattr(transport,'protocol',runtime.get('protocol','chat')),
+            'protocol':protocol,
             'model':task['model'],'budget':service.budget(ident,version),'native_session':task['native_session'],
             **worker_brief(task)}})
         while line := child.stdout.readline(MAX_WIRE + 1):
@@ -328,8 +329,16 @@ def run_task(service, ident, version, runtime, transport=None):
                     except Exception:
                         service.finish_request(ident, version, message['id'], 'unknown')
                         raise ValueError('PROVIDER_RESULT_UNKNOWN') from None
-                    status = 'completed' if result['status'] == 200 else 'failed'
-                    service.finish_request(ident, version, message['id'], status, usage=response_usage(result))
+                    if result['status'] == 200 and protocol == 'responses':
+                        status, usage = response_terminal(result)
+                    else:
+                        status, usage = ('completed' if result['status'] == 200 else 'failed'), None
+                    service.finish_request(ident, version, message['id'], status, usage=usage)
+                    if result['status'] == 200 and status == 'failed':
+                        host_stop = 'PROVIDER_STREAM_FAILED'
+                        raise ValueError(host_stop)
+                    if status == 'unknown':
+                        raise ValueError('PROVIDER_RESULT_UNKNOWN')
                     if result['status'] != 200:
                         code = 'PROVIDER_REFUSED_' + str(result['status'])
                         if result['status'] in (400, 401, 403, 404, 422, 429):

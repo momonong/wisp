@@ -67,11 +67,33 @@ def get_gmail_service():
     return GmailService(get_hermes_home())
 
 
+def get_case_store(service):
+    from .case_lifecycle import CaseStore
+    return CaseStore(service.store)
+
+
+def get_case_mail_service(service):
+    from .case_mail import CaseMailService
+    mail = get_gmail_service()
+    return CaseMailService(mail.profile_home, get_case_store(service), gmail=mail)
+
+
 def snapshots(service, session, ident=None):
     values = [service.store.load(ident, session)] if ident else service.store.list(session)
     for value in values:
         reconcile(service, value)
-    return service.snapshot(session, ident)
+    snapshot = service.snapshot(session, ident)
+    rows = [snapshot] if ident else snapshot
+    drafts = [row for row in rows if service.can_select_subscription(row)]
+    if drafts:
+        try:
+            provider, model, effort = current_development_route()
+        except (ImportError, ValueError, OSError):
+            return snapshot
+        if provider == HERMES_PROVIDERS['openai-codex']:
+            for draft in drafts:
+                draft['subscription_choice'] = {'model':model, 'reasoning_effort':effort}
+    return snapshot
 
 
 def current_session():
@@ -89,6 +111,7 @@ def current_development_route(requested_model=None):
     route = HERMES_PROVIDERS[provider]
     if provider == 'openai-api' and not direct_api_base_allowed(model.get('base_url') or ''):
         raise ValueError('OPENAI_API_BASE_URL_REFUSED')
+    model_selection.require_selection_route(config)
     configured = model.get('default') or model.get('name') or ''
     selected = requested_model or configured
     if not isinstance(selected, str):

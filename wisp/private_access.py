@@ -13,18 +13,26 @@ import sys
 from urllib.parse import urlsplit
 
 
-def address(value):
+def address(value, *, paths=('', '/')):
     if not value or not value.isascii() or any(char.isspace() for char in value) or '\\' in value:
         raise ValueError('請輸入完整、無空格的位址。')
     parts = urlsplit(value)
     if (not parts.hostname or parts.username is not None or parts.password is not None
-            or parts.path not in ('', '/') or '?' in value or '#' in value or parts.port == 0):
-        raise ValueError('位址只可包含協定、主機與連接埠。')
+            or parts.path not in paths or '?' in value or '#' in value or parts.port == 0):
+        raise ValueError('位址含不支援的路徑、憑證、查詢或片段。')
     return parts
 
 
 def origin_url(value):
-    parts = address(value)
+    return https_origin(address(value))
+
+
+def public_url(value):
+    parts = address(value, paths=('', '/', '/wisp', '/wisp/'))
+    return https_origin(parts) + parts.path.rstrip('/')
+
+
+def https_origin(parts):
     host = parts.hostname
     label = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
     if (parts.scheme != 'https' or len(host) > 253 or not re.fullmatch(rf'{label}(?:\.{label})+', host)
@@ -64,8 +72,8 @@ def verify_gateway(origin, backend, status, listeners, gated, launch, protected)
         raise ValueError('須先在 Wisp 的 Web Access 設定自有 HTTPS URL、登入方式，並讓 gateway 載入設定。')
     prefix = 'Open the Webapp and sign in with your dashboard account: '
     links = [line[len(prefix):] for line in launch.splitlines() if line.startswith(prefix)]
-    if len(links) != 1 or origin_url(links[0]) != origin:
-        raise ValueError('運行中 Wisp 的登入 origin 與指定的 HTTPS origin 不符。')
+    if len(links) != 1 or public_url(links[0]) != origin:
+        raise ValueError('運行中 Wisp 的登入網址與指定的 HTTPS 網址不符。')
 
 
 def http_probe(backend, path, *, health=False):
@@ -130,8 +138,8 @@ def configure_profile(origin, backend, home):
     settings = webapp_settings(home)
     local = urlsplit(backend)
     if (not settings.enabled or settings.host != local.hostname or settings.port != local.port
-            or settings.public_url and origin_url(settings.public_url) != origin):
-        raise ValueError('Wisp profile 的綁定或既有 HTTPS origin 與要求不同。')
+            or settings.public_url and public_url(settings.public_url) != origin):
+        raise ValueError('Wisp profile 的綁定或既有 HTTPS 網址與要求不同。')
     if not webapp_access.nous_signed_in():
         raise ValueError('請先在此 Wisp profile 的 Providers 完成 Nous 帳號登入，再執行 configure。')
     host, port, pinned, callback = webapp_access.plan('public', origin)
@@ -162,7 +170,7 @@ def configure(origin, backend, interpreter):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('plan', 'configure', 'check', 'serve', 'stop'))
-    parser.add_argument('--origin', required=True, help='Private HTTPS origin configured in Hermes Web Access')
+    parser.add_argument('--origin', required=True, help='Private HTTPS address configured in Hermes Web Access')
     parser.add_argument('--upstream', default='http://127.0.0.1:18769')
     parser.add_argument('--wsl', metavar='DISTRO', help='Check this WSL backend from native Windows')
     parser.add_argument('--wisp', help='Wisp launcher in the backend OS')
@@ -170,7 +178,8 @@ def main():
     parser.add_argument('--hermes-python', type=Path, help='Installed Hermes interpreter for configure')
     args = parser.parse_args()
     try:
-        origin, backend = origin_url(args.origin), backend_url(args.upstream)
+        parse_url = origin_url if args.action in ('serve', 'stop') else public_url
+        origin, backend = parse_url(args.origin), backend_url(args.upstream)
         if args.action == 'plan':
             print(f'Web Access → Use your own URL → {origin}\n'
                   f'回呼 {origin}/auth/callback\n本機 listener {backend}，啟用帳號登入後執行 check。')
@@ -211,7 +220,7 @@ def main():
 if __name__ == '__main__':
     if len(sys.argv) == 5 and sys.argv[1] == '_configure':
         try:
-            configure_profile(origin_url(sys.argv[2]), backend_url(sys.argv[3]), Path(sys.argv[4]))
+            configure_profile(public_url(sys.argv[2]), backend_url(sys.argv[3]), Path(sys.argv[4]))
         except (ValueError, OSError, RuntimeError) as exc:
             # Portal errors can include provider response text. Print only known local guidance.
             print(str(exc) if isinstance(exc, ValueError) else 'Hermes 未能登記此登入回呼，請在本機核對登入與設定。', file=sys.stderr)

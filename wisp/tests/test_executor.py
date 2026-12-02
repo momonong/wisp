@@ -222,23 +222,31 @@ class ExecutorTests(unittest.TestCase):
                 "sys.stdin.readline()\n"
             )
             service = Service(root / 'state', launch=lambda task: None)
-            for status in (400, 401, 403, 404, 422, 429):
-                with self.subTest(status=status):
+            for status, body, code in [
+                    *((code, 'private-error-fixture', f'PROVIDER_REFUSED_{code}')
+                      for code in (400, 401, 403, 404, 422, 429)),
+                    (200, 'data: {"type":"error","error":{"code":"server_is_overloaded",'
+                          '"message":"private-error-fixture"}}\n\n', 'PROVIDER_STREAM_FAILED'),
+                    (200, 'data: {"type":"response.failed","response":{"error":'
+                          '{"message":"private-error-fixture"}}}\n\n', 'PROVIDER_STREAM_FAILED'),
+            ]:
+                with self.subTest(status=status, code=code):
                     task = service.propose('chat', repo, {
                         'objective': 'Fixture', 'allowed_paths': ['app.py'],
-                        'provider': 'hermes-openai-codex' if status == 429 else 'hermes-openai-api',
+                        'provider': 'hermes-openai-codex' if status in (200, 429) else 'hermes-openai-api',
                         'model': 'fixture',
                     })
                     ident = task['objective_id']
                     service.approve('chat', ident, 1)
                     with patch('wisp_test_core.executor.require_support'), patch('wisp_test_core.executor.worker_invocation',
                             return_value=([sys.executable, str(worker)], {})):
-                        run_task(service, ident, 1, {'bun': sys.executable, 'worker': str(worker), 'sdk': ''},
-                                 transport=lambda request, timeout: {'status': status, 'body': 'private-error-fixture'})
+                        run_task(service, ident, 1, {'bun': sys.executable, 'worker': str(worker), 'sdk': '',
+                                                   'protocol': 'responses'},
+                                 transport=lambda request, timeout: {'status': status, 'body': body})
                     task = service.store.load(ident)
                     self.assertEqual(task['status'], 'FAILED')
                     self.assertEqual(task['process_status'], 'PROCESS_TERMINATED')
-                    self.assertEqual(task['error'], f'PROVIDER_REFUSED_{status}')
+                    self.assertEqual(task['error'], code)
                     self.assertEqual([request['status'] for request in task['requests']], ['failed'])
                     self.assertNotIn('private-error-fixture', json.dumps(task))
 

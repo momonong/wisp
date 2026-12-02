@@ -12,7 +12,7 @@ from . import collaboration as collab
 from . import workspace as ws
 from . import scope_approval, workspace_context
 from . import execution_clock
-from .provider import OPENAI_REASONING_EFFORTS, supports_provider
+from .provider import OPENAI_REASONING_EFFORTS, HERMES_PROVIDERS, supports_provider
 from .platform_support import assess, require_ready
 
 ACTIVE = {'RUNNING', 'WAITING_APPROVAL'}
@@ -237,6 +237,27 @@ class Service:
             task['approval_version'] += 1
         return self.public(self.store.update(ident, edit, session=session, version=version, event='draft-updated'))
 
+    @staticmethod
+    def can_select_subscription(task):
+        return (task['status'] in ('DRAFT', 'PROPOSED') and
+                task['provider'] == HERMES_PROVIDERS['openai-api'] and
+                not task.get('case_only') and not task.get('locked_spec') and task['requests_used'] == 0)
+
+    def select_subscription(self, session, ident, version, route):
+        provider, model, effort = route
+        require(provider == HERMES_PROVIDERS['openai-codex'], 'SUBSCRIPTION_SOURCE_REQUIRED')
+
+        def change(task):
+            require(self.can_select_subscription(task), 'UNAPPROVED_API_DRAFT_REQUIRED')
+            task.update(provider=provider, model=model, approval_version=version+1)
+            if effort is None:
+                task.pop('reasoning_effort', None)
+            else:
+                task['reasoning_effort'] = effort
+
+        self.store.update(ident, change, session=session, version=version, event='draft-subscription-selected')
+        return self.snapshot(session, ident)
+
     def discuss(self, session, ident, version):
         def reopen(task):
             require(task['status'] == 'DRAFT', 'STATE_CONFLICT')
@@ -314,6 +335,8 @@ class Service:
         if task['status'] == 'DRAFT' and task.get('mode') == 'full_goal' and result['spec_ready']:
             result['spec']['stages'] = checkpoints.stage_plan(task, task['spec'])
         result['acceptance_results'] = collab.results(task)
+        if history := artifacts.delivery_history(task):
+            result['delivery_history'] = history
         if needs_reverification(task):
             result['verification_upgrade_required'] = True
         return result
@@ -519,6 +542,7 @@ class Service:
 
     def _approve(self, session, ident, version, actor, *, lock):
         def approved(t):
+            require(not t.get('case_only'), 'CASE_MAIL_APPROVAL_REQUIRED')
             if lock:
                 require(t['status'] == 'DRAFT', 'STATE_CONFLICT')
                 require(collab.ready(t), 'GOAL_SPEC_INCOMPLETE')
@@ -813,6 +837,37 @@ class Service:
     def revise_manual(self, session, ident, version, review_id, review_token, *, actor='human'):
         require(actor == 'human', 'MANUAL_REVIEW_REQUIRES_HUMAN')
         return self._revise(session, ident, version, '', actor, False, None, (review_id, review_token))
+
+    def revise_saved_document(self, session, ident, version, review_id, review_token, comment, *, actor='human'):
+        require(actor == 'human', 'MANUAL_REVIEW_REQUIRES_HUMAN')
+        require(isinstance(comment, str) and comment.strip() and len(comment) <= 2000, 'FEEDBACK_REQUIRED')
+
+        def revision(t):
+            delivery = t.get('integration') or {}
+            require(t.get('workspace_mode') == 'general' and t['status'] == 'ACCEPTED' and
+                    delivery.get('kind') == 'profile_delivery' and delivery.get('status') == 'APPLIED' and
+                    delivery.get('approval_version') == version and not checkpoints.intermediate(t), 'STATE_CONFLICT')
+            require(t['native_session'] and t['process_status'] == 'PROCESS_TERMINATED',
+                    'DOCUMENT_REVISION_SESSION_UNSETTLED')
+            after, _, fingerprint = self.candidate_state(t)
+            require(fingerprint == t.get('candidate_fingerprint'), 'CANDIDATE_CHANGED')
+            row = manual_reviews.item_result(t, review_id)
+            require(row['review_token'] == review_token, 'MANUAL_REVIEW_STALE')
+            require(row['result'] == 'passed' and
+                    row['evidence'] in (t.get('completion') or {}).get('manual_reviews', []), 'MANUAL_REVIEWS_REQUIRED')
+            self._revision_budget(t)
+            self.preflight('development')
+            artifacts.archive_delivery(t)
+            manual_reviews.record(t, review_id, review_token, 'changes_requested', comment)
+            returned = manual_reviews.item_result(t, review_id)
+            message, source = manual_reviews.revision(t, review_id, returned['review_token'])
+            t['integration'] = None
+            self._begin_revision(t, message, 'manual_review', actor, after, source)
+
+        task = self.store.update(ident, revision, session=session, version=version,
+                                 event='saved-document-revision-approved')
+        self._start(ident, task['approval_version'], initial=False)
+        return self.snapshot(session, ident)
 
     def revise(self, session, ident, version, feedback, *, actor='human', conversation_input=False, scope=None):
         require(isinstance(feedback, str) and 0 < len(feedback.strip()) <= 8000, 'FEEDBACK_REQUIRED')
