@@ -1,0 +1,23 @@
+{
+  "timezone": "Asia/Taipei",
+  "scheduled": "2026-12-02T16:00:00+08:00",
+  "triggered": "2026-12-02T16:00:03+08:00",
+  "checked": "2026-12-02T16:00:07+08:00",
+  "next_check": "2026-12-03T10:00:00+08:00",
+  "source": "codex-gmail",
+  "result": "success",
+  "unit_exit": 0,
+  "checked_cases": 1,
+  "unavailable": 0,
+  "persistent": true,
+  "legacy_schedule": "paused",
+  "case_state": "ACTION_REQUIRED_USER",
+  "pending_draft": true,
+  "notices": 1,
+  "manual_original_card": {
+    "status": "success",
+    "source": "codex-gmail",
+    "draft_preserved": true,
+    "new_outbound": 0
+  }
+}

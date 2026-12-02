@@ -1,0 +1,67 @@
+{
+  "source_commit": "0a6ffbd78c9d5fcb7ab76c69bddcc8036bfc6a1b",
+  "source_tree": "d26816141d0b5461c6c1978b534740bb1d12f585",
+  "runtime_lock_sha256": "a75c0cd55b834f18cc177a887b7554dc89d1720cd308cb0b84d07b695875ece2",
+  "arch": "x86_64",
+  "node": "v22.22.2",
+  "python_core": "Python 3.11.18",
+  "python_launcher": "Python 3.12.3",
+  "bun": "1.4.4",
+  "opencode_sdk": "2.1.4",
+  "suites": {
+    "core_python": {
+      "total": 352,
+      "passed": 352,
+      "failed": 0,
+      "skipped": 0,
+      "skip_reasons": {},
+      "elapsed_seconds": 42.886,
+      "exit_code": 0
+    },
+    "desktop_sdk_cli": {
+      "total": 88,
+      "passed": 88,
+      "failed": 0,
+      "skipped": 0,
+      "cancelled": 0,
+      "exit_code": 0
+    },
+    "launcher": {
+      "total": 115,
+      "passed": 115,
+      "failed": 0,
+      "skipped": 0,
+      "skip_reasons": {},
+      "elapsed_seconds": 43.522,
+      "exit_code": 0
+    }
+  },
+  "total_passed": 555,
+  "smoke": {
+    "exit_code": 0,
+    "entrypoint": "wisp smoke --offline via installed PATH",
+    "success_marker": true,
+    "synthetic_responses": 4,
+    "model_requests": 0,
+    "fixture_baseline_exit": 1,
+    "candidate_check_exit": 0,
+    "applied_check_exit": 0,
+    "integration_status": "APPLIED",
+    "reopened_in_distinct_process": true
+  },
+  "production": {
+    "checks": {
+      "engine": "ok",
+      "listener": "ok",
+      "frontend": "ok",
+      "runtime": "ok",
+      "env_permissions": "ok",
+      "database": "ok"
+    },
+    "profile_env_mode": "0600",
+    "existing_cards": 11,
+    "install_files_match_source": true,
+    "offline_smoke": "WISP_SMOKE_OK",
+    "offline_model_requests": 0
+  }
+}

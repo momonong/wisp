@@ -1,0 +1,47 @@
+{
+  "existing_profile": {
+    "provider": "openai-codex",
+    "default": "gpt-6.2-astra",
+    "endpoint": "chatgpt.com",
+    "fallbacks": 0,
+    "profile_auth_mode": "chatgpt"
+  },
+  "gateway_chat": {
+    "model": "gpt-6.2-astra",
+    "exact_synthetic_reply": true,
+    "subscription_requests": 1,
+    "metered_requests": 1,
+    "direct_api_requests": 0
+  },
+  "initial_worker": {
+    "model": "gpt-6.2-astra",
+    "subscription_requests": 1,
+    "http_status": 200,
+    "explicit_terminal_error": "server_is_overloaded",
+    "legacy_incorrect_ledger": "completed",
+    "new_regression_covers": "PROVIDER_STREAM_FAILED"
+  },
+  "separate_worker": {
+    "provider": "hermes-openai-codex",
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "xhigh",
+    "subscription_requests": 4,
+    "completed_requests": 4,
+    "metered_requests": 4,
+    "direct_api_requests": 0,
+    "one_candidate_change_verified": true,
+    "approved_checks_exit_codes": [
+      0
+    ],
+    "original_fixture_unchanged": true,
+    "state": "REVIEW",
+    "all_worker_turns_model_pinned": true
+  },
+  "reopened_conversations": {
+    "count": 4,
+    "provider": "openai-codex",
+    "model": "gpt-6.2-sol",
+    "effort": "high",
+    "transcripts_and_tasks_preserved": true
+  }
+}

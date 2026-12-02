@@ -1,0 +1,78 @@
+{
+  "at": "2026-12-02T15:14:37+08:00",
+  "effective_origin": {
+    "effective_origin": "https://momonong.me",
+    "public_url": "https://momonong.me/wisp",
+    "listeners": [
+      "127.0.0.1:18766"
+    ],
+    "auth_required": true,
+    "public_hosts_exact": true
+  },
+  "hp": {
+    "active_reverse_proxy": "Caddy",
+    "active_ingress": "Cloudflare Tunnel",
+    "nginx_unit": "not-found",
+    "listeners": [
+      "127.0.0.1:18080",
+      "127.0.0.1:18767"
+    ],
+    "live_wisp_include_template_match": true,
+    "pre_post_equivalent": true,
+    "changed_files": 0
+  },
+  "http": {
+    "home": "200",
+    "notes": "401",
+    "anonymous": "401",
+    "bad_origin": "403",
+    "upstream_health": "200",
+    "hermes_gate": "401",
+    "bare_redirect": "308",
+    "authenticated_bad_origin": "403",
+    "anonymous_socket": "401",
+    "missing_origin_socket_after_edge_auth": "403",
+    "bad_origin_socket_after_edge_auth": "403",
+    "forged_identity": "401"
+  },
+  "plain_http": {
+    "status": 403,
+    "safe_redirect": false
+  },
+  "notes_service": "active",
+  "chromium": {
+    "origin": "https://momonong.me",
+    "entry": "/wisp/",
+    "login": 200,
+    "initialLogin": 200,
+    "browserApp": 200,
+    "scopedCookie": true,
+    "websocket": [
+      101
+    ],
+    "receivedWebSocketFrame": true,
+    "stdResources": true,
+    "wispPluginApi": 200,
+    "notificationsApi": 200,
+    "notificationsVisible": true,
+    "notificationsCount": 1,
+    "pageErrors": 0,
+    "stylesheets": 5
+  },
+  "upgrade": {
+    "client": "curl HTTP/1.1",
+    "login": 200,
+    "home": 200,
+    "grant": 200,
+    "upgrade": 101,
+    "accepted_protocol": "hermes-gateway-v1",
+    "accept_verified": true
+  },
+  "hp_scoped_doppler_verified": true,
+  "notes_backend_health": {
+    "notes_active": true,
+    "health_port_verified": true,
+    "loopback_http": 200,
+    "healthy": true
+  }
+}
