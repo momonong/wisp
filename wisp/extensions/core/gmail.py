@@ -1,10 +1,10 @@
 """Profile-local Gmail inbox context and a versioned send authorization gate."""
 import base64
 import binascii
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from email import policy
 from email.message import EmailMessage
-from email.parser import HeaderParser
+from email.parser import BytesParser, HeaderParser
 from email.utils import formatdate
 from html.parser import HTMLParser
 import json
@@ -16,6 +16,8 @@ import time
 from urllib.parse import urlencode
 from uuid import uuid4
 
+from .gmail_oauth import GmailClient, GmailRequestError
+
 
 MAX_THREAD_CHARS = 150_000
 MAX_REPLY_CHARS = 32_000
@@ -26,6 +28,10 @@ GMAIL_ID = re.compile(r'[A-Za-z0-9_-]{1,128}')
 MESSAGE_ID = re.compile(r'<[^<>\s@]+@[^<>\s@]+>')
 DRAFT_ID = re.compile(r'[a-f0-9]{32}')
 HEADER_PARSER = HeaderParser(policy=policy.default)
+RECEIPT_CHECKS = ('account', 'thread', 'unique_sent_message', 'recipient',
+                  'no_cc_or_bcc', 'in_reply_to', 'references', 'approved_plaintext', 'subject')
+RECEIPT_PENDING = 'GMAIL_RECEIPT_PENDING'
+RECEIPT_MISMATCH = 'GMAIL_RECEIPT_MISMATCH'
 
 
 def identifier(value):
@@ -70,6 +76,10 @@ def addresses(value):
     if parsed.defects or not parsed.addresses or any(not row.domain or not row.username for row in parsed.addresses):
         raise ValueError('GMAIL_INVALID_RECIPIENT')
     return tuple(row.addr_spec for row in parsed.addresses)
+
+
+def mail_line_endings(body):
+    return body.replace('\r\n', '\n').replace('\r', '\n')
 
 
 def case_recipient(value):
@@ -197,7 +207,6 @@ class GmailService:
     @property
     def client(self):
         if self._client is None:
-            from .gmail_oauth import GmailClient
             self._client = GmailClient(self.profile_home)
         return self._client
 
@@ -446,7 +455,162 @@ class GmailService:
             row = self._load(conn, session_id, draft_id, version, case_id=case_id)
             return {**self._public(row), 'account': row['account']}
 
+    def inspect_case_send(self, session_id, case_id, *, draft_id=None, version=None, sent_id=None):
+        """Recheck provider evidence without changing the send state or authorizing a send."""
+        if not self.db.exists():
+            return None
+        if any(path.is_symlink() for path in (self.db, *self.db.parents)):
+            raise ValueError('GMAIL_STATE_SYMLINK_REJECTED')
+        if draft_id is None and sent_id is None:
+            return None
+        with closing(sqlite3.connect(self.db.absolute().as_uri() + '?mode=ro', uri=True, timeout=10)) as conn:
+            if draft_id is not None:
+                rows = conn.execute('SELECT draft FROM mail_drafts WHERE id=? AND session=? '
+                                    "AND json_extract(draft,'$.case_id')=?", (draft_id, session_id, case_id))
+            else:
+                rows = conn.execute('SELECT draft FROM mail_drafts WHERE session=? '
+                                    "AND json_extract(draft,'$.case_id')=? "
+                                    "AND json_extract(draft,'$.sent_message_id')=?", (session_id, case_id, sent_id))
+            matches = rows.fetchmany(2)
+        if not matches:
+            return None
+        if len(matches) != 1:
+            raise ValueError('GMAIL_SEND_RECEIPT_CONFLICT')
+        row = json.loads(matches[0][0])
+        if version is not None and row['version'] != version:
+            raise ValueError('GMAIL_DRAFT_VERSION_CONFLICT')
+        report = {'draft_version': row['version'], 'source': None}
+        if not isinstance(self.client, GmailClient) or not row.get('outgoing_message_id'):
+            return {**report, 'status': 'NOT_SENT' if row['status'] == 'DRAFT' else 'NO_NATIVE_RECEIPT'}
+        if row['status'] == 'SEND_REJECTED':
+            return {**report, 'status': 'NOT_SENT'}
+        report['source'] = 'gmail-oauth'
+        try:
+            self._verify_native_case_send(row)
+        except (GmailRequestError, OSError):
+            return {**report, 'status': 'UNAVAILABLE'}
+        except ValueError as error:
+            return {**report, 'status': 'PENDING' if str(error) == RECEIPT_PENDING else 'MISMATCH'}
+        return {**report, 'status': 'VERIFIED', 'checks': dict.fromkeys(RECEIPT_CHECKS, True)}
+
+    def _verify_native_case_send(self, row):
+        outgoing_id = row['outgoing_message_id']
+        if not MESSAGE_ID.fullmatch(outgoing_id or ''):
+            raise ValueError(RECEIPT_MISMATCH)
+        account = row['account']
+        if self._account() != account:
+            raise ValueError('GMAIL_ACCOUNT_CHANGED')
+        thread_id = row['thread_id']
+        if thread_id is None:
+            # Only an initial message missing its POST acknowledgement needs
+            # Gmail search. Known threads can be read before search is indexed.
+            query = urlencode({'q': f'in:sent rfc822msgid:{outgoing_id[1:-1]}', 'maxResults': 2})
+            matches = self.client.request('GET', f'/users/me/threads?{query}')
+            threads = matches.get('threads', [])
+            if (not isinstance(threads, list) or matches.get('nextPageToken') or len(threads) > 1
+                    or (threads and not isinstance(threads[0], dict))):
+                raise ValueError(RECEIPT_MISMATCH)
+            if not threads:
+                raise ValueError(RECEIPT_PENDING)
+            thread_id = threads[0].get('id')
+        identifier(thread_id)
+        query = urlencode({'format': 'metadata', 'metadataHeaders': 'Message-ID'})
+        thread = self.client.request('GET', f'/users/me/threads/{thread_id}?{query}')
+        messages = thread.get('messages')
+        if thread.get('id') != thread_id or not isinstance(messages, list) or len(messages) > 200:
+            raise ValueError(RECEIPT_MISMATCH)
+        rfc_ids = {}
+        for message in messages:
+            if not isinstance(message, dict) or message.get('threadId') != thread_id:
+                raise ValueError(RECEIPT_MISMATCH)
+            mid = identifier(message.get('id'))
+            payload = message.get('payload')
+            if mid in rfc_ids or not isinstance(payload, dict):
+                raise ValueError(RECEIPT_MISMATCH)
+            fields = payload.get('headers', [])
+            if not isinstance(fields, list) or any(not isinstance(field, dict) for field in fields):
+                raise ValueError(RECEIPT_MISMATCH)
+            ids = [field.get('value') for field in fields if str(field.get('name')).casefold() == 'message-id']
+            if len(ids) > 1 or (ids and not isinstance(ids[0], str)):
+                raise ValueError(RECEIPT_MISMATCH)
+            rfc_ids[mid] = (ids[0].strip() if ids else None, message.get('labelIds', []))
+        candidates = [(mid, labels) for mid, (rfc_id, labels) in rfc_ids.items() if rfc_id == outgoing_id]
+        expected_id = row['sent_message_id']
+        if not candidates and expected_id not in rfc_ids:
+            raise ValueError(RECEIPT_PENDING)
+        if len(candidates) != 1:
+            raise ValueError(RECEIPT_MISMATCH)
+        mid, labels = candidates[0]
+        if (not isinstance(labels, list) or 'SENT' not in labels or 'DRAFT' in labels
+                or (expected_id and expected_id != mid)):
+            raise ValueError(RECEIPT_MISMATCH)
+        parent_id = row['parent_message_id']
+        if parent_id:
+            parent = rfc_ids.get(row['message_id'])
+            if not parent or parent[0] != parent_id:
+                raise ValueError(RECEIPT_MISMATCH)
+
+        response = self.client.request('GET', f'/users/me/messages/{mid}?format=raw')
+        raw = response.get('raw')
+        labels = response.get('labelIds')
+        if (response.get('id') != mid or response.get('threadId') != thread_id
+                or not isinstance(labels, list) or 'SENT' not in labels or 'DRAFT' in labels
+                or not isinstance(raw, str)):
+            raise ValueError(RECEIPT_MISMATCH)
+        data = base64.b64decode(raw + '=' * (-len(raw) % 4), altchars=b'-_', validate=True)
+        message = BytesParser(policy=policy.default).parsebytes(data)
+        expected_headers = {'From': account, 'To': row['recipient']}
+        for field, expected in expected_headers.items():
+            values = message.get_all(field, [])
+            if len(values) != 1 or case_recipient(str(values[0])).casefold() != expected.casefold():
+                raise ValueError(RECEIPT_MISMATCH)
+        if any(field in message for field in ('Cc', 'Bcc', 'Resent-To', 'Resent-Cc', 'Resent-Bcc')):
+            raise ValueError(RECEIPT_MISMATCH)
+        for field, expected in (('Message-ID', outgoing_id), ('Subject', row['parent_subject']),
+                                ('In-Reply-To', parent_id)):
+            if [str(value) for value in message.get_all(field, [])] != ([] if expected is None else [expected]):
+                raise ValueError(RECEIPT_MISMATCH)
+        references = [str(value).split() for value in message.get_all('References', [])]
+        if references != ([row['references']] if parent_id else []):
+            raise ValueError(RECEIPT_MISMATCH)
+        if (message.get_content_type() != 'text/plain' or len(message.get_all('Content-Type', [])) != 1
+                or message.is_multipart() or message.get_filename() is not None or message.get_content_disposition()
+                or len(message.get_all('Content-Transfer-Encoding', [])) > 1):
+            raise ValueError(RECEIPT_MISMATCH)
+        # SMTP serializes line endings as CRLF and appends a terminal line
+        # ending when absent. No trimming, whitespace folding or HTML fallback.
+        expected = mail_line_endings(row['body'])
+        if not expected.endswith('\n'):
+            expected += '\n'
+        try:
+            actual = message.get_content(errors='strict')
+        except (LookupError, UnicodeError, TypeError):
+            raise ValueError(RECEIPT_MISMATCH) from None
+        if message.defects or mail_line_endings(actual) != expected:
+            raise ValueError(RECEIPT_MISMATCH)
+        return thread_id, mid
+
+    def _persist_native_case_verification(self, row):
+        # Provider reads stay outside the SQLite write transaction.
+        try:
+            thread_id, sent_id = self._verify_native_case_send(row)
+        except (ValueError, OSError):
+            return self.case_send_receipt(row['session_id'], row['case_id'], row['id'], row['version'])
+        with self.transaction() as conn:
+            current = self._load(conn, row['session_id'], row['id'], row['version'], case_id=row['case_id'])
+            if current['status'] == 'SEND_UNKNOWN' and current['outgoing_message_id'] == row['outgoing_message_id']:
+                current.update(status='SENT', error=None, thread_id=thread_id, sent_message_id=sent_id)
+                self._save(conn, current)
+            return {**self._public(current), 'account': current['account']}
+
     def reconcile_case_send(self, session_id, case_id, draft_id, version):
+        if isinstance(self.client, GmailClient):
+            with self.transaction() as conn:
+                row = self._load(conn, session_id, draft_id, version, case_id=case_id)
+            if row['status'] == 'SEND_UNKNOWN':
+                return self._persist_native_case_verification(row)
+            return {**self._public(row), 'account': row['account']}
+
         receipt = self.case_send_receipt(session_id, case_id, draft_id, version)
         outgoing_id = receipt['outgoing_message_id']
         if receipt['status'] != 'SEND_UNKNOWN' or not outgoing_id or not MESSAGE_ID.fullmatch(outgoing_id):
@@ -531,6 +695,7 @@ class GmailService:
             current.update(status='SENDING', sending_at=time.time(), outgoing_message_id=outgoing_id, error=None)
             self._save(conn, current)
 
+        native_case = case_id is not None and isinstance(self.client, GmailClient)
         status, sent_id, error_code = 'SEND_UNKNOWN', None, 'GMAIL_SEND_RECEIPT_UNKNOWN'
         thread_id = current['thread_id']
         try:
@@ -539,7 +704,8 @@ class GmailService:
                 candidate_thread = identifier(response.get('threadId'))
                 sent_id = identifier(response.get('id'))
                 thread_id = candidate_thread
-                status, error_code = 'SENT', None
+                if not native_case:
+                    status, error_code = 'SENT', None
         except (ValueError, OSError) as error:
             if getattr(error, 'dispatched', True) is False:
                 status, error_code = 'SEND_REJECTED', 'GMAIL_SEND_NOT_DISPATCHED'
@@ -555,4 +721,6 @@ class GmailService:
                 return self._public(current)
             current.update(status=status, error=error_code, sent_message_id=sent_id, thread_id=thread_id)
             self._save(conn, current)
-            return self._public(current)
+        if native_case and sent_id is not None:
+            return self._public(self._persist_native_case_verification(current))
+        return self._public(current)

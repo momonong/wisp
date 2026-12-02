@@ -202,6 +202,8 @@ class CaseStore:
 
     @staticmethod
     def _save(conn, case, *, advance=True, notice=None):
+        if case['lifecycle_state'] != WAITING_EXTERNAL:
+            case.pop('waiting_label', None)
         case['version'] = case.get('version', 1) + int(advance)
         try:
             conn.execute('''INSERT INTO case_lifecycles (task_id,session_id,account,thread_id,next_check_at,body)
@@ -325,8 +327,24 @@ class CaseStore:
                             received_at=now if received_at is None else _timestamp(received_at),
                             subject=draft['subject'] if draft else case['subject'], **{'from': account})):
             raise ValueError('CASE_RECEIPT_CONFLICT')
+        case.pop('waiting_label', None)
         case.update(account=account, thread_id=thread_id, sent_message_id=message_id, updated_at=now,
                     lifecycle_state=WAITING_EXTERNAL, next_action='WAIT_FOR_REPLY', next_check_at=next_check(now))
+
+    def set_waiting_label(self, task_id, session_id, *, sent_message_id, label):
+        """Label only the active waiting period for the given outbound receipt."""
+        _identifier(sent_message_id)
+        label = _text(label, 120, 'CASE_WAITING_LABEL_INVALID')
+        if not label.isprintable():
+            raise ValueError('CASE_WAITING_LABEL_INVALID')
+        with self.store.connection() as conn:
+            case = self._load(conn, task_id, session_id)
+            if case['lifecycle_state'] != WAITING_EXTERNAL or case['sent_message_id'] != sent_message_id:
+                raise ValueError('CASE_WAITING_LABEL_CONFLICT')
+            if case.get('waiting_label') != label:
+                case['waiting_label'] = label
+                self._save(conn, case)
+        return _public(case)
 
     def finish_send(self, task_id, session_id, draft_id, version, *,
                     account=None, thread_id=None, message_id=None, error=None, unknown=False):

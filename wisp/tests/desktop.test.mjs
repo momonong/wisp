@@ -64,6 +64,9 @@ async function load({revealPane,initialSession='chat-a',request,openSession,open
     const entry=contributions.find(c=>c.id==='case-card');
     assert(entry,'Register the Wisp case transcript directive');
     return mountElement(entry.data.render({attrs:id?{id}:{},sessionId:session}));
+  },mountCaseStatus:ctx=>{
+    const contributions=[];module.namespace.default.register({...ctx,register:c=>contributions.push(c)});
+    return mountElement(contributions.find(c=>c.id==='case-status').render());
   },mountNotices:ctx=>{
     const contributions=[];module.namespace.default.register({...ctx,register:c=>contributions.push(c)});
     const entry=contributions.find(c=>c.id==='case-notices');
@@ -140,6 +143,46 @@ test('the original case directive shows who is waiting and updates after checkin
   assert.match(latest,/使用情境為【待補】/);
   assert.equal(calls[1].path,`/cases/${caseId}/check`);
   assert.equal(calls[1].options.body.session_id,'chat-a');
+});
+
+test('the case waiting label appears in the composer status and expanded case card',async()=>{
+  const {mountCase,mountCaseStatus}=await load();
+  const label='等待維修窗口確認 <strong>回信</strong>';
+  let current={...waitingCase,waiting_label:label};
+  const ctx={rest:async()=>({case:current})};
+  const banner=mountCaseStatus(ctx);
+  const inline=mountCase(ctx,caseId);
+  const statusText=tree=>content(nodes(tree).find(n=>n.type==='strong'&&n.props.role==='status'));
+  banner.render();inline.render();await banner.flush();
+  assert.equal(statusText(banner.render()),label);
+  assert.equal(statusText(inline.render()),label);
+  findButton(banner.render(),'查看案件現況').props.onClick();
+  assert.equal(statusText(banner.render()),label);
+
+  current={...needsReply,waiting_label:label};
+  await banner.poll();
+  assert.equal(statusText(banner.render()),'等待你確認');
+  assert.equal(statusText(inline.render()),'等待你確認');
+});
+
+test('the original case asks for the Gmail receipt with a read-only request',async()=>{
+  const {mountCase,switchSession}=await load();
+  const calls=[];
+  const flow=mountCase({rest:async(path,options)=>{
+    calls.push({path,options});
+    return path.includes('/send-receipt?')?
+      {receipt:{status:'VERIFIED',source:'gmail-oauth',draft_version:2}}:
+      {case:{...waitingCase,sent_message_id:'synthetic-sent'}};
+  }},caseId);
+  flow.render();await flow.flush();
+  const button=findButton(flow.render(),'核對 Gmail 寄件收據');
+  assert(button);
+  await button.props.onClick();
+  assert.deepEqual(calls[1],{path:`/cases/${caseId}/send-receipt?session_id=chat-a`,options:undefined});
+  assert.match(content(flow.render()),/Gmail 已核對第 2 版寄件收據/);
+  switchSession();
+  await button.props.onClick();
+  assert.equal(calls.length,2);
 });
 
 test('a reopened case shows the draft and sends only the explicitly confirmed version',async()=>{
@@ -1968,4 +2011,96 @@ test('Markdown document preview uses the host GFM renderer in a static, inert do
   const image=img({src:'https://example.test/image.png',alt:'圖例'});
   assert.equal(image.type,'span');
   assert.equal(image.props.src,undefined);
+});
+
+test('gateway read queue coalesces a delayed read and backs off before replay',async()=>{
+  const {api}=await load();
+  const waits=[],paths=[];
+  const ctx={rest:async path=>{
+    paths.push(path);
+    if(paths.length<3)throw Object.assign(new Error('unavailable'),{status:503});
+    return {count:1};
+  }};
+  const request=api.gatewayReads(ctx,async delay=>{waits.push(delay);});
+  const [first,second]=await Promise.all([request('/case-notifications'),request('/case-notifications')]);
+  assert.equal(first.count,1);assert.equal(first,second);assert.equal(paths.length,3);
+  assert.equal(waits.length,2);assert.ok(waits[1]>waits[0]);
+});
+
+test('gateway queue handles a browser transport failure without replaying mutations',async()=>{
+  const {api}=await load();let calls=0;
+  const error=Object.assign(new Error('Failed to fetch'),{name:'TypeError'});
+  const request=api.gatewayReads({rest:async()=>{if(++calls===1)throw error;return true;}},async()=>{});
+  assert.equal(await request('/tasks'),true);
+  for(const method of ['POST','PUT','PATCH','DELETE']){
+    let count=0;
+    const write=api.gatewayReads({rest:async()=>{count++;throw error;}},async()=>{});
+    await assert.rejects(write('/action',{method,body:{}}));
+    assert.equal(count,1);
+  }
+});
+
+test('gateway reads retain auth and validation errors and stop at the retry bound',async()=>{
+  const {api}=await load();
+  for(const [err,attempts] of [[new Error('HTTP 401 GMAIL_AUTH_REQUIRED'),1],
+    [Object.assign(new Error('forbidden'),{status:403}),1],[new Error('logical conflict'),1],
+    [new Error('HTTP 502 BAD_GATEWAY'),3],[new Error('HTTP 504 Gateway Timeout'),3]]){
+    let calls=0;
+    const read=api.gatewayReads({rest:async()=>{calls++;throw err;}},async()=>{});
+    await assert.rejects(read('/overview'),e=>e===err);
+    assert.equal(calls,attempts);
+  }
+});
+
+test('queued read never reaches the newly selected session or profile',async()=>{
+  const {api,switchProfile}=await load();let calls=0;
+  const read=api.gatewayReads({rest:async()=>{calls++;throw new Error('HTTP 503 unavailable');}},
+    async()=>switchProfile('other'));
+  await assert.rejects(read('/sessions/first/case'));
+  assert.equal(calls,1);
+});
+
+test('device notification settings belong to the active profile across chat switches',async()=>{
+  const {api,focusSession,switchProfile}=await load({initialSession:null});
+  for(const changeProfile of [false,true]){
+    let attempts=0;
+    const request=api.gatewayReads({rest:async()=>{
+      if(++attempts===1)throw new Error('503: busy');
+      return 'same device';
+    }},async()=>changeProfile?switchProfile('other'):focusSession('next-chat'));
+    if(changeProfile)await assert.rejects(request('/case-push'));
+    else assert.equal(await request('/case-push'),'same device');
+    assert.equal(attempts,changeProfile?1:2);
+  }
+});
+
+test('a mutation invalidates pending gateway joins and never queues a second send',async()=>{
+  const {api}=await load();let resolveOld,reads=0,writes=0;
+  const read=api.gatewayReads({rest:async(path,opts)=>{
+    if(opts?.method==='POST'){writes++;return true;}
+    if(++reads===1)return new Promise(resolve=>{resolveOld=resolve;});
+    return 'new';
+  }},async()=>{});
+  const original=read('/case-notifications');await Promise.resolve();
+  await read('/send',{method:'POST'});
+  assert.equal(await read('/case-notifications'),'new');
+  resolveOld('old');await original;assert.equal(reads,2);assert.equal(writes,1);
+});
+
+test('installed browser SDK HTTP format and its own GET timeout use backoff',async()=>{
+  const {api}=await load();
+  for(const transient of [new Error('503: Service Unavailable'),Object.assign(new Error('The operation was aborted.'),{name:'AbortError'})]){
+    let count=0;
+    const read=api.gatewayReads({rest:async()=>{if(count++===0)throw transient;return 7;}},async()=>{});
+    assert.equal(await read('/case-notifications'),7);assert.equal(count,2);
+  }
+});
+
+test('a caller-owned abort signal and request headers never join a retry',async()=>{
+  const {api}=await load();let attempts=0;
+  const read=api.gatewayReads({rest:async()=>{attempts++;throw new Error('503: Busy');}},async()=>{});
+  for(const opts of [{signal:{}},{headers:{'if-match':'v2'}}]){
+    await assert.rejects(read('/case-notifications',opts));
+  }
+  assert.equal(attempts,2);
 });

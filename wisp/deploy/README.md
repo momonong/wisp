@@ -39,3 +39,36 @@ HP 的既有 Cloudflare Tunnel 連到 loopback 上的 Caddy。將 `wisp-path.cad
 安裝同目錄的 `wisp-case-poll.service` 與 `wisp-case-poll.timer` 作為使用者單元，再啟用 timer。它在台北時間 10:00、16:00 喚起一次；主機錯過時段後，systemd 會補跑已到期案件。按卡上的「立即檢查」可隨時讀取同一信串。
 
 已連接 Wisp Gmail OAuth 的 profile 直接使用 Gmail。Linux 使用者也可在私有的 `native-gateway.env` 設定 `WISP_CASE_CODEX_BIN` 為已登入且連接 Gmail 的 Codex 執行檔絕對路徑，讓缺少本機 OAuth 的 profile 使用該帳號查信。Wisp 利用 Codex app-server 的暫存連線核對帳號、指定信串及原寄件收據。讀取器只呼叫 `gmail.get_profile` 與 `gmail.read_email_thread`。授權失效或收據不符時，案件會記錄查信失敗並保留原草稿。送信仍使用原本的逐版確認流程。
+
+## 案件裝置通知
+
+沿用同一份 HTTPS Webapp 與 Wisp plugin。用 `wisp/build-pwa.py` 產生新目錄並核對候選 renderer，同時更新該 profile 的 Wisp 核心插件。PWA 須從完整入口開啟，例如 `https://momonong.me/wisp/`。iPadOS 16.4 以上請將 Wisp 加入主畫面，再用該圖示開啟。在標題列選擇「案件通知」或「案件待辦」，再點「開啟此裝置通知」。每台裝置各自設定，可在同一處關閉。
+
+標準 in-process gateway 啟動後會執行通知投遞。使用 Hermes 內附的 `cryptography`，沿用 `WISP_PUBLIC_ORIGIN` 作為 VAPID 聯絡 URL，並允許 gateway 以 HTTPS 連至 Apple、Chrome 與 Firefox 的 Web Push 服務。若設定了 Hermes `plugins.isolation: host`，該模式的 dashboard 不執行插件 lifespan。採用本節流程前請核對候選 gateway 的插件執行模式。
+
+裝置訂閱、VAPID 金鑰與投遞紀錄位於 profile 的 `plugin-data/wisp-core/case-push.sqlite3`，Unix 權限為 `0600`。升級時保留此檔，金鑰改變後各裝置須重新訂閱。推播只顯示「有案件等待你確認」，點通知開啟同一 Wisp，再由案件待辦進入原對話。網路錯誤或服務端限流不影響案件保存。尚未送達推播服務的待辦若已超過一天、被更新或已處理，Wisp 就會停止重試；推播服務回報訂閱失效會移除該裝置。
+
+### 隔離瀏覽器驗收
+
+在 repo 根目錄以已安裝的 Node.js、Python、Playwright、esbuild、React 和 React DOM 執行。若依賴已能直接解析，即可執行 `node wisp/tests/case-push-browser.mjs`。也可選用各套件所在的專案目錄及支援 PWA CDP 指令的 Chrome 執行檔。
+
+測試案件使用 Wisp 核心的 Python 環境，需能匯入 FastAPI、httpx 和 cryptography。可透過 `WISP_TEST_CORE_PYTHON` 指向該環境的 Python。
+
+```sh
+WISP_PLAYWRIGHT_ROOT="$playwright_project" \
+WISP_TEST_REACT_ROOT="$react_project" \
+WISP_TEST_ESBUILD_ROOT="$esbuild_project" \
+WISP_CHROME="$chrome_binary" \
+node wisp/tests/case-push-browser.mjs
+```
+
+有 WebKitGTK 6.0、GTK 4 Broadway 與 PyGObject 時，可再以 Linux WebKit 檢查 manifest 和功能偵測。`WISP_TEST_WEBKIT_PYTHON` 可指定能匯入 PyGObject 的 Python。PWA 通用建置所用的 Python 可用 `WISP_TEST_PYTHON` 指定。
+
+```sh
+WISP_TEST_REACT_ROOT="$react_project" \
+WISP_TEST_ESBUILD_ROOT="$esbuild_project" \
+WISP_TEST_WEBKIT_PYTHON="$webkit_python" \
+node wisp/tests/case-push-browser.mjs --webkit-manifest
+```
+
+腳本在暫存 profile 安裝 Chrome PWA。點擊啟用會經由正式訂閱 API 寫入隔離資料庫。測試案件進入 `ACTION_REQUIRED_USER` 後，Wisp 產生加密通知，模擬推播服務接收，獨立的 Node 接收端解密，再用 Chrome DevTools Protocol 把內容交給已安裝的 Service Worker。驗收也核對相同事件只顯示一則通知、跨程序重開後的投遞紀錄、裝置停用，以及 `/wisp/` 以外的頁面。Linux WebKit 核對 manifest、能力偵測和啟用前的介面。Apple 服務投遞與 iPad 主畫面安裝需在實體裝置驗收。[瀏覽器驗收紀錄](../tests/evidence/case-push-browser.ndjson)

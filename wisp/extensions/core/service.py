@@ -569,14 +569,24 @@ class Service:
             t['status'] = 'REJECTED'
         return self.public(self.store.update(ident, rejected, session=session, version=version, event='rejected'))
 
-    def reserve_request(self, ident, version, request_id):
+    def reserve_request(self, ident, version, request_id, *, retry_of=None):
         def reserve(t):
             require(t['status'] == 'RUNNING', 'NOT_RUNNING')
             require(time.time() < t['deadline'], 'TASK_DEADLINE')
             require(t['requests_used'] < t['limits']['max_requests'], 'REQUEST_LIMIT')
             require(not any(r['id'] == request_id for r in t['requests']), 'DUPLICATE_REQUEST')
             require(not any(r['status'] in ('reserved', 'inflight', 'unknown') for r in t['requests']), 'REQUEST_UNSETTLED')
-            t['requests'].append({'id': request_id, 'version': version, 'status': 'reserved'})
+            pending = [r for r in t['requests'] if (r.get('retry') or {}).get('status') == 'queued']
+            record = {'id': request_id, 'version': version, 'status': 'reserved'}
+            if retry_of is not None:
+                require(len(pending) == 1 and pending[0]['id'] == retry_of and pending[0]['version'] == version
+                        and pending[0]['status'] == 'failed' and pending[0]['retry']['request_id'] == request_id,
+                        'INVALID_RETRY_CLAIM')
+                pending[0]['retry']['status'] = 'reserved'
+                record['retry_of'] = retry_of
+            else:
+                require(not pending, 'REQUEST_UNSETTLED')
+            t['requests'].append(record)
             t['requests_used'] += 1
         return self.store.update(ident, reserve, version=version, event='model-reserved')
 
@@ -590,6 +600,11 @@ class Service:
             require(t['status'] == 'RUNNING' and time.time() < t['deadline'], 'NOT_RUNNING')
             record = next((r for r in t['requests'] if r['id'] == request_id and r['version'] == version), None)
             require(record is not None and record['status'] == 'reserved', 'REQUEST_NOT_RESERVED')
+            if record.get('retry_of') is not None:
+                previous = next(r for r in t['requests'] if r['id'] == record['retry_of'])
+                require(previous['retry']['status'] == 'reserved' and previous['retry']['request_id'] == request_id,
+                        'INVALID_RETRY_CLAIM')
+                previous['retry']['status'] = 'dispatched'
             record.update(status='inflight', committed_at=time.time(),
                           broker_request_id=None, broker_project_id=None, broker_usage_id=None)
         return self.store.update(ident, commit, version=version, event='model-dispatch-committed')
@@ -1006,6 +1021,8 @@ class Service:
     def _request_stop(t):
         t['status'] = 'CANCEL_REQUESTED'
         for record in t['requests']:
+            if (record.get('retry') or {}).get('status') in ('queued', 'reserved'):
+                record['retry']['status'] = 'cancelled'
             if record['status'] == 'reserved':
                 record['status'] = 'cancelled'
 
@@ -1061,6 +1078,11 @@ class Service:
                 self._settle_development_time(t, last_observation)
                 if last_observation is not None:
                     t['clock_observation'] = {'kind': 'last-confirmed-active', 'at': last_observation}
+            for record in t['requests']:
+                if (record.get('retry') or {}).get('status') in ('queued', 'reserved'):
+                    record['retry']['status'] = 'cancelled'
+                if record.get('retry_of') and record['status'] == 'reserved':
+                    record['status'] = 'cancelled'
             unknown = any(r['status'] in ('inflight', 'unknown') for r in t['requests'])
             t['process_status'] = 'PROCESS_TERMINATED' if confirmed else 'TERMINATION_UNKNOWN'
             t['status'] = 'PROCESS_TERMINATED' if confirmed and not unknown else 'TERMINATION_UNKNOWN'

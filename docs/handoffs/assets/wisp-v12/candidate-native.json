@@ -1,0 +1,20 @@
+{
+  "scope": "isolated installed candidate",
+  "source_commit": "d3c9bf6ac12c8a21a61d6a0d83e414aed5eafe12",
+  "http": 200,
+  "worker_asset_matches_checkout": true,
+  "profile_mode": "0600",
+  "checks": {
+    "engine": "ok",
+    "listener": "ok",
+    "frontend": "ok",
+    "runtime": "ok",
+    "env_permissions": "ok",
+    "database": "ok"
+  },
+  "ready": true,
+  "network": "loopback namespace",
+  "model_requests": 0,
+  "authenticated_case_notices": 200,
+  "authenticated_push_config": 200
+}

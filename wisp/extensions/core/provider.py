@@ -1,8 +1,16 @@
 """Host-owned model transports, separate from the OpenCode worker."""
+from email.utils import parsedate_to_datetime
 import json
+import math
+import time
 from pathlib import Path
 
 MAX_WIRE = 8 * 1024 * 1024
+MAX_ERROR_BODY = 16 * 1024
+TEMPORARY_REFUSALS = {
+    429: {'rate_limit_exceeded', 'rate_limit_error'},
+    503: {'server_is_overloaded', 'server_overloaded', 'overloaded', 'service_unavailable'},
+}
 WORKER_RESPONSES_URL = 'https://wisp.invalid/v1/responses'
 OPENAI_API_BASE_URL = 'https://api.openai.com/v1'
 CODEX_BASE_URL = 'https://chatgpt.com/backend-api/codex'
@@ -28,9 +36,47 @@ def responses_body(data, model, *, reasoning_effort=None):
     return body
 
 
+def retry_after_seconds(value, *, now=None):
+    if not isinstance(value, str) or not value.isascii() or len(value) > 100:
+        return None
+    value = value.strip()
+    if value.isdigit():
+        return int(value)
+    try:
+        date = parsedate_to_datetime(value)
+        if date.tzinfo is not None:
+            return max(0, math.ceil(date.timestamp() - (time.time() if now is None else now)))
+    except (ValueError, TypeError, OverflowError, OSError):
+        pass
+    return None
+
+
+def temporary_refusal(status, raw, retry_after):
+    if status not in TEMPORARY_REFUSALS or not isinstance(raw, (bytes, bytearray, str)) or len(raw) > MAX_ERROR_BODY:
+        return False
+    if raw:
+        try:
+            error = json.loads(raw).get('error')
+        except (ValueError, TypeError, AttributeError, RecursionError):
+            return False
+        if isinstance(error, dict):
+            code = error.get('code') or error.get('type')
+            if isinstance(code, str):
+                return code in TEMPORARY_REFUSALS[status]
+    # Retry-After on a generic proxy 503 cannot establish the fate of the POST.
+    return status == 429 and retry_after_seconds(retry_after) is not None
+
+
 def responses_result(status, headers, raw):
-    return {'status': status, 'headers': {'content-type': headers.get('content-type', 'text/event-stream')},
-            'body': raw.decode('utf-8', 'replace')}
+    safe_headers = {'content-type':headers.get('content-type', 'text/event-stream')}
+    retry_after = next((value for key, value in headers.items() if key.lower() == 'retry-after'), None)
+    minimum = retry_after_seconds(retry_after)
+    if status in (429, 503) and minimum is not None:
+        safe_headers['retry-after'] = str(minimum)
+    result = {'status': status, 'headers': safe_headers, 'body': raw.decode('utf-8', 'replace') if status == 200 else ''}
+    if status in TEMPORARY_REFUSALS:
+        result['retryable'] = temporary_refusal(status, raw, retry_after)
+    return result
 
 
 class CodexTransport:
@@ -102,11 +148,15 @@ class OpenAIAPITransport:
             with client.stream('POST', f'{OPENAI_API_BASE_URL}/responses', json=body, follow_redirects=False,
                                headers={'Authorization': f'Bearer {self._key}', 'Accept': 'text/event-stream'}) as response:
                 raw = bytearray()
-                if response.status_code == 200:
-                    for chunk in response.iter_bytes(chunk_size=65536):
-                        raw.extend(chunk)
-                        if len(raw) > MAX_WIRE:
+                if response.status_code != 200 and response.status_code not in TEMPORARY_REFUSALS:
+                    return responses_result(response.status_code, response.headers, raw)
+                size_limit = MAX_WIRE if response.status_code == 200 else MAX_ERROR_BODY
+                for chunk in response.iter_bytes(chunk_size=min(size_limit, 65536)):
+                    raw.extend(chunk)
+                    if len(raw) > size_limit:
+                        if response.status_code == 200:
                             raise ValueError('PROVIDER_RESPONSE_LIMIT')
+                        break
                 return responses_result(response.status_code, response.headers, raw)
 
 

@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 
-from .model_ledger import response_terminal
+from .model_retry import ModelDispatchError, dispatch_model
 from .provider import MAX_WIRE, OpenAIAPITransport, create_transport, read_openai_api_key, supports_provider
 from .service import ACTIVE, Service, require
 from .platform_support import require_support
@@ -322,28 +322,13 @@ def run_task(service, ident, version, runtime, transport=None):
                 service._active(ident, version)
                 if message['kind']=='model':
                     wire = worker_request(service.store, task, message['data'])
-                    service.reserve_request(ident, version, message['id'])
-                    committed=service.commit_request(ident, version, message['id'])
                     try:
-                        result=transport(wire, committed['deadline']-time.time())
-                    except Exception:
-                        service.finish_request(ident, version, message['id'], 'unknown')
-                        raise ValueError('PROVIDER_RESULT_UNKNOWN') from None
-                    if result['status'] == 200 and protocol == 'responses':
-                        status, usage = response_terminal(result)
-                    else:
-                        status, usage = ('completed' if result['status'] == 200 else 'failed'), None
-                    service.finish_request(ident, version, message['id'], status, usage=usage)
-                    if result['status'] == 200 and status == 'failed':
-                        host_stop = 'PROVIDER_STREAM_FAILED'
-                        raise ValueError(host_stop)
-                    if status == 'unknown':
-                        raise ValueError('PROVIDER_RESULT_UNKNOWN')
-                    if result['status'] != 200:
-                        code = 'PROVIDER_REFUSED_' + str(result['status'])
-                        if result['status'] in (400, 401, 403, 404, 422, 429):
-                            host_stop = code
-                        raise ValueError(code)
+                        result = dispatch_model(service, ident, version, message['id'], wire,
+                                                transport, protocol, stopped.wait)
+                    except ModelDispatchError as error:
+                        if error.settled:
+                            host_stop = str(error)
+                        raise
                 else:
                     args = message['data']
                     require(isinstance(args, dict), 'INVALID_WORKSPACE_TOOL')

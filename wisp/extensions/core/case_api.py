@@ -79,6 +79,13 @@ def mount(router, service_factory):
             return {'case':None}
         return response
 
+    @router.get('/cases/{task_id}/send-receipt')
+    def send_receipt(task_id: str, session_id: str = Query(min_length=1, max_length=256),
+                     draft_id: str | None = Query(None, pattern='^[a-f0-9]{32}$'),
+                     version: int | None = Query(None, ge=1)):
+        return {'receipt': call(lambda: runtime.get_case_mail_service(service_factory()).verify_send_receipt(
+            task_id, session_id, draft_id, version))}
+
     @router.post('/sessions/{session_id}/case')
     def new_case(session_id: str, body: Letter):
         return result(draft, session_id, body.model_dump())

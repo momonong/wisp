@@ -195,6 +195,24 @@ class CaseMailService:
             return self._receipt(claimed, receipt)
         return self._receipt(claimed, self.gmail.case_send_receipt(session_id, task_id, draft_id, version))
 
+    def verify_send_receipt(self, task_id, session_id, draft_id=None, version=None):
+        case = self._case(task_id, session_id)
+        draft = case.get('draft')
+        if (draft_id is None) != (version is None):
+            raise ValueError('CASE_DRAFT_VERSION_CONFLICT')
+        if draft_id is None and draft and (draft['status'] in {'SENDING', 'SEND_UNKNOWN'} or not case['sent_message_id']):
+            draft_id, version = draft['id'], draft['version']
+        receipt = self.gmail.inspect_case_send(session_id, task_id, draft_id=draft_id, version=version,
+                                               sent_id=case['sent_message_id'])
+        if receipt is not None:
+            return receipt
+        if draft_id and (not draft or draft['id'] != draft_id or draft['version'] != version):
+            raise ValueError('CASE_DRAFT_VERSION_CONFLICT')
+        if draft and draft['status'] in {'SENDING', 'SEND_UNKNOWN'}:
+            return {'status': 'PENDING', 'draft_version': version, 'source': None}
+        return {'status': 'NO_NATIVE_RECEIPT' if case['sent_message_id'] and draft_id is None else 'NOT_SENT',
+                'draft_version': version, 'source': None}
+
     def _check(self, task_id, session_id, *, force):
         case = self._reconcile_send(self._case(task_id, session_id))
         if not case['thread_id']:

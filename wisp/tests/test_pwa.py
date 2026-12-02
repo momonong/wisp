@@ -71,6 +71,8 @@ class PwaTests(unittest.TestCase):
         self.assertEqual(html.count('rel="apple-touch-icon"'), 1)
         self.assertIn('href="./assets/wisp-icon-180.png"', html)
         self.assertIn('rel="manifest" href="./assets/wisp-manifest.webmanifest"', html)
+        self.assertIn('name="wisp-push-worker" content="./wisp-service-worker.js"', html)
+        self.assertTrue((self.destination / 'wisp-service-worker.js').is_file())
         manifest = json.loads((self.destination / 'assets/wisp-manifest.webmanifest').read_text(encoding='utf-8'))
         self.assertEqual(manifest['name'], 'Wisp')
         self.assertEqual(manifest['display'], 'standalone')

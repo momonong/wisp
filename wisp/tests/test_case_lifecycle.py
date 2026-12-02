@@ -53,6 +53,70 @@ class CaseLifecycleTests(unittest.TestCase):
             self.cases.start(TASK, 'local-unrelated', VENDOR, 'Wrong chat', 'Wrong scope')
         self.assertEqual(self.tasks.load(TASK, SESSION)['status'], 'TERMINATION_UNKNOWN')
 
+    def test_waiting_label_is_scoped_to_the_latest_receipt_and_is_idempotent(self):
+        waiting = self.bind()
+        label = '等待維修窗口確認'
+        self.current += 100
+        with self.assertRaisesRegex(ValueError, 'CASE_NOT_FOUND'):
+            self.cases.set_waiting_label(TASK, 'other-chat', sent_message_id='sent1', label=label)
+        with self.assertRaisesRegex(ValueError, 'CASE_WAITING_LABEL_CONFLICT'):
+            self.cases.set_waiting_label(TASK, SESSION, sent_message_id='sent0', label=label)
+        self.assertEqual(self.cases.get(TASK, SESSION), waiting)
+
+        claim = self.cases.claim_check(TASK, SESSION, force=True)
+
+        def label_current_receipt(_):
+            return self.cases.set_waiting_label(TASK, SESSION, sent_message_id='sent1', label=label)
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            first, repeated = executor.map(label_current_receipt, range(2))
+        self.assertEqual(first, repeated)
+        self.assertEqual(first['version'], waiting['version'] + 1)
+        self.assertEqual(first['waiting_label'], label)
+        self.assertEqual(first['updated_at'], waiting['updated_at'])
+        self.assertEqual(first['next_check_at'], waiting['next_check_at'])
+        self.assertEqual(case_lifecycle.CaseStore.read_session(self.tasks.db, SESSION), first)
+
+        checked = self.cases.finish_check(TASK, SESSION, claim)
+        self.assertEqual(checked['waiting_label'], label)
+        self.assertEqual(checked['version'], first['version'])
+
+    def test_waiting_label_does_not_carry_over_to_new_mail_or_the_next_send(self):
+        self.bind()
+        label = '等待維修窗口確認'
+        self.cases.set_waiting_label(TASK, SESSION, sent_message_id='sent1', label=label)
+        replied = self.inbound()
+        self.assertEqual(replied['lifecycle_state'], 'ACTION_REQUIRED_USER')
+        self.assertNotIn('waiting_label', replied)
+        with self.assertRaisesRegex(ValueError, 'CASE_WAITING_LABEL_CONFLICT'):
+            self.cases.set_waiting_label(TASK, SESSION, sent_message_id='sent1', label=label)
+
+        draft = replied['draft']
+        self.cases.claim_send(TASK, SESSION, draft['id'], draft['version'])
+        sent = self.cases.finish_send(TASK, SESSION, draft['id'], draft['version'],
+                                      account=ACCOUNT, thread_id='vendor-thread', message_id='sent2')
+        self.assertEqual(sent['lifecycle_state'], 'WAITING_EXTERNAL')
+        self.assertNotIn('waiting_label', sent)
+        with self.assertRaisesRegex(ValueError, 'CASE_WAITING_LABEL_CONFLICT'):
+            self.cases.set_waiting_label(TASK, SESSION, sent_message_id='sent1', label=label)
+        self.assertEqual(self.cases.get(TASK, SESSION), sent)
+
+    def test_waiting_label_is_removed_on_resolution(self):
+        self.bind()
+        waiting = self.cases.set_waiting_label(TASK, SESSION, sent_message_id='sent1', label='等候處理')
+        resolved = self.cases.resolve(TASK, SESSION, expected_version=waiting['version'])
+        self.assertEqual(resolved['lifecycle_state'], 'RESOLVED')
+        self.assertNotIn('waiting_label', resolved)
+        with self.assertRaisesRegex(ValueError, 'CASE_WAITING_LABEL_CONFLICT'):
+            self.cases.set_waiting_label(TASK, SESSION, sent_message_id='sent1', label='等候處理')
+
+    def test_waiting_label_accepts_only_short_printable_single_line_text(self):
+        waiting = self.bind()
+        for value in (None, '', '  ', '等' * 121, '第一行\n第二行', '帶有\u2028段落', '控制\0字元'):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'CASE_WAITING_LABEL_INVALID'):
+                self.cases.set_waiting_label(TASK, SESSION, sent_message_id='sent1', label=value)
+        self.assertEqual(self.cases.get(TASK, SESSION), waiting)
+
     def test_original_conversation_cannot_ambiguously_point_to_two_cases(self):
         self.bind()
         self.tasks.create({'objective_id': 'another', 'session_id': SESSION, 'status': 'APPLIED'})

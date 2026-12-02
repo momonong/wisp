@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import secrets
 import shlex
+from ssl import SSLCertVerificationError
 import sys
 import tempfile
 import time
@@ -24,15 +25,16 @@ import webbrowser
 SCOPES = ('https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/gmail.send')
 TOKEN_URL = 'https://oauth2.googleapis.com/token'
 GMAIL_URL = 'https://gmail.googleapis.com/gmail/v1'
-READ_PATH = re.compile(r'/users/me/(?:profile|threads(?:/[A-Za-z0-9_-]+)?|messages/[A-Za-z0-9_-]+/attachments/[A-Za-z0-9_-]+)')
+READ_PATH = re.compile(r'/users/me/(?:profile|threads(?:/[A-Za-z0-9_-]+)?|messages/[A-Za-z0-9_-]+(?:/attachments/[A-Za-z0-9_-]+)?)')
 
 
 class GmailRequestError(ValueError):
-    def __init__(self, message, *, status_code=None, dispatched=False, reauthorize=False):
+    def __init__(self, message, *, status_code=None, dispatched=False, reauthorize=False, retryable=False):
         super().__init__(message)
         self.status_code = status_code
         self.dispatched = dispatched
         self.reauthorize = reauthorize
+        self.retryable = retryable
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -231,6 +233,18 @@ class GmailClient:
         request = Request(GMAIL_URL + relative, method=method,
                           data=json.dumps(body).encode() if send else None,
                           headers={'Authorization':'Bearer '+token,'Content-Type':'application/json','Accept':'application/json'})
+        # Only repeat idempotent Gmail reads with the same credential. A
+        # timed-out or failed send can already be in Sent and is never repeated.
+        attempts = 3 if read else 1
+        for attempt in range(attempts):
+            try:
+                return self._request_once(request, token)
+            except GmailRequestError as error:
+                if (attempt + 1 == attempts or not error.retryable):
+                    raise
+                time.sleep(0.2 * (attempt + 1))
+
+    def _request_once(self, request, token):
         try:
             with self.opener.open(request, timeout=25) as response:
                 raw = response.read(12 * 1024 * 1024 + 1)
@@ -254,10 +268,17 @@ class GmailClient:
                 except (ValueError, OSError):
                     raise GmailRequestError('Gmail 拒絕這份授權。請檢查授權檔權限後重新登入。',
                                             status_code=code, dispatched=True) from None
-            raise GmailRequestError(f'Gmail API 回應 HTTP {code}。', status_code=code, dispatched=True) from None
+            raise GmailRequestError(f'Gmail API 回應 HTTP {code}。', status_code=code, dispatched=True,
+                                    retryable=code in (500, 502, 503, 504)) from None
         except GmailRequestError:
             raise
-        except (ValueError, OSError, URLError, HTTPException):
+        except (OSError, HTTPException) as error:
+            # Retrying an invalid certificate cannot succeed and risks hiding a
+            # configuration error. The same rule also covers urllib wrapping it.
+            reason = error.reason if isinstance(error, URLError) else error
+            raise GmailRequestError('未能確認 Gmail API 回應。', dispatched=True,
+                                    retryable=not isinstance(reason, SSLCertVerificationError)) from None
+        except ValueError:
             raise GmailRequestError('未能確認 Gmail API 回應。', dispatched=True) from None
 
 

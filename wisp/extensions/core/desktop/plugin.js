@@ -52,6 +52,57 @@ export function currentScope(){
   return {session,profile,owner,epoch,connection,ownerConnection,
     key:JSON.stringify([session,profile,owner,epoch,connection,ownerConnection])};
 }
+function transientReadError(error){
+  const message = String(error?.message ?? '');
+  const prefix = message.match(/^(?:HTTP\s+)?([1-5]\d\d)(?=[:\s]|$)/i);
+  const status = error?.status ?? error?.statusCode ?? (prefix ? Number(prefix[1]) : undefined);
+  if(status !== undefined){
+    if(message.includes('GMAIL_CONFIG_UNAVAILABLE'))return false;
+    return [408,429,502,503,504].includes(status);
+  }
+  if(['TimeoutError','AbortError'].includes(error?.name))return true;
+  return /^(?:Failed to fetch|Load failed|fetch failed|NetworkError when attempting to fetch resource\.?|net::ERR_(?:CONNECTION_RESET|CONNECTION_REFUSED|TIMED_OUT|NETWORK_CHANGED))$/i.test(message);
+}
+
+// A retry goes to the SDK's current connection. Keep its original scope and
+// drop it after any mutation. Document/approval reads always need independent
+// snapshots, even when a background poll of the very same path is in flight.
+export function gatewayReads(ctx, wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))){
+  const pending = new Map();
+  let generation = 0;
+  function invalidate(){
+    generation++;
+    pending.clear();
+  }
+  return async function request(path, options){
+    const method = String(options?.method ?? 'GET').toUpperCase();
+    if(method !== 'GET'){
+      invalidate();
+      try { return await ctx.rest(path, options); }
+      finally { invalidate(); }
+    }
+    if(options && Object.keys(options).some(key=>key !== 'method'))return ctx.rest(path, options);
+    const share = path === '/case-notifications';
+    const scopeKey = share || path === '/case-push' ? caseNoticeScope : () => currentScope().key;
+    const scope = scopeKey();
+    const revision = generation;
+    if(share && pending.has(scope))return pending.get(scope);
+    async function read(){
+      for(let attempt=0;;attempt++){
+        try { return await ctx.rest(path, options); }
+        catch(error){
+          if(attempt >= 2 || !transientReadError(error))throw error;
+          await wait(400 * (2 ** attempt) * (1 + Math.random()/4));
+          if(scopeKey() !== scope || revision !== generation)throw error;
+        }
+      }
+    }
+    const result = read();
+    if(share)pending.set(scope,result);
+    try { return await result; }
+    finally { if(share && pending.get(scope) === result)pending.delete(scope); }
+  };
+}
 function sameScope(scope){
   return currentScope().key===scope.key && !!scope.session && (scope.profile||'default')===(scope.owner||'default') &&
     (!scope.connection||!scope.ownerConnection||scope.connection===scope.ownerConnection);
@@ -1782,6 +1833,92 @@ function caseNoticeScope(){
   return JSON.stringify([host.state.profile.get(),host.state.connectionId?.get(),gatewayActivationEpoch()]);
 }
 
+const casePushWorker=()=>globalThis.document?.querySelector?.('meta[name="wisp-push-worker"]')?.content;
+const casePushPath='/case-push/subscription';
+
+function casePushKey(value){
+  return Uint8Array.from(atob(value.replaceAll('-','+').replaceAll('_','/')),char=>char.charCodeAt(0));
+}
+
+function samePushKey(subscription,expected){
+  const actual=new Uint8Array(subscription.options?.applicationServerKey??[]);
+  return actual.length===expected.length&&actual.every((value,index)=>value===expected[index]);
+}
+
+function CasePushPreference({ctx,scope}){
+  const [settings,setSettings]=useState(null),[problem,setProblem]=useState('');
+  const [busy,setBusy]=useState(false),[reload,setReload]=useState(0);
+  const supported=window.isSecureContext&&'serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
+  useEffect(()=>{
+    if(!supported)return;
+    let current=true;
+    const refresh=async()=>{
+      try{
+        const worker=new URL(casePushWorker(),document.baseURI);
+        const base=new URL('./',worker);
+        if(worker.origin!==location.origin)throw new Error();
+        const [registered,config]=await Promise.all([
+          navigator.serviceWorker.register(worker.href,{scope:base.href,updateViaCache:'none'}),
+          ctx.rest('/case-push')
+        ]);
+        const registration=registered.active?registered:await navigator.serviceWorker.ready;
+        if(registration.scope!==base.href||registration.active?.scriptURL!==worker.href)throw new Error();
+        const key=casePushKey(config.public_key);
+        if(key.length!==65||key[0]!==4)throw new Error();
+        const subscription=await registration.pushManager.getSubscription();
+        if(!current||caseNoticeScope()!==scope)return;
+        const mismatch=subscription&&!samePushKey(subscription,key);
+        const enabled=subscription&&!mismatch&&(await ctx.rest(casePushPath,{
+          method:'POST',body:{endpoint:subscription.endpoint}
+        })).enabled===true;
+        if(current&&caseNoticeScope()===scope)setSettings({registration,key,subscription,mismatch,enabled,repair:Boolean(subscription&&!enabled)});
+      }catch{
+        if(current&&caseNoticeScope()===scope)setProblem('裝置通知暫時無法設定。');
+      }
+    };
+    void refresh();
+    return()=>{current=false;};
+  },[ctx,scope,supported,reload]);
+  if(!supported)return h('p',{style:muted},'iPad 請把 Wisp 加到主畫面，再從主畫面開啟。桌面請使用支援 Web Push 的瀏覽器。');
+  const toggle=async()=>{
+    if(!settings||busy||settings.mismatch||caseNoticeScope()!==scope)return;
+    const {registration,key,enabled}=settings;
+    let {subscription}=settings;
+    setBusy(true);setProblem('');
+    try{
+      if(enabled){
+        await ctx.rest(casePushPath,{method:'DELETE',body:{endpoint:subscription.endpoint}});
+        if(caseNoticeScope()===scope)setSettings({...settings,enabled:false});
+        await subscription.unsubscribe();
+        subscription=null;
+      }else{
+        if(settings.repair){
+          await subscription.unsubscribe();
+          subscription=null;
+        }
+        // Safari ties the permission prompt to this click; prepare the keys and
+        // worker in advance so subscribe runs before any network await.
+        subscription??=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
+        if(caseNoticeScope()!==scope)return;
+        setSettings({...settings,subscription,enabled:false,repair:false});
+        await ctx.rest(casePushPath,{method:'PUT',body:subscription.toJSON()});
+      }
+      if(caseNoticeScope()===scope)setSettings({...settings,subscription,enabled:!enabled,repair:false});
+    }catch{
+      if(caseNoticeScope()!==scope)return;
+      setProblem(Notification.permission==='denied'?'通知權限已關閉，請在裝置或瀏覽器設定開啟。':
+        '裝置通知操作未完成。iPad 請從主畫面開啟 Wisp 後再試。');
+    }finally{if(caseNoticeScope()===scope)setBusy(false);}
+  };
+  return h('div',{style:{marginTop:'8px'}},
+    settings?.mismatch?h('p',{style:muted},'這個裝置已綁定另一組通知金鑰。請在原 Wisp 關閉通知，或清除此網站的通知設定後重試。'):
+      h(Button,{variant:'ghost',size:'sm',disabled:busy||(!settings&&!problem)||(!settings?.enabled&&Notification.permission==='denied'),
+        onClick:settings?toggle:()=>{setProblem('');setReload(value=>value+1);}},
+        settings?.enabled?'關閉此裝置通知':settings||!problem?'開啟此裝置通知':'重新載入通知設定'),
+    Notification.permission==='denied'&&!settings?.enabled&&!problem&&h('p',{style:muted},'請先在裝置或瀏覽器設定開啟通知權限。'),
+    problem&&h('p',{role:'status',style:muted},problem));
+}
+
 function CaseNotices({ctx}){
   const profile=useValue(host.state.profile);
   if(host.state.connectionId)useValue(host.state.connectionId);
@@ -1805,7 +1942,10 @@ function CaseNotices({ctx}){
     return()=>{active=false;clearInterval(timer);};
   },[ctx,scope]);
   const data=snapshot?.scope===scope?snapshot.data:null;
-  if(!data?.count)return null;
+  const push=Boolean(casePushWorker());
+  const count=data?.count??0;
+  if(!count&&!push)return null;
+  const title=count?'案件待辦 '+count:'案件通知';
   const open=opened===scope;
   const choose=async item=>{
     if(caseNoticeScope()!==scope)return;
@@ -1822,18 +1962,19 @@ function CaseNotices({ctx}){
   return h(Popover,{open,onOpenChange:visible=>{
     if(caseNoticeScope()===scope){setOpened(visible?scope:null);setError(null);}
   }},
-    h(PopoverTrigger,{asChild:true},h(Button,{size:'sm',variant:'ghost','aria-label':'案件待辦 '+data.count,
+    h(PopoverTrigger,{asChild:true},h(Button,{size:'sm',variant:'ghost','aria-label':title,
       style:{...workflowStyle,whiteSpace:'nowrap',WebkitAppRegion:'no-drag'}},
-      h('span',{role:'status','aria-live':'polite'},'案件待辦 '+data.count))),
+      h('span',{role:'status','aria-live':'polite'},title))),
     open&&h(PopoverContent,{align:'start', 'aria-label':'案件待辦',
       style:{...workflowStyle,width:'min(20rem, calc(100vw - 2rem))',maxHeight:'55vh',overflow:'auto'}},
-      h('ul',{style:{padding:0,margin:0,listStyle:'none'}},...data.pending.map(item=>
+      h('ul',{style:{padding:0,margin:0,listStyle:'none'}},...(data?.pending??[]).map(item=>
         h('li',{key:item.task_id},h(Button,{variant:'ghost',onClick:()=>choose(item),
           style:{width:'100%',height:'auto',minHeight:'44px',display:'flex',alignItems:'flex-start',flexDirection:'column',
             justifyContent:'center',whiteSpace:'normal',padding:'6px 8px'}},
           h('span',null,noticeLabels[item.kind]??'案件待確認'),
           h('span',{style:muted},caseTime('待辦時間',item.occurred_at)))))),
-      data.count>data.pending.length&&h('p',{style:muted},'顯示最近的 ',data.pending.length,' 件待辦。'),
+      data&&data.count>data.pending.length&&h('p',{style:muted},'顯示最近的 ',data.pending.length,' 件待辦。'),
+      push&&h(CasePushPreference,{key:scope,ctx,scope}),
       error===scope&&h('p',{role:'alert'},'無法開啟原對話，請再試一次。')));
 }
 
@@ -1847,6 +1988,16 @@ function caseErrorMessage(error){
   return '操作暫時無法完成。請核對案件現況後再試。';
 }
 
+function caseReceiptMessage(receipt){
+  if(receipt?.status==='VERIFIED'&&receipt.source==='gmail-oauth'&&Number.isInteger(receipt.draft_version))
+    return `Gmail 已核對第 ${receipt.draft_version} 版寄件收據。`;
+  if(receipt?.status==='PENDING')return 'Gmail 寄送結果仍待確認。';
+  if(receipt?.status==='MISMATCH')return 'Gmail 寄件證據與核定草稿不符，請核對原信串。';
+  if(receipt?.status==='NO_NATIVE_RECEIPT')return '尚無可核對的原生 Gmail 寄件收據。';
+  if(receipt?.status==='NOT_SENT')return '目前沒有可核對的寄件結果。';
+  return '暫時無法讀取 Gmail 寄件收據。';
+}
+
 function caseField(label,element){
   return h('label',{style:{display:'block',marginBlock:'8px'}},
     h('span',{style:{display:'block',fontWeight:600,marginBottom:'4px'}},label),element);
@@ -1858,6 +2009,7 @@ function CaseWorkflow({ctx,taskId,sessionId,canStart=false,banner=false,inTask=f
   const enabled=sameScope(scope)&&(!sessionId||sessionId===scope.session);
   const [record,setRecord]=useState(null),[feedback,setFeedback]=useState(null),[pending,setPending]=useState(null);
   const [intent,setIntent]=useState(null),[expanded,setExpanded]=useState(null);
+  const [receipt,setReceipt]=useState(null);
   const version=useRef(0),request=useRef(null);
   const valid=value=>value===null||(value?.session_id===scope.session&&
     caseTaskId.test(value.task_id??'')&&(!taskId||value.task_id===taskId));
@@ -1938,7 +2090,25 @@ function CaseWorkflow({ctx,taskId,sessionId,canStart=false,banner=false,inTask=f
         control('取消',()=>setIntent(null),{disabled:!!busy})));
   }
   const checkingReceipt=current.next_action==='CHECK_SEND_RECEIPT';
-  const status=checkingReceipt?'寄送結果待確認':caseStates[current.lifecycle_state]??'案件現況待確認';
+  const receiptKey=JSON.stringify([key,current.sent_message_id,
+    ['SENDING','SEND_UNKNOWN'].includes(draft?.status)?draft.id:null]);
+  const receiptMessage=receipt?.key===receiptKey?receipt.text:null;
+  const checkReceipt=async()=>{
+    if(request.current?.key===key||!sameScope(scope))return;
+    const token={key,action:'receipt'};
+    request.current=token;version.current++;setPending(token);setReceipt(null);
+    try{
+      const response=await ctx.rest('/cases/'+current.task_id+'/send-receipt?session_id='+encodeURIComponent(scope.session));
+      if(sameScope(scope)&&request.current===token)
+        setReceipt({key:receiptKey,text:caseReceiptMessage(response?.receipt)});
+    }catch{
+      if(sameScope(scope)&&request.current===token)setReceipt({key:receiptKey,text:caseReceiptMessage(null)});
+    }finally{
+      if(request.current===token){request.current=null;setPending(null);}
+    }
+  };
+  const waitingLabel=current.lifecycle_state==='WAITING_EXTERNAL'&&current.waiting_label;
+  const status=checkingReceipt?'寄送結果待確認':waitingLabel||(caseStates[current.lifecycle_state]??'案件現況待確認');
   const next=caseActions[current.next_action]??'請核對案件紀錄。';
   const open=expanded===key;
   if(banner&&!open)return h('section',{'aria-label':'案件現況',style:{...workflowStyle,...wrap,
@@ -2001,6 +2171,10 @@ function CaseWorkflow({ctx,taskId,sessionId,canStart=false,banner=false,inTask=f
         draft.status==='DRAFT'&&control('檢閱並寄出',()=>choose('send'),{primary:!needsDetails,disabled:!!busy||needsDetails}),
         control('修改草稿',()=>choose('edit',{body:draft.body}),{primary:needsDetails,disabled:!!busy}),
         draft.alternate_body&&control('改用先確認收到的回覆',()=>choose('edit',{body:draft.alternate_body}),{disabled:!!busy}))),
+    (current.sent_message_id||checkingReceipt)&&h('div',{style:{marginTop:'8px'}},
+      control(pending?.action==='receipt'?'正在核對寄件收據…':'核對 Gmail 寄件收據',checkReceipt,
+        {variant:'ghost',disabled:!!busy}),
+      receiptMessage&&h('p',{role:'status',style:muted},receiptMessage)),
     current.lifecycle_state!=='RESOLVED'&&h('div',{style:actionsRow},
       (current.thread_id||checkingReceipt)&&control(pending?.action==='check'?'正在查信…':
         checkingReceipt?'核對是否已寄出':'立即檢查最新來信',()=>act('check'),{disabled:!!busy}),
@@ -2296,7 +2470,8 @@ function MemoryManager({ctx}){
 
 export default {
   id:'wisp-core',name:'Wisp 開發流程',defaultEnabled:false,
-  register(ctx){
+  register(original){
+    const ctx=Object.create(original,{rest:{value:gatewayReads(original)}});
     const openWorkspace=workspaceOpener(ctx);
     if(!openWorkspace)ctx.register({id:'workflow',area:'panes',title:'Wisp 任務',data:{placement:'right',width:'380px'},render:()=>h(Workflow,{ctx})});
     ctx.register({id:'task-card',area:TRANSCRIPT_DIRECTIVE_AREA,data:{name:'wisp-task',render:({attrs,sessionId})=>

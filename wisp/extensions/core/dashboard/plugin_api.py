@@ -30,10 +30,12 @@ def private_response(response: Response):
     response.headers['Cache-Control'] = 'private, no-store'
 
 
-router = APIRouter(dependencies=[Depends(private_response)])
+case_push_api = importlib.import_module(name + '.case_push_api')
+router = APIRouter(dependencies=[Depends(private_response)], lifespan=case_push_api.lifespan(root))
 memory_api.mount(router, lambda: get_service())
 workspace_picker_api.mount(router, lambda: get_service())
 importlib.import_module(name + '.case_api').mount(router, lambda: get_service())
+case_push_api.mount(router, lambda: get_service().store, plugin_root=root)
 
 
 @router.get('/overview')

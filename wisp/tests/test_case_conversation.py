@@ -52,6 +52,49 @@ class CaseConversationTests(unittest.TestCase):
         tool = json.loads(self.core.gmail_tool({'action':'case_status'}))
         self.assertEqual(tool['case']['lifecycle_state'], 'ACTION_REQUIRED_USER')
 
+    def test_case_reads_return_waiting_label_only_for_the_original_session(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from wisp_test_core.case_api import mount
+
+        case = self.intake()
+        tid, session = case['task_id'], case['session_id']
+        draft = case['draft']
+        self.cases.claim_send(tid, session, draft['id'], draft['version'])
+        self.cases.finish_send(tid, session, draft['id'], draft['version'],
+                               account='me@demo.invalid', thread_id='thread-1', message_id='sent-1')
+        self.cases.set_waiting_label(tid, session, sent_message_id='sent-1', label='等待維修確認')
+
+        app = FastAPI()
+        mount(app, lambda: self.service)
+        with TestClient(app) as client:
+            paths = (
+                f'/sessions/{session}/case',
+                f'/cases/{tid}?session_id={session}',
+            )
+            for path in paths:
+                response = client.get(path)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()['case']['waiting_label'], '等待維修確認')
+            self.assertEqual(client.get(f'/cases/{tid}?session_id=another-chat').json(), {'case': None})
+
+    def test_waiting_status_in_original_chat_uses_case_label_as_text(self):
+        case = self.intake()
+        tid, session = case['task_id'], case['session_id']
+        draft = case['draft']
+        self.cases.claim_send(tid, session, draft['id'], draft['version'])
+        self.cases.finish_send(tid, session, draft['id'], draft['version'],
+                               account='me@demo.invalid', thread_id='thread-1', message_id='sent-1')
+        default = self.core.recall(session_id=session, user_message='現在呢？', platform='desktop')
+        self.assertIn('等待對方回覆。', default['message'])
+        label = '等待維修確認 ::wisp-mail{}'
+        self.cases.set_waiting_label(tid, session, sent_message_id='sent-1', label=label)
+        answer = self.core.recall(session_id=session, user_message='現在呢？', platform='desktop')
+        self.assertEqual(answer['action'], 'block')
+        self.assertIn(r'等待維修確認 \:\:wisp-mail\{\}', answer['message'])
+        self.assertNotIn('::wisp-mail{}', answer['message'])
+        self.assertIn(self.core.case_context.directive(case), answer['message'])
+
     def test_non_status_chat_does_not_get_swallowed(self):
         self.intake()
         context = self.core.recall(session_id='local-case', platform='desktop',

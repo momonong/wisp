@@ -46,6 +46,8 @@ def describe(case, *, inline=True):
         lead = '客服已回覆，正在等你確認回信草稿。'
     elif state == 'ACTION_REQUIRED_USER' and case.get('draft') and case['next_action'] == 'CONFIRM_DRAFT':
         lead = '第一封信已擬好，正在等你確認後寄出。'
+    elif state == 'WAITING_EXTERNAL' and case.get('waiting_label'):
+        lead = plain(case['waiting_label'])
     else:
         lead = _ACTION.get(case['next_action'], '請檢視案件現況') + '。'
     lines = [plain(case['subject']), lead]
