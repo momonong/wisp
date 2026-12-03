@@ -8,6 +8,7 @@ import sqlite3
 import time
 from uuid import uuid4
 
+from . import case_advocacy
 from .case_schedule import next_check
 from .store import Store
 
@@ -303,6 +304,38 @@ class CaseStore:
             self._save(conn, case)
         return _public(case)
 
+    def revise_advocacy(self, task_id, session_id, draft_id, version, facts):
+        """Apply facts confirmed on the original card without granting send authority."""
+        facts = case_advocacy.checked_facts(facts)
+        with self.store.connection() as conn:
+            case = self._load(conn, task_id, session_id)
+            self._open(case)
+            draft = self._current_draft(case, draft_id, version)
+            inbound = case['latest_inbound']
+            if (draft['status'] not in {'DRAFT', 'SEND_REJECTED'} or not inbound
+                    or draft['parent_message_id'] != inbound['id']):
+                raise ValueError('CASE_DRAFT_NOT_EDITABLE')
+            evidence = {'source':'user', 'message_id':inbound['id'], 'facts':facts} if facts else None
+            advice = case_advocacy.recommend(inbound, evidence, case['questions'])
+            updated = dict(draft)
+            if advice:
+                updated.update(advice)
+                updated.pop('alternate_body', None)
+            elif updated.pop('advocacy', None):
+                from .case_mail import suggest_reply
+                updated['body'], _, alternative = suggest_reply(inbound['body'])
+                if alternative:
+                    updated['alternate_body'] = alternative
+            if evidence != case.get('advocacy_evidence') or updated != draft:
+                if evidence:
+                    case['advocacy_evidence'] = evidence
+                else:
+                    case.pop('advocacy_evidence', None)
+                updated.update(version=version + 1, status='DRAFT', error=None)
+                case.update(draft=updated, updated_at=self.clock())
+                self._save(conn, case)
+        return _public(case)
+
     def claim_send(self, task_id, session_id, draft_id, version):
         with self.store.connection() as conn:
             case = self._load(conn, task_id, session_id)
@@ -489,9 +522,13 @@ class CaseStore:
             raise ValueError('CASE_INBOUND_PARENT_MISMATCH')
         if not isinstance(questions, list) or len(questions) > 25:
             raise ValueError('CASE_QUESTIONS_INVALID')
-        suggestion = _draft(case, draft_body, latest['id'])
+        questions = [_text(question, 1500, 'CASE_QUESTIONS_INVALID') for question in questions]
+        advice = case_advocacy.recommend(latest, case.get('advocacy_evidence'), questions)
+        suggestion = _draft(case, advice['body'] if advice else draft_body, latest['id'])
         suggestion['subject'] = latest['subject']
-        if alternate_body is not None:
+        if advice:
+            suggestion['advocacy'] = advice['advocacy']
+        elif alternate_body is not None:
             suggestion['alternate_body'] = _body(alternate_body)
         if draft and draft['status'] in {'DRAFT', 'SEND_REJECTED'} and draft['version'] > 1:
             archived = {**draft, 'superseded_by_message_id': latest['id'], 'superseded_at': now}
@@ -499,7 +536,7 @@ class CaseStore:
                          (task_id, draft['id'], json.dumps(archived, ensure_ascii=False)))
         case.update(lifecycle_state=ACTION_REQUIRED_USER, next_action='CONFIRM_DRAFT',
                     latest_inbound=latest, draft=suggestion,
-                    questions=[_text(question, 1500, 'CASE_QUESTIONS_INVALID') for question in questions],
+                    questions=questions,
                     updated_at=now)
         self._save(conn, case, notice='REPLY_RECEIVED')
 

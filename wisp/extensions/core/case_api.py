@@ -38,6 +38,20 @@ class Edit(DraftVersion):
     body: str = Field(min_length=1, max_length=32000)
 
 
+class ConfirmedFacts(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    item: str = Field(default='', max_length=80)
+    months: str = Field(default='', max_length=16)
+    no_pull: bool = False
+    separation: bool = False
+    other_faults: str = Field(default='', max_length=240)
+    fee_limit_twd: int | None = Field(default=None, ge=0, le=100000000)
+
+
+class ReviseAdvocacy(DraftVersion):
+    facts: ConfirmedFacts
+
+
 def call(operation, *args):
     try:
         return operation(*args)
@@ -98,6 +112,11 @@ def mount(router, service_factory):
     def edit(task_id: str, body: Edit):
         return result(lambda: runtime.get_case_mail_service(service_factory()).edit_draft(
             task_id, body.session_id, body.draft_id, body.version, body.body))
+
+    @router.post('/cases/{task_id}/advocacy')
+    def advocacy(task_id: str, body: ReviseAdvocacy):
+        return result(lambda: runtime.get_case_store(service_factory()).revise_advocacy(
+            task_id, body.session_id, body.draft_id, body.version, body.facts.model_dump()))
 
     @router.post('/cases/{task_id}/send')
     def send(task_id: str, body: DraftVersion):

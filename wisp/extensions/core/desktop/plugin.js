@@ -1980,6 +1980,8 @@ function CaseNotices({ctx}){
 
 function caseErrorMessage(error){
   const code=String(error?.message??error);
+  if(code.includes('CASE_ADVOCACY_DURATION_INVALID'))return '請用整數月數或由小到大的範圍，例如 1–2。';
+  if(code.includes('CASE_ADVOCACY_ITEM_REQUIRED'))return '請指明這些事實對應的品項。';
   if(code.includes('CASE_DRAFT_NEEDS_DETAILS'))return '請先修改草稿，把待補的資料填寫完整。';
   if(code.includes('CASE_SESSION_ALREADY_BOUND'))return '這個對話已有客服案件，可從輸入框上方查看。';
   if(/AUTH|OAUTH|GMAIL_NOT_READY|TOKEN|MISSING_CLIENT/i.test(code))return '請先在 Wisp Gmail 完成信箱授權。';
@@ -2001,6 +2003,21 @@ function caseReceiptMessage(receipt){
 function caseField(label,element){
   return h('label',{style:{display:'block',marginBlock:'8px'}},
     h('span',{style:{display:'block',fontWeight:600,marginBottom:'4px'}},label),element);
+}
+
+function advocacyFields(facts,change,busy){
+  const field=(name,label,attrs={})=>caseField(label,h('input',{name,style:caseInput,
+    value:facts[name]??'',disabled:busy,...attrs,onChange:e=>change(name,e.target.value)}));
+  const check=(name,label)=>h('label',{style:{display:'block',marginBlock:'6px'}},
+    h('input',{type:'checkbox',name,checked:!!facts[name],disabled:busy,
+      onChange:e=>change(name,e.target.checked)}),' ',label);
+  return h('fieldset',{style:{marginBlock:'10px',padding:'8px 12px',border:'1px solid var(--ui-stroke-secondary)'}},
+    h('legend',null,'我能確認的事實'),
+    field('item','對應品項',{maxLength:80,autoFocus:true}),
+    field('months','實際使用月數',{maxLength:16,placeholder:'例如 1–2'}),
+    check('no_pull','使用期間沒有外力拉扯'),check('separation','觀察到接頭與本體分離'),
+    field('other_faults','同一案件的其他故障',{maxLength:240}),
+    field('fee_limit_twd','可接受的維修費上限（新臺幣，僅供比對）',{type:'number',min:0,max:100000000,step:1}));
 }
 
 function CaseWorkflow({ctx,taskId,sessionId,canStart=false,banner=false,inTask=false}){
@@ -2062,6 +2079,8 @@ function CaseWorkflow({ctx,taskId,sessionId,canStart=false,banner=false,inTask=f
           setFeedback({key,kind:'success',text:checked||reconciled?'查信紀錄已更新。':'查信紀錄尚未更新，請稍候或再查一次。'});
         }
         if(action==='edit')setFeedback({key,kind:'success',text:'草稿已保存。'});
+        if(action==='advocacy')setFeedback({key,kind:'success',text:latest.draft?.advocacy?
+          '草稿已依案件事實更新，請檢閱。':'案件事實已核對，保留目前回覆供檢閱。'});
       }
     }catch(error){
       if(sameScope(scope)&&request.current===token)setFeedback({key,kind:'action',text:caseErrorMessage(error)});
@@ -2122,6 +2141,7 @@ function CaseWorkflow({ctx,taskId,sessionId,canStart=false,banner=false,inTask=f
   const canEdit=current.lifecycle_state==='ACTION_REQUIRED_USER'&&draft&&canEditMail(draft);
   const needsDetails=canEdit&&/〔請補充〕|【(?:使用情境|請填[^】\r\n]*)】/.test(draft.body);
   const editing=canEdit&&operation?.kind==='edit';
+  const revising=canEdit&&operation?.kind==='advocacy';
   const confirming=draft?.status==='DRAFT'&&operation?.kind==='send'&&!needsDetails;
   const canResolve=current.lifecycle_state!=='ACTION_REQUIRED_ASSISTANT'&&Number.isInteger(current.version);
   const resolving=operation?.kind==='resolve'&&operation.caseVersion===current.version;
@@ -2150,12 +2170,23 @@ function CaseWorkflow({ctx,taskId,sessionId,canStart=false,banner=false,inTask=f
     draft&&h('section',{'aria-label':'案件草稿',style:{marginTop:'12px',padding:'12px',borderRadius:'8px',
       background:'var(--ui-bg-secondary)'}},
       h('strong',null,current.thread_id?'回覆草稿':'寄件草稿'),
+      draft.advocacy?.summary&&h('p',{style:{marginBlock:'6px'}},draft.advocacy.summary),
       draft.recipient&&h('p',{style:{...muted,margin:'3px 0 8px'}},'收件人 ',draft.recipient),
       draft.subject&&h('p',{style:{...muted,margin:'3px 0 8px'}},'主旨 ',draft.subject),
       editing?caseField('郵件正文',h(Textarea,{value:operation.body,maxLength:mailBodyLimit,rows:8,disabled:!!busy,autoFocus:true,
         onChange:e=>setIntent({...operation,body:e.target.value}),style:{width:'100%',fontSize:'inherit'}})):
         h('p',{style:{...caseMailText,margin:'8px 0 0'}},draft.body),
       draft.status==='SEND_REJECTED'&&h('p',{role:'alert'},'上次寄送未完成。修改並保存草稿後可重新檢閱。'),
+      revising&&advocacyFields(operation.facts,(field,value)=>
+        setIntent({...operation,facts:{...operation.facts,[field]:value}}),!!busy),
+      revising&&h('div',{style:actionsRow},
+        control('依事實更新草稿',()=>{
+          const facts={...operation.facts};
+          if(facts.fee_limit_twd==='')delete facts.fee_limit_twd;
+          else if(facts.fee_limit_twd!=null)facts.fee_limit_twd=Number(facts.fee_limit_twd);
+          return act('advocacy',{...draftIdentity,facts});
+        },{primary:true,disabled:!!busy}),
+        control('取消',()=>setIntent(null),{disabled:!!busy})),
       editing&&h('div',{style:actionsRow},
         control(busy?'正在保存…':'保存草稿',()=>act('edit',{...draftIdentity,body:operation.body}),
           {primary:true,disabled:!!busy||!operation.body.trim()||operation.body===draft.body}),
@@ -2165,11 +2196,14 @@ function CaseWorkflow({ctx,taskId,sessionId,canStart=false,banner=false,inTask=f
         h('div',{style:actionsRow},
           control(pending?.action==='send'?'正在寄出…':'確認寄出',()=>act('send',draftIdentity),{primary:true,disabled:!!busy}),
           control('取消寄送',()=>setIntent(null),{disabled:!!busy,autoFocus:true}))),
-      canEdit&&!editing&&!confirming&&h('div',{style:actionsRow},
+      canEdit&&!editing&&!confirming&&!revising&&h('div',{style:actionsRow},
         needsDetails&&h('p',{style:{flexBasis:'100%',margin:0}},draft.alternate_body?
           '請先補齊草稿中的資料，或選擇先確認收到。':'請先補齊草稿中的資料。'),
         draft.status==='DRAFT'&&control('檢閱並寄出',()=>choose('send'),{primary:!needsDetails,disabled:!!busy||needsDetails}),
         control('修改草稿',()=>choose('edit',{body:draft.body}),{primary:needsDetails,disabled:!!busy}),
+        incoming&&control('補充已確認的事實',()=>choose('advocacy',{
+          facts:current.advocacy_evidence&&(current.advocacy_evidence.message_id===current.latest_inbound.id||draft.advocacy?.uses_confirmed_facts)?
+            {...current.advocacy_evidence.facts}:{}}),{variant:'ghost',disabled:!!busy}),
         draft.alternate_body&&control('改用先確認收到的回覆',()=>choose('edit',{body:draft.alternate_body}),{disabled:!!busy}))),
     (current.sent_message_id||checkingReceipt)&&h('div',{style:{marginTop:'8px'}},
       control(pending?.action==='receipt'?'正在核對寄件收據…':'核對 Gmail 寄件收據',checkReceipt,

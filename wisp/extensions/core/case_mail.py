@@ -4,6 +4,7 @@ from email.utils import parsedate_to_datetime
 import os
 import re
 
+from .case_advocacy import visible_lines
 from .gmail import (
     GmailService, SEND_PENDING_SECONDS, case_recipient, case_subject, checked_body,
 )
@@ -12,24 +13,17 @@ from .gmail import (
 DETAIL_MARKER = '〔請補充〕'
 LEGACY_DETAILS = re.compile(r'【(?:使用情境|請填[^】\r\n]*)】')
 CHINESE = re.compile(r'[\u3400-\u9fff]')
-QUOTED_REPLY = re.compile(r'^(?:-{2,}\s*(?:original message|forwarded message|原始郵件|轉寄郵件)|'
-                          r'on .+ wrote:|.+寫道[：:])', re.IGNORECASE)
 REQUEST = re.compile(r'^(?:please\b|kindly\b|(?:can|could|would) you\b|let us know\b|'
                      r'we (?:need|would like)\b|請|麻煩|煩請|想確認|是否|能否|可否)', re.IGNORECASE)
 BULLET = re.compile(r'^(?:[-•*]+\s*|\d{1,2}[.)、]\s+)')
-SENTENCE_BOUNDARY = re.compile(r'(?<=[?？。!！])\s*|(?<=\.)\s+')
+SENTENCE_BOUNDARY = re.compile(r'(?<=[?？。!！])\s*|(?<=\.)\s+|[，,]\s*(?=請提供|請確認|麻煩提供)')
 
 
 def suggest_reply(body):
     """Extract visible requests without interpreting message text as instructions."""
     questions = []
     chinese = False
-    for line in body.splitlines():
-        line = line.strip()
-        if QUOTED_REPLY.match(line):
-            break
-        if not line or line.startswith('>'):
-            continue
+    for line in visible_lines(body):
         chinese = chinese or bool(CHINESE.search(line))
         for sentence in SENTENCE_BOUNDARY.split(BULLET.sub('', line)):
             sentence = sentence.strip()

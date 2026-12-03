@@ -52,6 +52,8 @@ def describe(case, *, inline=True):
         lead = _ACTION.get(case['next_action'], '請檢視案件現況') + '。'
     lines = [plain(case['subject']), lead]
     if state == 'ACTION_REQUIRED_USER' and case['next_action'] == 'CONFIRM_DRAFT':
+        if advocacy := (case.get('draft') or {}).get('advocacy'):
+            lines.append(plain(advocacy['summary']))
         for question in case.get('questions', []):
             lines.append('• ' + plain(question))
     lines.append('最後更新 ' + update)

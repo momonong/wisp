@@ -185,6 +185,28 @@ test('the original case asks for the Gmail receipt with a read-only request',asy
   assert.equal(calls.length,2);
 });
 
+test('case facts regenerate a reviewable draft in the original chat without sending it',async()=>{
+  const {mountCase}=await load();
+  const calls=[];
+  const old={...needsReply,latest_inbound:{id:'reply',body:'不予保固。'}};
+  const revised={...old,draft:{...old.draft,version:2,body:'請工程人員檢驗。',advocacy:{summary:'爭取個案免費檢驗與換新'}}};
+  const flow=mountCase({rest:async(path,options)=>{calls.push({path,options});return {case:options?revised:old};}});
+  flow.render();await flow.flush();
+  const open=findButton(flow.render(),'補充已確認的事實');
+  assert(open);open.props.onClick();
+  assert(!findButton(flow.render(),'檢閱並寄出'));
+  const form=flow.render();const item=nodes(form).find(n=>n.props?.name==='item');
+  item.props.onChange({target:{value:'轉接線'}});
+  await findButton(flow.render(),'依事實更新草稿').props.onClick();
+  assert.equal(calls.length,2);
+  assert.equal(calls[1].path,'/cases/'+caseId+'/advocacy');
+  assert.equal(calls[1].options.body.session_id,'chat-a');
+  assert.equal(calls[1].options.body.version,1);
+  assert.equal(calls[1].options.body.facts.item,'轉接線');
+  assert.match(content(flow.render()),/爭取個案免費檢驗與換新/);
+  assert(findButton(flow.render(),'檢閱並寄出'));
+});
+
 test('a reopened case shows the draft and sends only the explicitly confirmed version',async()=>{
   const {mountCase}=await load();
   const calls=[];
