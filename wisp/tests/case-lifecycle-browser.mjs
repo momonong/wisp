@@ -16,6 +16,7 @@ const require = createRequire(import.meta.url);
 const directory = dirname(fileURLToPath(import.meta.url));
 const source = resolve(join(directory, '..', '..'));
 const session = 'wisp-browser-fixture-case';
+const advocacyMode = process.env.WISP_TEST_CASE_ADVOCACY === '1';
 const request = '幫我聯絡杉丘保固，詢問鍵盤接收器失聯怎麼處理。';
 const output = process.env.WISP_TEST_OUTPUT && resolve(process.env.WISP_TEST_OUTPUT);
 const lookup = root => root ? { paths:[root] } : undefined;
@@ -277,17 +278,31 @@ async function verify(profile,javascript) {
     const latest=reread.getByRole('region',{name:'客服案件'});
     await reread.getByRole('article',{name:'Wisp'}).getByText('客服已回覆，正在等你確認回信草稿。',{exact:false}).waitFor();
     await status(latest,'等待你確認');
-    await latest.getByText(/失聯發生在什麼時候/).first().waitFor();
-    await latest.getByText(/更換 USB 插槽/).first().waitFor();
-    await latest.getByRole('region',{name:'案件草稿'}).getByText('回覆草稿',{exact:true}).waitFor();
-    await card(page).last().getByText('排程已到，待查信',{exact:false}).waitFor();
-    await screenshot(reread,'synthetic-next-day-reply-draft');
-    assert(await latest.getByRole('button',{name:'檢閱並寄出'}).isDisabled());
-    await latest.getByRole('button',{name:'改用先確認收到的回覆'}).click();
-    assert.match(await latest.getByRole('textbox',{name:'郵件正文'}).inputValue(),/已收到您的說明/);
-    await latest.getByRole('button',{name:'保存草稿',exact:true}).click();
-    await latest.getByText('草稿已保存。',{exact:true}).waitFor();
-    assert(await latest.getByRole('button',{name:'檢閱並寄出'}).isEnabled());
+    if(advocacyMode){
+      await latest.getByText('爭取個案免費檢驗與換新',{exact:true}).waitFor();
+      await latest.getByRole('button',{name:'補充已確認的事實'}).click();
+      await latest.getByLabel('對應品項').fill('接收器');
+      await latest.getByLabel('實際使用月數').fill('1–2');
+      await latest.getByLabel('使用期間沒有外力拉扯').check();
+      await latest.getByLabel('觀察到接頭與本體分離').check();
+      await latest.getByRole('button',{name:'依事實更新草稿'}).click();
+      await latest.getByText('草稿已依案件事實更新，請檢閱。',{exact:true}).waitFor();
+      await latest.getByText(/我實際使用這項產品約 1–2 個月/).first().waitFor();
+      assert(await latest.getByRole('button',{name:'檢閱並寄出'}).isEnabled());
+      await screenshot(latest,'synthetic-advocacy-draft');
+    }else{
+      await latest.getByText(/失聯發生在什麼時候/).first().waitFor();
+      await latest.getByText(/更換 USB 插槽/).first().waitFor();
+      await latest.getByRole('region',{name:'案件草稿'}).getByText('回覆草稿',{exact:true}).waitFor();
+      await card(page).last().getByText('排程已到，待查信',{exact:false}).waitFor();
+      await screenshot(reread,'synthetic-next-day-reply-draft');
+      assert(await latest.getByRole('button',{name:'檢閱並寄出'}).isDisabled());
+      await latest.getByRole('button',{name:'改用先確認收到的回覆'}).click();
+      assert.match(await latest.getByRole('textbox',{name:'郵件正文'}).inputValue(),/已收到您的說明/);
+      await latest.getByRole('button',{name:'保存草稿',exact:true}).click();
+      await latest.getByText('草稿已保存。',{exact:true}).waitFor();
+      assert(await latest.getByRole('button',{name:'檢閱並寄出'}).isEnabled());
+    }
     await page.setViewportSize({width:390,height:844});
     assert(await latest.evaluate(node=>node.scrollWidth<=node.clientWidth+1),'the original inline case fits a narrow chat');
     assert.equal(await page.locator('aside').count(),0);
@@ -296,6 +311,23 @@ async function verify(profile,javascript) {
     assert.equal(checkpoints.afterRestart.clock-checkpoints.beforeRestart.clock,86400);
     assert.equal(checkpoints.afterRestart.session_id,checkpoints.beforeRestart.session_id);
     assert.equal(checkpoints.afterRestart.send_count,1,'reply drafting never authorizes another send');
+    if(advocacyMode){
+      await browser.close();browser=undefined;
+      await server.close();server=undefined;
+      server=await start(profile);
+      ({browser,page}=await open(chromium,server.origin,javascript,{width:1180,height:900}));
+      await page.getByText(request,{exact:true}).waitFor();
+      const reopened=card(page).last();
+      await reopened.getByText(/我實際使用這項產品約 1–2 個月/).first().waitFor();
+      await status(reopened,'等待你確認');
+      const finalRead=await fetch(server.origin+'/api/plugins/wisp-core/sessions/'+session+'/case');
+      const saved=(await finalRead.json()).case;
+      assert.equal(saved.draft.version,2);
+      assert.equal(saved.draft.status,'DRAFT');
+      checkpoints.afterRevisionReopen=await call(server.origin,'receipt');
+      assert.notEqual(checkpoints.afterRevisionReopen.pid,checkpoints.afterRestart.pid);
+      assert.equal(checkpoints.afterRevisionReopen.send_count,1);
+    }
     if(output)await writeFile(join(output,'synthetic-browser-receipt.json'),JSON.stringify(checkpoints,null,2)+'\n');
     process.stdout.write('PASS isolated Wisp case browser acceptance\n');
   } finally {

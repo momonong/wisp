@@ -30,7 +30,8 @@ INBOUND = 'synthetic-sugi-inbound'
 SUBJECT = '杉丘鍵盤保固詢問'
 INITIAL_REQUEST = '幫我聯絡杉丘保固，詢問鍵盤接收器失聯怎麼處理。'
 INITIAL_DRAFT = '杉丘客服您好，我的鍵盤接收器無法穩定連線。想請問保固檢測的方式，謝謝。'
-REPLY = '您好，請問失聯發生在什麼時候？您是否試過更換 USB 插槽？謝謝。'
+REPLY = ('這個接收器已過保固，無法免費更換。' if os.environ.get('WISP_TEST_CASE_ADVOCACY') == '1'
+         else '您好，請問失聯發生在什麼時候？您是否試過更換 USB 插槽？謝謝。')
 START = datetime(2026, 12, 2, 5, 30, tzinfo=timezone.utc).timestamp()
 
 
@@ -68,7 +69,7 @@ class FixtureMailbox:
         mail = BytesParser(policy=policy.default).parsebytes(urlsafe_b64decode(raw + '=' * (-len(raw) % 4)))
         assert str(mail['To']) == VENDOR
         receipt = {'id': SENT, 'threadId': THREAD, 'message_id': str(mail['Message-ID']),
-                   'body': mail.get_body().get_content().strip(), 'at': self.clock()}
+                   'body': mail.get_body().get_content().strip(), 'raw': raw, 'at': self.clock()}
         state['sent'].append(receipt)
         self.save(state)
         return {'id': SENT, 'threadId': THREAD}
@@ -120,6 +121,10 @@ def provider(mailbox):
                 self.reply(200, {'emailAddress': SENDER})
             elif path == f'{base}/threads/{THREAD}':
                 self.reply(200, mailbox.thread())
+            elif path.startswith(f'{base}/messages/'):
+                message_id = path.rsplit('/', 1)[-1]
+                sent = next(item for item in mailbox.load()['sent'] if item['id'] == message_id)
+                self.reply(200, {'id': message_id, 'threadId': THREAD, 'labelIds': ['SENT'], 'raw': sent['raw']})
             else:
                 self.reply(404, {'error': 'unexpected synthetic GET'})
 
