@@ -69,6 +69,18 @@ class DesktopIconTests(unittest.TestCase):
             self.assertEqual(app_mode.install_desktop(), 0)
             self.assertEqual(self.icon.stat().st_mtime_ns, icon_mtime)
 
+    def test_desktop_upgrade_recognizes_the_ribbon_but_preserves_an_unknown_icon(self):
+        known = '667ff6ce2591c7bbe143d1f4fcea9cdb6a4d434ba4a8e32f404af3dbc6409822'
+        self.icon.parent.mkdir(parents=True)
+        self.icon.write_bytes(b'custom')
+        with self.assertRaises(ValueError):
+            app_mode.install_desktop()
+        self.assertEqual(self.icon.read_bytes(), b'custom')
+        with patch.object(app_mode.hashlib, 'sha256') as digest, redirect_stdout(StringIO()):
+            digest.return_value.hexdigest.return_value = known
+            self.assertEqual(app_mode.install_desktop(), 0)
+        self.assertEqual(self.icon.read_bytes(), self.icon_data)
+
     def test_desktop_icon_upgrade_refuses_a_symlinked_destination_directory(self):
         previous_icon = (PWA / 'wisp-icon-192.png').read_bytes()
         external_directory = self.root / 'external'
