@@ -952,6 +952,18 @@ const deliveryActions=[
 ];
 const findControl=(tree,label)=>nodes(tree).find(node=>node.props['aria-label']===label);
 
+test('a pinned Playbook preference keeps the full revision accessible without filling the card',async()=>{
+  const {mountCard}=await load();
+  const reference='guides/engineering.md:42 · '+'a'.repeat(40);
+  const row={...alignmentPreference,source:{title:'Agent Playbook',date:'2026-12-07',reference}};
+  const task={...baseTask,status:'DRAFT',mode:'focused_goal',spec_ready:true,
+    goal_alignment:{questions:[],preferences:[row],actions:[]}};
+  const tree=mountCard({task,busy:false,act:async()=>{}}).render();
+  assert.ok(content(tree).includes('guides/engineering.md:42 · aaaaaaaa'));
+  assert.ok(!content(tree).includes('a'.repeat(40)));
+  assert.ok(nodes(tree).some(node=>node.props.title===reference));
+});
+
 test('the repo Goal records a future preference in the selected project scope',async()=>{
   const {mountCard}=await load();const actions=[];
   const task={...baseTask,status:'DRAFT',mode:'focused_goal',spec_ready:false,
@@ -1711,6 +1723,12 @@ test('the general transcript saves a preference for this Goal and shows locked e
   findButton(flow.render(),'放棄交付授權編輯').props.onClick();
   assert.equal(findButton(flow.render(),'確認開工').props.disabled,false);
   findControl(tree,'摘要格式').props.onChange({target:{value:'改用條列摘要'}});
+  assert.equal(findButton(flow.render(),'確認開工').props.disabled,true);
+  assert.equal(findControl(flow.render(),'授權合併').props.disabled,true);
+  findButton(flow.render(),'放棄偏好編輯').props.onClick();
+  assert.equal(findButton(flow.render(),'確認開工').props.disabled,false);
+  assert.equal(findControl(flow.render(),'摘要格式').props.value,'兩行摘要');
+  findControl(flow.render(),'摘要格式').props.onChange({target:{value:'改用條列摘要'}});
   await findButton(flow.render(),'只改這次').props.onClick();
   assert.deepEqual(actions,[{session_id:'chat-a',task_id:inlineId,version:3,action:'set_goal_preference',
     goal_preference:{id:'pref-summary',text:'改用條列摘要',mode:'once',scope:'personal'}}]);

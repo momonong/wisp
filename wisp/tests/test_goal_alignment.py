@@ -1,5 +1,7 @@
 """Goal discussion, private sourced defaults and scoped delivery consent."""
+import hashlib
 import importlib.util
+import os
 import json
 from pathlib import Path
 import sys
@@ -56,6 +58,131 @@ class GoalAlignmentTests(unittest.TestCase):
         self.service.settle(task['objective_id'], task['approval_version'], native_session='offline-worker',
                             text='完成合成交付物。', success=True)
         return self.service.snapshot(*self.args(running)[:2])
+
+    def playbook(self):
+        home = self.root.parent / 'codex'
+        env = patch.dict(os.environ, {'CODEX_HOME': str(home)})
+        env.start()
+        self.addCleanup(env.stop)
+        commit = 'a' * 40
+        snapshot = home / 'agent-playbook/versions' / commit
+        (snapshot / 'guides').mkdir(parents=True)
+        (snapshot / 'SOURCE_COMMIT').write_text(commit + '\n')
+        (home / 'AGENTS.md').write_text(f'<!-- agent-playbook guides-commit: {commit} -->\n')
+        doc = snapshot / 'guides/engineering.md'
+        doc.write_text('Do not send this unrelated paragraph.\n- Verify the existing workspace before editing.\n')
+        config = {'verify-worktree': {'playbook': {
+            'commit': commit, 'document': 'guides/engineering.md', 'line': 2,
+            'sha256': hashlib.sha256(doc.read_bytes()).hexdigest(), 'date': '2026-12-07'}}}
+        seed = self.root / 'goal-preferences.json'
+        seed.write_text(json.dumps(config))
+        seed.chmod(0o600)
+        return home, doc, seed
+
+    def repo_goal(self, session, project='project'):
+        repo = self.root.parent / project
+        repo.mkdir(exist_ok=True)
+        (repo / 'app.py').write_text('pass\n')
+        return self.service.propose(session, repo, {
+            'mode':'focused_goal', 'objective':'驗收 Android APK 更新介面，給我看',
+            'provider':CODEX, 'model':'gpt-6.2-sol', 'read_paths':['app.py'], 'allowed_paths':['app.py'],
+            'allowed_commands':[{'id':'check','argv':['python3','-B','app.py']}],
+            'spec':{'fields':{'boundary':'既有專案','scope':'更新入口','approach':'沿用現有安裝器'},
+                    'acceptance':[{'steps':'測試','expected':'成功','command_id':'check'}]}}, alignment=True)
+
+    def test_playbook_excerpt_reaches_planning_and_locked_worker_without_grants(self):
+        from wisp_test_core import memory_context
+        _, doc, _ = self.playbook()
+        card = self.repo_goal('plan')
+        review = card['goal_alignment']
+        row = next(r for r in review['preferences'] if r['id'] == 'verify-worktree')
+        self.assertEqual(row['text'], 'Verify the existing workspace before editing.')
+        self.assertIn('guides/engineering.md:2', row['source']['reference'])
+        self.assertIn('a' * 40, row['source']['reference'])
+        self.assertFalse(any(item['authorized'] for item in review['actions']))
+        request = {'input':[{'role':'user','content':'please check'}], 'tools':[]}
+        turn = dict(session_id='plan', turn_id='t1', platform='desktop')
+        with patch.object(memory_context, '_turn_key', return_value=('local','plan','t1')), \
+             patch.object(memory_context.runtime, 'get_service', return_value=self.service), \
+             patch.object(memory_context.runtime, 'current_workspace', return_value={'primary':card['repo']}):
+            memory_context.start_turn(**turn)
+            planning = memory_context.planning_request(request, **turn)['request']
+        self.assertIn(row['text'], planning['input'][0]['content'])
+        self.assertNotIn('unrelated', str(planning))
+        self.assertEqual(request['input'][0]['content'], 'please check')
+        locked = self.lock(card)
+        doc.write_text('changed after approval\n')
+        reopened = load_core()(self.root)
+        task = reopened.store.load(locked['objective_id'])
+        body = memory_context.worker_request(reopened.store, task, {'body': request})['body']
+        self.assertEqual(body, planning)
+        self.assertEqual(self.launches, [])
+
+    def test_playbook_rejects_drift_links_and_unapproved_documents_before_creating_a_card(self):
+        home, doc, seed = self.playbook()
+        marker = doc.parent.parent / 'SOURCE_COMMIT'
+        for file in [marker, doc, home / 'AGENTS.md']:
+            original = file.read_bytes()
+            file.write_bytes(b'changed\n')
+            with self.subTest(file=file.name), self.assertRaisesRegex(ValueError, 'GOAL_PLAYBOOK'):
+                self.repo_goal('bad')
+            file.write_bytes(original)
+        target = doc.with_suffix('.moved')
+        doc.rename(target)
+        doc.symlink_to(target)
+        with self.assertRaisesRegex(ValueError, 'GOAL_PLAYBOOK'):
+            self.repo_goal('bad')
+        config = json.loads(seed.read_text())
+        config['verify-worktree']['playbook']['document'] = '../unrelated'
+        seed.write_text(json.dumps(config))
+        with self.assertRaisesRegex(ValueError, 'GOAL_PLAYBOOK'):
+            self.repo_goal('bad')
+        self.assertEqual(self.service.snapshot('bad'), [])
+        self.assertEqual(self.launches, [])
+
+    def test_project_default_beats_personal_only_in_that_repo_after_reopen(self):
+        self.edit_preference(self.repo_goal('first'), 'future', 'Personal Android setting')
+        self.edit_preference(self.repo_goal('second'), 'future', 'This app only', 'project')
+        self.service = load_core()(self.root)
+        for session, project, expected in [('three','project','This app only'), ('four','other','Personal Android setting')]:
+            pref = self.repo_goal(session, project)['goal_alignment']['preferences'][0]
+            self.assertEqual(pref['text'], expected)
+            self.assertIn('Wisp Goal', pref['source']['reference'])
+
+    def test_conversation_identifies_unavailable_playbook_instead_of_blame_on_model(self):
+        core = sys.modules[self.service.__module__.rsplit('.', 1)[0]]
+        with patch.object(core, 'get_service', return_value=self.service), \
+             patch.object(core, 'mail_context', return_value=None), \
+             patch.object(core, 'current_development_route', return_value=(CODEX, 'gpt-6.2-sol', 'high')), \
+             patch.object(core, 'new_card', side_effect=ValueError('GOAL_PLAYBOOK_CHANGED')):
+            response = core.recall(session_id='draft', user_message=core.DRAFT_PREFIX + '\n驗收 App')
+        self.assertEqual(response['action'], 'block')
+        self.assertIn('Agent Playbook', response['message'])
+        self.assertEqual(self.launches, [])
+
+    def test_oversized_seed_requires_a_correction_before_lock(self):
+        seed = self.root / 'goal-preferences.json'
+        source = {'title': '範例', 'date': '2026-12-07', 'reference': '本機測試'}
+        seed.write_text(json.dumps({k: {'text': '驗' * 800, 'source': source}
+                                    for k in ('android-update', 'reuse-interface')}))
+        seed.chmod(0o600)
+        card = self.repo_goal('too-large')
+        self.assertFalse(card['spec_ready'])
+        self.assertTrue(card['goal_alignment']['preferences_too_long'])
+        with self.assertRaisesRegex(ValueError, 'GOAL_SPEC_INCOMPLETE'):
+            self.service.lock_goal(*self.args(card))
+        self.assertEqual(self.launches, [])
+        smaller = self.edit_preference(card, 'once', '驗收保留資料')
+        self.assertTrue(smaller['spec_ready'])
+        self.assertFalse(smaller['goal_alignment']['preferences_too_long'])
+
+    def test_overlong_combined_preferences_cannot_silently_drop_a_reviewed_item(self):
+        card = self.edit_preference(self.repo_goal('long'), 'once', '例' * 960)
+        with self.assertRaisesRegex(ValueError, 'GOAL_PREFERENCES_TOO_LONG'):
+            self.service.set_goal_preference(*self.args(card), {
+                'id':'reuse-interface','scope':'personal','mode':'future','text':'驗' * 800})
+        other = self.repo_goal('fresh')
+        self.assertNotIn('驗' * 800, str(other))
 
     def test_missing_question_keeps_same_draft_and_blocks_launch(self):
         card = self.create()

@@ -24,6 +24,10 @@
 
 適用偏好會附帶日期和出處。「只改這次」僅影響本卡，「以後都這樣」可儲存為個人或本專案預設。可另外帶入本人所有且權限為 `0600` 的 `goal-preferences.json`，放在該 Hermes profile 的 Wisp 資料目錄 `plugin-data/wisp-core/`，每個鍵含建議文字及來源。它保存選出的條目，供新草稿採用。
 
+選用 Agent Playbook 時，在上述私人設定的偏好鍵下用單一 `playbook` 物件取代 `text` 與 `source`。欄位為 `commit`（40 位指南版本）、`document`、`line`（從 1 計）、`sha256`（原始文件完整指紋）和 `date`（選錄日 YYYY-MM-DD）。只支援 Codex home 的 `AGENTS.md` 及固定快照的 `guides/engineering.md` 和 `guides/collaboration.md`。Codex home 取自 `CODEX_HOME` 或使用者主目錄下的 `.codex`。新草稿依需要核對核心首行、快照的 `SOURCE_COMMIT` 和文件指紋，只讀取指定條目作為建議。來源不符時先修正設定。既有卡保留原快照，已儲存的專案及個人偏好依序優先。沒有配置 Playbook 時不讀取 Codex 的檔案。
+
+規劃與工作者使用卡片上核對過的偏好。未儲存的編輯會擋下開工，合計超過 3,800 位元組的偏好資料需先縮短。設定僅影響建議內容，無法授予操作權限。
+
 「交付動作與授權」分別記錄私人預覽、合併、推送與部署的目標。驗收時仍可核對實際候選並重新確認。已開啟同專案跨對話接續時，重複核准過的目標可在新草稿顯示為建議。插件的 `POST /goal-delivery/check` 檢查這次授權、當前版本與精確目標，供交付操作執行前核對。
 
 ## 使用條件

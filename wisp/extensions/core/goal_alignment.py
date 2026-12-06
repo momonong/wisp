@@ -10,7 +10,7 @@ import time
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from . import memories
+from . import goal_playbook, memories
 
 CODEX = 'hermes-openai-codex'
 SCHEMA = """CREATE TABLE IF NOT EXISTS goal_preference_defaults (
@@ -66,6 +66,16 @@ def has_blocker(task):
     return any(row['blocking'] for row in task.get('spec', {}).get('questions', []))
 
 
+def _source_date(value, code):
+    date = clean_text(value, 10, code)
+    try:
+        if datetime.fromisoformat(date).date().isoformat() != date:
+            raise ValueError
+    except ValueError:
+        raise ValueError(code) from None
+    return date
+
+
 def private_seed(root):
     """Accept a curated local source file, separate from conversation input."""
     path = root / 'goal-preferences.json'
@@ -88,24 +98,22 @@ def private_seed(root):
     if not isinstance(data, dict) or data.keys() - PRESETS.keys():
         raise ValueError(code)
     for key, item in data.items():
+        if isinstance(item, dict) and set(item) == {'playbook'}:
+            # Resolve only if this Goal actually needs this suggestion.
+            continue
         if not isinstance(item, dict) or set(item) != {'text', 'source'}:
             raise ValueError(code)
         source = item['source']
         if not isinstance(source, dict) or set(source) != {'title', 'date', 'reference'}:
             raise ValueError(code)
-        date = clean_text(source['date'], 10, code)
-        try:
-            if datetime.fromisoformat(date).date().isoformat() != date:
-                raise ValueError(code)
-        except ValueError:
-            raise ValueError(code) from None
+        date = _source_date(source['date'], code)
         data[key] = {'text': clean_text(item['text'], 1000, code), 'source': {
             'title': clean_text(source['title'], 120, code), 'date': date,
             'reference': clean_text(source['reference'], 240, code)}}
     return data
 
 
-def applicable(task):
+def applicable(task, configured=()):
     objective = task['objective'].casefold()
     keys = []
     if any(word in objective for word in ('android', 'apk')):
@@ -116,8 +124,9 @@ def applicable(task):
         keys.append('private-preview')
     if task.get('repo'):
         keys.extend(('git-finish', 'verify-worktree', 'focused-verification'))
-    if task['mode'] == 'full_goal':
-        keys.extend(('keep-conversation', 'independent-progress', 'evidence-summary'))
+    for key in ('keep-conversation', 'independent-progress', 'evidence-summary'):
+        if task['mode'] == 'full_goal' or key in configured:
+            keys.append(key)
     return keys
 
 
@@ -126,18 +135,25 @@ def source_for(task, label):
     return {'title': label, 'date': date, 'reference': f'Wisp Goal {task["objective_id"]}'}
 
 
-def preferences(conn, task, seed):
+def preferences(conn, task, seed, existing=None):
     project = memories.task_project(task) or ''
     rows = conn.execute('SELECT id, project, content, version FROM goal_preference_defaults WHERE project IN (?,?)',
                         ('', project)).fetchall()
     defaults = {(key, scope): (json.loads(content), version) for key, scope, content, version in rows}
     result = []
-    for key in applicable(task):
+    for key in applicable(task, set(seed) | {key for key, _ in defaults} | set(existing or {})):
+        if existing and key in existing:
+            result.append(existing[key])
+            continue
         label, text = PRESETS[key]
         per_project = defaults.get((key, project)) if project else None
         saved = per_project or defaults.get((key, ''))
         sample = seed.get(key, {'text': text, 'source': {'title': 'Wisp 建議', 'date': '',
                                                        'reference': '依目前目標的類型預填'}})
+        if not saved and 'playbook' in sample:
+            sample = goal_playbook.excerpt(sample['playbook'])
+            sample['text'] = clean_text(sample['text'], 1000, 'GOAL_PLAYBOOK_INVALID')
+            _source_date(sample['source']['date'], 'GOAL_PLAYBOOK_INVALID')
         result.append({'id': key, 'label': label, **(saved[0] if saved else sample),
                        'scope': 'project' if per_project else 'personal', 'choice': 'default' if saved else 'suggested',
                        '_versions': {'personal': defaults.get((key, ''), (None, 0))[1],
@@ -148,7 +164,7 @@ def preferences(conn, task, seed):
 def refresh_preferences(conn, task, seed):
     review = task['goal_alignment']
     existing = {row['id']: row for row in review['preferences']}
-    review['preferences'] = [existing.get(row['id'], row) for row in preferences(conn, task, seed)]
+    review['preferences'] = preferences(conn, task, seed, existing)
 
 
 def initial(conn, task, seed):
@@ -227,7 +243,10 @@ def edit_preference(conn, task, choice):
             ON CONFLICT(id, project) DO UPDATE SET content=excluded.content,version=excluded.version""",
                      (row['id'], project, content, version + 1))
         row['_versions'][scope] = version + 1
+    before = payload_size(task['goal_alignment'])
     row.update(text=text, source=source, scope=scope, choice=selected)
+    if payload_size(task['goal_alignment']) > max(before, memories.MAX_CONTEXT_BYTES):
+        raise ValueError('GOAL_PREFERENCES_TOO_LONG')
     return True
 
 
@@ -308,25 +327,33 @@ def public(task):
     for row in review['preferences']:
         row.pop('_versions', None)
     review['actions'] = copy.deepcopy(effective_actions(task))
+    review['preferences_too_long'] = not within_budget(review)
     review['delivery_editable'] = review_editable(task)
     review['delivery_revision'] = task.get('goal_delivery_confirmation', {}).get('revision', 0)
     return review
 
 
+def _payload(review):
+    rows = [{key: item[key] for key in ('label', 'text', 'choice')} for item in review['preferences']]
+    return json.dumps(rows, ensure_ascii=False, separators=(',', ':'))
+
+
+def payload_size(review):
+    return len(_payload(review).encode()) if review else 0
+
+
+def within_budget(review):
+    return payload_size(review) <= memories.MAX_CONTEXT_BYTES
+
+
 def context(review):
-    if not review:
+    if not review or not review['preferences']:
         return ''
-    rows, remaining = [], memories.MAX_CONTEXT_BYTES
-    for item in review['preferences']:
-        value = {key: item[key] for key in ('label', 'text', 'choice')}
-        size = len(json.dumps(value, ensure_ascii=False).encode()) + 1
-        if size <= remaining:
-            rows.append(value)
-            remaining -= size
-    if not rows:
-        return ''
+    payload = _payload(review)
+    if len(payload.encode()) > memories.MAX_CONTEXT_BYTES:
+        return '\n\n這張 Wisp Goal 的偏好總長超過上限，請先在原卡縮短。'
     return ('\n\n這張 Wisp Goal 的預填偏好資料。依本輪明示與定案規格使用它們，操作授權由原卡及後端確認。\n'
-            + json.dumps(rows, ensure_ascii=False, separators=(',', ':')))
+            + payload)
 
 
 def require_action(task, kind, target, version):

@@ -247,6 +247,8 @@ function actionFailure(error){
     ['CANDIDATE_SCOPE_CHANGED','候選超出原核准範圍。請先核對候選檔案，不擴張範圍或直接套回。'],
     ['CANDIDATE_MODE_CHANGED','候選檔案權限與套回規則不符。請核對候選的權限，再重新執行離線驗收。'],
     ['CANDIDATE_CHANGED','候選內容已改變。請重新核對 Diff 與驗收結果，不能沿用舊預覽套回。'],
+    ['GOAL_PLAYBOOK_','無法核對 Agent Playbook 的版本或原文。請檢查固定快照與偏好設定。'],
+    ['GOAL_PREFERENCES_TOO_LONG','偏好內容過長，這次修改尚未儲存。請縮短後再試。'],
     ['GOAL_PREFERENCE_VERSION_CONFLICT','別的視窗已更新這項預設。請核對最新偏好再儲存。'],
     ['GOAL_DELIVERY_VERSION_CONFLICT','交付授權已更新。請核對最新的目標和授權狀態。'],
     ['GOAL_ACTION_TARGET_INVALID','請核對本卡的交付物、HTTPS 預覽位置或分支及部署目標。'],
@@ -708,8 +710,10 @@ function goalQuestions(questions){
 }
 
 function goalPreference(row,{value,scope,edit,save,editable,project,busy}){
-  const source=[row.source?.title,row.source?.date,row.source?.reference].filter(Boolean).join(' · ');
-  const description=h('div',{style:muted},[goalPreferenceChoices[row.choice],goalPreferenceScopes[row.scope],source]
+  const reference=row.source?.reference;
+  const short=row.source?.title==='Agent Playbook'?reference?.replace(/([a-f0-9]{8})[a-f0-9]{32}$/,'$1'):reference;
+  const source=[row.source?.title,row.source?.date,short].filter(Boolean).join(' · ');
+  const description=h('div',{style:muted,title:reference},[goalPreferenceChoices[row.choice],goalPreferenceScopes[row.scope],source]
     .filter(Boolean).join(' · '));
   return h('div',{key:row.id,style:goalRowStyle},
     h('strong',null,row.label),description,
@@ -794,10 +798,15 @@ function useGoalAlignment(task,act,busy,scopeKey){
         ...(!draftEditable?{goal_action_revision:alignment.delivery_revision}: {})});
   };
   const sources=Object.fromEntries((alignment.actions??[]).filter(row=>row.source).map(row=>[row.kind,row.source]));
+  const editingPreference=(alignment.preferences??[]).find(row=>{
+    const edit=current?.preferences?.[row.id];
+    return edit&&((edit.text??row.text)!==row.text||(edit.scope??row.scope)!==row.scope);
+  });
   const preferences=(alignment.preferences??[]).map(row=>{
       const preference=Object.hasOwn(current?.preferences??{},row.id)?current.preferences[row.id]:null;
       const value=preference?.text??row.text,scope=task.repo?(preference?.scope??row.scope):'personal';
-      return goalPreference(row,{value,scope,editable:draftEditable,project:!!task.repo,busy,
+      return goalPreference(row,{value,scope,editable:draftEditable,project:!!task.repo,
+        busy:busy||dirty||(!!editingPreference&&editingPreference.id!==row.id),
         edit:change=>update(previous=>({...previous,preferences:{...previous.preferences,
           [row.id]:{...previous.preferences[row.id],...change}}})),
         save:(mode,requested)=>{
@@ -813,11 +822,15 @@ function useGoalAlignment(task,act,busy,scopeKey){
     .filter(Boolean);
   const content=h('section',{'aria-label':'目標確認',style:{...wrap,marginBlock:'12px'}},
     goalQuestions(alignment.questions??[]),
+    draftEditable&&alignment.preferences_too_long&&h('p',{role:'alert'},'預填偏好總長超過上限，請縮短後再開工。'),
     draftEditable&&adjusted?.length>0&&h('p',{style:muted},`第 ${changes.version} 版已更新 ${adjusted.join('、')}`),
     preferences.length>1?details(`帶入的偏好 · ${preferences.length} 項`,h('div',null,...preferences)):preferences[0],
-    goalActionPlan(actionRows,{editable:deliveryEditable,busy,change:changeAction,save:saveActions,dirty,
+    editingPreference&&h('div',{style:actionsRow},h('p',{role:'status',style:muted},
+      `「${editingPreference.label}」尚未儲存。請選「只改這次」或「以後都這樣」。`),
+      control('放棄偏好編輯',()=>update(previous=>({...previous,preferences:{}})),{disabled:busy})),
+    goalActionPlan(actionRows,{editable:deliveryEditable,busy:busy||!!editingPreference,change:changeAction,save:saveActions,dirty,
       discard:()=>update(previous=>({...previous,actions:null})),saved:initialRows.filter(row=>row.authorized).length,sources}));
-  return {content,unsavedActions:dirty};
+  return {content,unsavedActions:dirty,unsavedPreference:!!editingPreference};
 }
 
 const unsavedGoalActionsHint=()=>h('p',{style:muted},'請儲存交付授權，或放棄本次編輯後再繼續。');
@@ -898,7 +911,7 @@ export function TaskCard({task,act,busy,copyPatch,loadArtifact,docked=false,befo
       if(updated)setCheckpointEdit(null);
     },{key:'checkpoint-submit',primary:true,disabled:!canContinueCheckpoint||!checkpointEdit.text.trim()}),
     adjusting&&control('取消編輯',()=>setCheckpointEdit(null),{key:'checkpoint-dismiss',disabled:busy})];
-  const readyToLock=draft&&!!fields&&task.spec_ready===true&&development?.ready===true&&!alignment.unsavedActions;
+  const readyToLock=draft&&!!fields&&task.spec_ready===true&&development?.ready===true&&!alignment.unsavedActions&&!alignment.unsavedPreference;
   const selectingMode=modeVersion===task.approval_version;
   const editingRevision=revisionVersion===task.approval_version;
   const history=task.round_history??[];
@@ -997,15 +1010,15 @@ export function TaskCard({task,act,busy,copyPatch,loadArtifact,docked=false,befo
     draft&&control('繼續討論修改',async()=>{
       const updated=await act(task,'discuss');
       if(updated)setDiscussionVersion(updated.approval_version);
-    },{key:'discuss',disabled:busy}),
+    },{key:'discuss',disabled:busy||alignment.unsavedPreference}),
     draftSubscriptionControl(task,act,busy),
     proposed&&control('批准開發',()=>act(task,'approve'),{key:'approve',primary:true,disabled:busy||development?.ready!==true}),
     proposed&&control('拒絕提案',()=>act(task,'reject'),{key:'reject',disabled:busy}),
     draft&&general&&control('放棄草稿',()=>act(task,'switch_mode',{mode:'daily'}),{key:'discard',disabled:busy}),
     !general&&control(selectingMode&&docked?'返回任務操作':'切換協作層級',()=>setModeVersion(selectingMode?null:task.approval_version),
-      {key:'mode',disabled:busy,'aria-expanded':selectingMode})];
+      {key:'mode',disabled:busy||alignment.unsavedPreference,'aria-expanded':selectingMode})];
   const modeActions=selectingMode&&Object.entries(modes).filter(([value])=>value!==mode).map(([value,label])=>
-    control(label,async()=>{if(await act(task,'switch_mode',{mode:value}))setModeVersion(null);},{disabled:busy,key:value}));
+    control(label,async()=>{if(await act(task,'switch_mode',{mode:value}))setModeVersion(null);},{disabled:busy||alignment.unsavedPreference,key:value}));
   const cancelAction=active.has(task.status)&&control(task.status==='CANCEL_REQUESTED'?'正在確認停止…':'取消這個任務',
     ()=>act(task,'cancel'),{disabled:busy||task.status==='CANCEL_REQUESTED'});
   const commandActions=command=>[
@@ -1501,8 +1514,8 @@ function inlineGeneralGoal(task,{act,busy,adjust,showDocument,note,messages,rend
     alignment.unsavedActions&&unsavedGoalActionsHint(),
     draft&&h('div',{style:actionsRow},
       control('確認開工',()=>act(task,'lock_goal'),{primary:true,
-        disabled:busy||task.spec_ready!==true||development?.ready!==true||alignment.unsavedActions}),
-      control('調整需求',adjust,{disabled:busy}),draftSubscriptionControl(task,act,busy)),
+        disabled:busy||task.spec_ready!==true||development?.ready!==true||alignment.unsavedActions||alignment.unsavedPreference}),
+      control('調整需求',adjust,{disabled:busy||alignment.unsavedPreference}),draftSubscriptionControl(task,act,busy)),
     draft&&note&&h('p',{role:'status',style:muted},'請在這個對話補充修改內容，確認後自行送出。'),
     running&&h('div',null,h('p',{style:muted},'完成後可在這則回覆開啟文件。'),
       task.status!=='CANCEL_REQUESTED'&&control('取消這個任務',()=>act(task,'cancel'),{disabled:busy})),

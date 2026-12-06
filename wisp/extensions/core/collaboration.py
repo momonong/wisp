@@ -103,6 +103,7 @@ def ready(task):
                 and set(document.get('fields', {})) == set(FIELDS[mode])
                 and document.get('acceptance')
                 and not goal_alignment.has_blocker(task)
+                and goal_alignment.within_budget(task.get('goal_alignment'))
                 and (task.get('workspace_mode') != 'general' or general_goal.ready(document)))
 
 
