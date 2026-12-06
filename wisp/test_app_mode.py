@@ -1,6 +1,7 @@
 """Exercise native Wisp launch with isolated systemd, Hermes and browser fixtures."""
 import argparse
 from contextlib import redirect_stderr, redirect_stdout
+import hashlib
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
@@ -22,6 +23,65 @@ if sys.platform == 'linux':
 ORIGIN = 'http://127.0.0.1:18766'
 TICKET = 'T' * 43
 LAUNCH_URL = f'{ORIGIN}/webapp/launch#ticket={TICKET}'
+PWA = Path(__file__).resolve().parent / 'pwa'
+
+
+@unittest.skipUnless(sys.platform == 'linux', 'XDG launcher is a native Linux feature')
+class DesktopIconTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='wisp icon ')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        command = self.root / 'wisp'
+        command.touch(mode=0o700)
+        data = self.root / 'xdg'
+        self.desktop = data / 'applications/wisp.desktop'
+        self.icon = data / 'icons/hicolor/512x512/apps/wisp.png'
+        self.icon_data = (PWA / 'wisp-icon-512.png').read_bytes()
+        environment = patch.dict(os.environ, {
+            'WISP_COMMAND': str(command), 'XDG_DATA_HOME': str(data), 'HOME': str(self.root),
+        })
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def test_desktop_install_uses_the_checkout_pwa_icon(self):
+        with redirect_stdout(StringIO()):
+            self.assertEqual(app_mode.install_desktop(), 0)
+        self.assertEqual(self.icon.read_bytes(), self.icon_data)
+
+    def test_desktop_install_replaces_known_previous_icon_only_once(self):
+        installed_source = self.root / 'wisp-icon-512.png'
+        installed_source.write_bytes(self.icon_data)
+        previous_icon = (PWA / 'wisp-icon-192.png').read_bytes()
+        with (patch.object(app_mode, '__file__', str(self.root / 'app_mode.py')),
+              patch.object(app_mode, 'PREVIOUS_DESKTOP_ICON_SHA256',
+                           hashlib.sha256(previous_icon).hexdigest(), create=True),
+              redirect_stdout(StringIO())):
+            self.assertEqual(app_mode.install_desktop(), 0)
+            launcher_mtime = self.desktop.stat().st_mtime_ns
+            self.icon.write_bytes(previous_icon)
+
+            self.assertEqual(app_mode.install_desktop(), 0)
+            self.assertEqual(self.icon.read_bytes(), self.icon_data)
+            self.assertEqual(self.desktop.stat().st_mtime_ns, launcher_mtime)
+
+            icon_mtime = self.icon.stat().st_mtime_ns
+            self.assertEqual(app_mode.install_desktop(), 0)
+            self.assertEqual(self.icon.stat().st_mtime_ns, icon_mtime)
+
+    def test_desktop_icon_upgrade_refuses_a_symlinked_destination_directory(self):
+        previous_icon = (PWA / 'wisp-icon-192.png').read_bytes()
+        external_directory = self.root / 'external'
+        external_directory.mkdir()
+        external_icon = external_directory / self.icon.name
+        external_icon.write_bytes(previous_icon)
+        self.icon.parent.parent.mkdir(parents=True)
+        self.icon.parent.symlink_to(external_directory, target_is_directory=True)
+        with patch.object(app_mode, 'PREVIOUS_DESKTOP_ICON_SHA256', hashlib.sha256(previous_icon).hexdigest()):
+            with self.assertRaises((OSError, ValueError)):
+                app_mode.install_desktop()
+        self.assertEqual(external_icon.read_bytes(), previous_icon)
+        self.assertFalse(self.desktop.exists())
 
 
 @unittest.skipUnless(sys.platform == 'linux', 'Native Wisp app mode uses Linux peer credentials')

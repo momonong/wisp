@@ -16,7 +16,9 @@ class NativeDesktopTests(unittest.TestCase):
             runtime = root / 'engine'
             dist = runtime / 'dist'
             dist.mkdir(parents=True)
-            (dist / 'index.html').write_text('<head><title>Hermes</title></head>')
+            (dist / 'index.html').write_text('<head><title>Hermes</title>'
+                '<link rel="icon" sizes="180x180" href="./apple-touch-icon.png"></head>')
+            (dist / 'apple-touch-icon.png').write_bytes(b'engine icon')
             for name in ('electron-preload.js', 'electron-main.mjs', 'preview-guest-preload.js'):
                 (dist / name).touch()
             profile = root / 'profile'
@@ -33,6 +35,9 @@ class NativeDesktopTests(unittest.TestCase):
                 self.assertEqual(json.loads((app / 'package.json').read_text())['name'], 'wisp')
                 self.assertTrue((app / 'dist/electron-main.mjs').samefile(dist / 'electron-main.mjs'))
                 self.assertIn('wisp-home.js', (app / 'dist/index.html').read_text())
+                self.assertIn('sizes="512x512"', (app / 'dist/index.html').read_text())
+                self.assertEqual((app / 'dist/apple-touch-icon.png').read_bytes(), (app / 'assets/icon.png').read_bytes())
+                self.assertEqual((dist / 'apple-touch-icon.png').read_bytes(), b'engine icon')
                 self.assertNotIn('wisp-home.js', (dist / 'index.html').read_text())
                 self.assertFalse(any(arg.startswith(('--app=', 'http')) for arg in args[0]))
                 self.assertIn('--class=wisp', args[0])

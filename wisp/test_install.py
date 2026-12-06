@@ -121,6 +121,13 @@ class InstallTests(unittest.TestCase):
         self.assertTrue(icon.is_symlink())
         self.assertEqual(external.read_bytes(), b'foreign icon')
 
+        icon.unlink()
+        icon.write_bytes(b'custom icon')
+        result = self.install_desktop()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertFalse(desktop.exists())
+        self.assertEqual(icon.read_bytes(), b'custom icon')
+
     @unittest.skipUnless(sys.platform == 'linux', 'XDG launcher is a native Linux feature')
     def test_known_legacy_desktop_is_backed_up_once_before_upgrade(self):
         data = self.root/'xdg'

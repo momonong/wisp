@@ -44,8 +44,10 @@ def prepare_package(desktop, root):
         bundle.mkdir(parents=True)
         (package / 'assets').mkdir()
         shutil.copyfile(icon, package / 'assets/icon.png')
+        # The engine uses this filename for its native window icon and favicon.
+        shutil.copyfile(icon, bundle / 'apple-touch-icon.png')
         for child in dist.iterdir():
-            if child.name not in ('index.html', 'electron-preload.js'):
+            if child.name not in ('index.html', 'electron-preload.js', 'apple-touch-icon.png'):
                 (bundle / child.name).symlink_to(child)
         (package / 'package.json').write_text(json.dumps({
             'name': 'wisp', 'productName': 'Wisp', 'version': desktop['version'], 'main': 'wisp-main.cjs'
@@ -54,6 +56,8 @@ def prepare_package(desktop, root):
             shutil.copyfile(asset, (package if asset.suffix == '.cjs' else bundle) / asset.name)
         tags = '<link rel="stylesheet" href="./wisp-home.css"><script src="./wisp-home.js"></script>'
         (bundle / 'index.html').write_text(index_text.replace('<title>Hermes</title>', '<title>Wisp</title>')
+                                           .replace('sizes="180x180" href="./apple-touch-icon.png"',
+                                                    'sizes="512x512" href="./apple-touch-icon.png"')
                                            .replace('</head>', tags + '</head>', 1), encoding='utf-8')
         bridge = b"""\n;(() => {
           const {contextBridge, ipcRenderer} = require('electron');

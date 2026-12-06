@@ -36,6 +36,8 @@ BOOTSTRAP_TIMEOUT = 15
 BOOTSTRAP_MAX_AGE = 60
 IN_CLOSE_NOWRITE = 0x00000010
 LAUNCH_LINK = re.compile(re.escape(GATEWAY_ORIGIN) + r'/webapp/launch#ticket=[A-Za-z0-9_-]{43}')
+# Official Wisp 512 px icon shipped before the icon refresh.
+PREVIOUS_DESKTOP_ICON_SHA256 = 'f1ae13d0f0f682eec3239db551fac340c5cb9c5029ac8f53d3a3fa504d224e53'
 
 
 def systemctl(*args):
@@ -317,7 +319,10 @@ def install_desktop():
     data_root = user_data_home()
     desktop = data_root / 'applications/wisp.desktop'
     icon = data_root / 'icons/hicolor/512x512/apps/wisp.png'
-    icon_source = Path(__file__).with_name('wisp-icon-512.png')
+    asset_dir = Path(__file__).resolve().parent
+    icon_source = asset_dir / 'wisp-icon-512.png'
+    if not icon_source.exists():
+        icon_source = asset_dir / 'pwa/wisp-icon-512.png'
     # GIO checks the first Exec word before expanding field codes. env keeps
     # an embedded percent in the actual command path out of that early check.
     def entry_for(argument):
@@ -330,7 +335,13 @@ def install_desktop():
     icon_data = icon_source.read_bytes()
     desktop.parent.mkdir(parents=True, exist_ok=True)
     with directory_lock(desktop.parent, fcntl.LOCK_EX):
-        icon_exists = existing_desktop_file(icon, icon_data)
+        current_icon = desktop_file(icon)
+        if (current_icon not in (None, icon_data)
+                and hashlib.sha256(current_icon).hexdigest() != PREVIOUS_DESKTOP_ICON_SHA256):
+            raise ValueError(f'已保留同名捷徑或圖示：{icon}')
+        # Reject a symlinked destination directory before publishing or syncing the icon.
+        if current_icon != icon_data and icon.parent.is_symlink():
+            raise ValueError(f'已保留同名捷徑或圖示：{icon.parent}')
         current = desktop_file(desktop)
         legacy = current is not None and current == legacy_desktop_entry(command)
         if current not in (None, entry, previous_entry) and not legacy:
@@ -340,8 +351,8 @@ def install_desktop():
             private_directory(backup.parent)
             if not existing_desktop_file(backup, current):
                 publish_desktop_file(backup, current, mode=0o600)
-        if not icon_exists:
-            publish_desktop_file(icon, icon_data)
+        if current_icon != icon_data:
+            publish_desktop_file(icon, icon_data, replace_expected=current_icon)
         if current != entry:
             publish_desktop_file(desktop, entry, replace_expected=current)
     print(f'Wisp 桌面捷徑已安裝：{desktop}')
