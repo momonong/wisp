@@ -38,6 +38,7 @@ IN_CLOSE_NOWRITE = 0x00000010
 LAUNCH_LINK = re.compile(re.escape(GATEWAY_ORIGIN) + r'/webapp/launch#ticket=[A-Za-z0-9_-]{43}')
 # Only these exact Wisp assets may be replaced without touching a custom icon.
 PREVIOUS_DESKTOP_ICON_SHA256 = 'f1ae13d0f0f682eec3239db551fac340c5cb9c5029ac8f53d3a3fa504d224e53'
+PORTRAIT_ICON_SHA256 = '43b46cffc819baa3df098d2234139e56b40ada540150d4d541bec99d64cd0493'
 RIBBON_ICON_SHA256 = '667ff6ce2591c7bbe143d1f4fcea9cdb6a4d434ba4a8e32f404af3dbc6409822'
 
 
@@ -338,7 +339,7 @@ def install_desktop():
     with directory_lock(desktop.parent, fcntl.LOCK_EX):
         current_icon = desktop_file(icon)
         if (current_icon not in (None, icon_data)
-                and hashlib.sha256(current_icon).hexdigest() not in (PREVIOUS_DESKTOP_ICON_SHA256, RIBBON_ICON_SHA256)):
+                and hashlib.sha256(current_icon).hexdigest() not in (PREVIOUS_DESKTOP_ICON_SHA256, RIBBON_ICON_SHA256, PORTRAIT_ICON_SHA256)):
             raise ValueError(f'已保留同名捷徑或圖示：{icon}')
         # Reject a symlinked destination directory before publishing or syncing the icon.
         if current_icon != icon_data and icon.parent.is_symlink():

@@ -1,34 +1,157 @@
-#wisp-home, #wisp-controls {font: 15px/1.5 system-ui, sans-serif; color-scheme: light dark;}
-#wisp-home[hidden], #wisp-controls[hidden] {display:none}
-#wisp-home {position:fixed; inset:0; z-index:2147483645; overflow:auto; background:light-dark(#f8f8f6,#191b1c); color:light-dark(#252725,#f2f3ef)}
-#wisp-home::before {content:""; display:block; height:30px; -webkit-app-region:drag}
-.wisp-inner {width:min(720px, calc(100% - 48px)); margin:10px auto 48px}
-.wisp-inner header {display:flex; align-items:center; gap:10px; margin-bottom:clamp(28px,5vh,52px); font-size:21px}
-.wisp-heading {display:flex; align-items:center; justify-content:space-between; gap:12px}
-#wisp-home h1 {font-size:clamp(22px,3vw,34px); line-height:1.2; margin:0; outline:none}
-#wisp-home button,#wisp-controls button {font:inherit; color:inherit; cursor:pointer}
-.wisp-heading button,#wisp-home .wisp-catalogue-meta [role=status] button {padding:8px 18px; border:1px solid currentColor; border-radius:6px; background:transparent}
-#wisp-home .wisp-catalogue-meta [role=status] {margin:8px 0 24px; color:light-dark(#575e5a,#aeb8b2)}
+/* Wisp's native shell echoes the cream monitor, black screen and pixel lamp. */
+#wisp-home, #wisp-controls, body.wisp-in-chat #root {
+  --w-paper: light-dark(#f5f3ee,#151515);
+  --w-panel: light-dark(#fffef9,#20201f);
+  --w-ink: light-dark(#201f1c,#fcf9ee);
+  --w-muted: light-dark(#605f59,#bdbbb3);
+  --w-rule: light-dark(#d6d3cb,#3b3b38);
+  --w-hover: light-dark(#eae7de,#2a2a28);
+  --w-signal: light-dark(#24612f,#88f673);
+  --w-focus: light-dark(#257234,#99fb82);
+}
+#wisp-home, #wisp-controls {
+  color-scheme:light dark;
+  font: 16px/1.55 system-ui, "Noto Sans CJK TC", sans-serif;
+  color:var(--w-ink);
+  background:var(--w-paper);
+}
+#wisp-home *, #wisp-controls * {box-sizing:border-box}
+#wisp-home [hidden], #wisp-home[hidden], #wisp-controls[hidden] {display:none}
+#wisp-home {position:fixed; inset:0; z-index:2147483645; overflow:auto}
+#wisp-home::before {content:""; display:block; height:32px; -webkit-app-region:drag}
+.wisp-inner {width:min(840px,calc(100% - 72px)); margin:clamp(4px,3vh,36px) auto 56px}
+#wisp-home .wisp-monitor {
+  position:relative; padding:9px 9px 22px; border-radius:22px;
+  background:#ded8cf; color:#fffbeb; margin-bottom:clamp(24px,4.4vh,44px);
+}
+.wisp-monitor::after {
+  content:""; position:absolute; right:26px; bottom:9px; width:54px; height:5px; background:#171613;
+}
+.wisp-screen {
+  display:flex; height:clamp(96px,13vh,132px); align-items:center; justify-content:space-between;
+  overflow:hidden; border:4px solid #a09b91; border-radius:15px; background:#030305;
+  padding-inline:clamp(20px,3.2vw,40px) clamp(10px,3vw,38px);
+}
+.wisp-screen svg {width:clamp(88px,15vw,137px); height:auto}
+.wisp-guest {aspect-ratio:1.04; height:100%; position:relative; overflow:hidden; align-self:flex-end}
+.wisp-guest img {position:absolute; width:auto; height:142%; max-width:none; left:50%; transform:translateX(-50%); bottom:-29%}
+.wisp-heading, .wisp-catalogue-meta {display:flex; align-items:center; flex-wrap:wrap; gap:4px 16px}
+.wisp-heading {justify-content:space-between}
+#wisp-home h1 {font-size:clamp(24px,3vw,32px); font-weight:650; line-height:1.3; margin:0; outline:none}
+#wisp-home :is(button,summary), #wisp-controls button {
+  display:inline-flex; align-items:center; gap:9px; min-height:44px; padding:0; border:0;
+  font:inherit; color:inherit; cursor:pointer; background:transparent; text-align:start;
+}
+#wisp-home button[data-enter] {
+  background:var(--w-ink); color:var(--w-paper); border-radius:8px; padding:8px 18px; font-weight:600;
+}
+#wisp-home button[data-enter]:hover {opacity:.86}
+#wisp-home .wisp-catalogue-meta {
+  position:relative; margin:4px 0 8px; min-height:44px; color:var(--w-muted); font-size:14px;
+  font-variant-numeric:tabular-nums;
+}
+.wisp-catalogue-meta p {margin:0}
+#wisp-home button[data-archive] {margin-inline-start:auto; gap:0}
+#wisp-home :is([data-focus],[data-case-notices] summary)::before {
+  content:""; width:7px; height:7px; background:var(--w-signal);
+}
+#wisp-home [data-case-notices] summary::before {background:currentColor; clip-path:polygon(0 25%,100% 25%,50% 85%)}
+#wisp-home [data-case-notices][open] summary::before {transform:rotate(180deg)}
+#wisp-home .wisp-catalogue-meta :is(button,summary):hover, #wisp-home [data-focus][aria-pressed=true] {
+  color:var(--w-ink); text-decoration:underline; text-underline-offset:5px;
+}
+#wisp-home .wisp-catalogue-meta p button {text-decoration:underline; margin-left:8px}
 #wisp-home ul {list-style:none; padding:0; margin:0}
-#wisp-home li {border-top:1px solid light-dark(#d7dcd8,#3b403c)}
-#wisp-home li button {display:flex; justify-content:space-between; align-items:baseline; text-align:left; gap:20px; width:100%; background:transparent; padding:14px 4px; border:0}
-#wisp-home li span {overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
-#wisp-home li small {white-space:nowrap; color:light-dark(#466352,#a6c5af)}
-#wisp-home li p {white-space:pre-wrap; overflow-wrap:anywhere; margin:0 4px 16px}
-#wisp-home button:hover,#wisp-controls button:hover {background:light-dark(#e6ebe6,#333b36)}
-#wisp-home button:focus-visible,#wisp-controls button:focus-visible {outline:2px solid #819cde; outline-offset:2px}
-#wisp-controls {position:fixed; inset:auto 0 0; height:32px; z-index:10; display:flex; gap:12px; align-items:center; padding:0 12px; box-sizing:border-box; font-size:13px; background:var(--ui-bg-primary,Canvas); color:var(--ui-text-primary,CanvasText); border-top:1px solid var(--ui-stroke-secondary,GrayText)}
-#wisp-controls button {background:none; border:0; padding:2px 6px}
-body.wisp-in-chat #root {position:absolute; inset:0 0 32px; height:auto; width:auto; contain:layout paint}
-
-.wisp-catalogue-meta {display:flex; align-items:baseline; justify-content:space-between; gap:12px}
-#wisp-home [data-archive] {padding:4px 6px; color:inherit; font-size:14px; border:0; background:transparent; text-decoration:underline; text-underline-offset:3px}
-
-#wisp-home [data-case-notices] {position:relative; margin-inline-start:auto; font-size:14px}
-#wisp-home [data-case-notices] summary {cursor:pointer; padding:8px 12px; min-height:28px; display:flex; align-items:center;
-  border:1px solid light-dark(#91a099,#698474); border-radius:6px}
-#wisp-home [data-case-notices] summary:focus-visible {outline:2px solid #819cde; outline-offset:2px}
-#wisp-home [data-case-notices] ul {position:absolute; inset-inline-end:0; z-index:1; width:min(380px,85vw);
-  padding:0 10px; box-sizing:border-box; background:light-dark(#fff,#212521); border:1px solid light-dark(#b7c5bc,#5b665e);
-  border-radius:6px; overflow:auto; max-height:55vh}
-#wisp-home [data-case-notices] li:first-child {border:0}
+#wisp-home li {border-top:1px solid var(--w-rule)}
+#wisp-home li:last-child {border-bottom:1px solid var(--w-rule)}
+#wisp-home li button {
+  display:grid; grid-template-columns:12px minmax(0,1fr) auto 12px;
+  gap:16px; width:100%; padding:16px 10px; min-height:62px;
+}
+#wisp-home li button::before {
+  content:""; display:block; width:10px; height:10px; border:1.5px solid var(--w-muted); box-sizing:border-box;
+}
+#wisp-home li[data-pending] button::before {background:var(--w-signal); border-color:var(--w-signal)}
+#wisp-home li:is([data-state=APPLIED],[data-state=RESOLVED]) button::before {
+  width:12px; height:7px; border-width:0 0 2px 2px; transform:translateY(-2px) rotate(-45deg);
+}
+#wisp-home li:is([data-state=FAILED],[data-state=TERMINATION_UNKNOWN]) button::before {
+  background:light-dark(#a25516,#f3af63); border:0;
+}
+#wisp-home li button::after {
+  content:""; display:block; width:7px; height:7px; border:solid var(--w-muted);
+  border-width:1.5px 1.5px 0 0; transform:rotate(45deg);
+}
+#wisp-home li button[aria-expanded]::after {transform:rotate(135deg)}
+#wisp-home li button[aria-expanded=true]::after {transform:rotate(-45deg)}
+#wisp-home li span {overflow-wrap:anywhere; line-height:1.55; font-weight:500}
+#wisp-home li small {font:inherit; font-size:14px; white-space:nowrap; color:var(--w-muted)}
+#wisp-home li p {white-space:pre-wrap; overflow-wrap:anywhere; margin:0 12px 16px 38px; font-size:14px; color:var(--w-muted)}
+#wisp-home li button:hover, #wisp-controls button:hover {background:var(--w-hover)}
+#wisp-home :is(button,summary):active, #wisp-controls button:active {opacity:.7}
+#wisp-home :is(button,summary):focus-visible, #wisp-controls button:focus-visible {
+  outline:2px solid var(--w-focus); outline-offset:-2px;
+}
+#wisp-home [data-case-notices] ul {
+  position:absolute; inset-inline-start:0; top:100%; z-index:1; width:min(430px,100%);
+  background:var(--w-panel); box-shadow:0 8px 22px #0002; color:var(--w-ink);
+  border:1px solid var(--w-rule); border-radius:8px; overflow:auto; max-height:52vh;
+}
+#wisp-home [data-case-notices] li:first-child {border-top:0}
+#wisp-home [data-case-notices] li:last-child {border-bottom:0}
+#wisp-controls {
+  position:fixed; inset:auto 0 0; min-height:44px; z-index:10; display:flex; align-items:center;
+  border-top:1px solid var(--w-rule); font-size:14px;
+}
+#wisp-controls button {padding-inline:16px}
+#wisp-controls strong {font-size:16px; font-weight:700; margin-right:5px}
+body.wisp-in-chat #root {
+  position:absolute; inset:0 0 45px; height:auto; width:auto; contain:layout paint;
+  --theme-primary:var(--w-signal); --ui-accent-secondary:var(--w-signal);
+  --dt-primary:var(--w-signal); --dt-primary-foreground:var(--w-panel);
+  --dt-secondary:var(--w-hover); --dt-secondary-foreground:var(--w-ink);
+  --dt-composer-ring:var(--w-focus); --dt-ring:var(--w-focus);
+  --dt-user-bubble:var(--w-panel); --dt-user-bubble-border:var(--w-rule);
+  --ui-sidebar-surface-background:var(--w-paper); --ui-bg-sidebar:var(--w-paper); --ui-surface-background:var(--w-paper);
+  --ui-row-active-background:var(--w-hover); --ui-row-hover-background:var(--w-hover);
+  --ui-bg-primary:var(--w-paper); --ui-bg-secondary:var(--w-panel); --ui-bg-input:var(--w-panel);
+  --ui-chat-surface-background:var(--w-paper); --ui-chat-bubble-background:var(--w-hover);
+  --ui-chat-bubble-opaque-background:var(--w-hover); --ui-bg-chrome:var(--w-paper);
+  --ui-text-primary:var(--w-ink); --ui-text-secondary:var(--w-muted); --ui-stroke-secondary:var(--w-rule);
+}
+body.wisp-in-chat section:is([aria-label="日常 Goal"],[aria-label^="文件預覽 "]) {
+  background:var(--w-panel);
+  --dt-primary:var(--w-ink); --dt-primary-foreground:var(--w-paper);
+}
+body.wisp-in-chat section[aria-label="日常 Goal"] > button:first-child:has(+ small[role=status]) {
+  float:inline-end; margin:0 0 8px 12px; background:transparent; color:var(--w-muted); font-size:13px;
+}
+body.wisp-in-chat section[aria-label="日常 Goal"] > button:first-child:has(+ small[role=status]):hover {
+  background:var(--w-hover);
+}
+body.wisp-in-chat section[aria-label="日常 Goal"] > h3 {
+  clear:both;
+}
+body.wisp-in-chat section[aria-label="日常 Goal"] > small[role=status] {
+  display:inline-flex; align-items:center; min-height:44px; font-size:14px;
+}
+body.wisp-in-chat section[aria-label^="文件預覽 "] h2::before {
+  content:""; display:inline-block; width:12px; height:12px; background:var(--w-signal);
+  margin-inline-end:10px; vertical-align:2px;
+}
+body.wisp-in-chat section[aria-label="日常 Goal"] > small[role=status]::before {
+  display:inline-block; content:""; width:8px; height:8px; background:var(--w-signal); margin-right:8px;
+}
+body.wisp-in-chat section[aria-label="目標確認"] summary {padding-block:4px}
+@media (max-width:600px) {
+  .wisp-inner {width:calc(100% - 36px); margin-top:4px}
+  #wisp-home .wisp-monitor {padding:6px 6px 16px; border-radius:17px}
+  .wisp-monitor::after {right:18px; height:4px; width:38px; bottom:6px}
+  .wisp-screen {height:90px; border-radius:12px; border-width:3px}
+  #wisp-home li button {gap:6px 12px; grid-template-columns:12px minmax(0,1fr) 12px; padding:12px 4px}
+  #wisp-home li small {grid-column:2; grid-row:2; font-size:13px}
+  #wisp-home li button::after {grid-column:3; grid-row:1/3}
+  #wisp-home button[data-enter] {font-size:14px; padding-inline:12px}
+  #wisp-home .wisp-catalogue-meta {column-gap:12px; font-size:13px}
+  #wisp-home [data-archive] .wisp-wide {display:none}
+}
