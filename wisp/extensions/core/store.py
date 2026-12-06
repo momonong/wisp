@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 import time
 
-from . import general_goal, memories
+from . import general_goal, goal_alignment, memories
 
 
 def _decode_task(body):
@@ -40,6 +40,7 @@ class Store:
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS chat_model_inflight ON chat_model_requests(request_key) "
                          "WHERE status='inflight'")
             conn.execute(memories.SCHEMA)
+            conn.execute(goal_alignment.SCHEMA)
             if conn.execute('PRAGMA user_version').fetchone()[0] == 0:
                 self._upgrade_waiting_clocks(conn)
                 conn.execute('PRAGMA user_version=1')
@@ -118,17 +119,20 @@ class Store:
 
     def update(self, ident, change, *, session=None, version=None, event=None):
         with self.connection() as conn:
-            task = self._load(conn, ident, session)
-            if version is not None and task['approval_version'] != version:
-                raise ValueError('VERSION_CONFLICT')
-            if change(task) is False:  # Explicit idempotent replay of a committed decision.
-                return task
-            task['updated_at'] = time.time()
-            conn.execute('UPDATE tasks SET body=? WHERE id=?', (json.dumps(task), ident))
-            if event:
-                self.event(conn, ident, event(task) if callable(event) else event,
-                           {'version': task['approval_version'], 'status': task['status']})
+            return self.update_in_transaction(conn, ident, change, session=session, version=version, event=event)
+
+    def update_in_transaction(self, conn, ident, change, *, session=None, version=None, event=None):
+        task = self._load(conn, ident, session)
+        if version is not None and task['approval_version'] != version:
+            raise ValueError('VERSION_CONFLICT')
+        if change(task) is False:  # Explicit idempotent replay of a committed decision.
             return task
+        task['updated_at'] = time.time()
+        conn.execute('UPDATE tasks SET body=? WHERE id=?', (json.dumps(task), ident))
+        if event:
+            self.event(conn, ident, event(task) if callable(event) else event,
+                       {'version': task['approval_version'], 'status': task['status']})
+        return task
 
     def list(self, session):
         with self.connection() as conn:
@@ -137,9 +141,13 @@ class Store:
 
     def open_draft(self, session):
         with self.connection() as conn:
-            row = conn.execute("SELECT id FROM tasks WHERE session=? AND json_extract(body,'$.status')='DRAFT' LIMIT 1",
-                               (session,)).fetchone()
-            return row[0] if row else None
+            return self.draft_in_transaction(conn, session)
+
+    @staticmethod
+    def draft_in_transaction(conn, session):
+        row = conn.execute("SELECT id FROM tasks WHERE session=? AND json_extract(body,'$.status')='DRAFT' LIMIT 1",
+                           (session,)).fetchone()
+        return row[0] if row else None
 
     @staticmethod
     def _scope_waiter(conn, session):

@@ -2,7 +2,7 @@
 import copy
 import re
 
-from . import artifacts, general_goal, manual_reviews
+from . import artifacts, general_goal, goal_alignment, manual_reviews
 
 
 QUICK = 'quick_fix'
@@ -17,7 +17,7 @@ MAX_STAGES = 32
 
 def clean_spec(mode, document, commands, allowed_paths=(), *, general=False):
     keys = {'fields', 'acceptance', 'stages'} if mode == 'full_goal' else {'fields', 'acceptance'}
-    keys.add('artifacts')
+    keys.update(('artifacts', 'questions'))
     if general:
         keys.add('pending_inputs')
     if not isinstance(document, dict) or set(document) - keys:
@@ -32,6 +32,8 @@ def clean_spec(mode, document, commands, allowed_paths=(), *, general=False):
             raise ValueError('INVALID_GOAL_SPEC_TEXT')
         return value.strip()
     result = {'fields': {key: text(value) for key, value in fields.items()}, 'acceptance': []}
+    if 'questions' in document:
+        result['questions'] = goal_alignment.clean_questions(document['questions'])
     ids = {cmd['id'] for cmd in commands}
     manifest = artifacts.clean_manifest(document.get('artifacts', []), allowed_paths)
     if 'artifacts' in document:
@@ -100,6 +102,7 @@ def ready(task):
     return bool(mode in FIELDS and (task['allowed_paths'] or document.get('artifacts'))
                 and set(document.get('fields', {})) == set(FIELDS[mode])
                 and document.get('acceptance')
+                and not goal_alignment.has_blocker(task)
                 and (task.get('workspace_mode') != 'general' or general_goal.ready(document)))
 
 

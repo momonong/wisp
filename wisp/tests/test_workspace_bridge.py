@@ -26,7 +26,7 @@ class WorkspaceBridgeTests(unittest.TestCase):
         for target, name, value in ((Path, 'home', self.home), (self.core, 'get_service', self.svc),
                                     (self.core.runtime,'get_service',self.svc), (self.core,'current_session','desk-a'),
                                     (self.core.runtime,'current_session','desk-a'),
-                                    (self.core,'current_development_route',('hermes-openai-api','gpt-6.2-sol','high'))):
+                                    (self.core,'current_development_route',('hermes-openai-codex','gpt-6.2-sol','high'))):
             context=patch.object(target,name,return_value=value)
             context.start()
             self.addCleanup(context.stop)

@@ -7,7 +7,7 @@ import time
 import uuid
 
 from .store import Store
-from . import artifacts, checkpoints, general_goal, manual_reviews, model_ledger
+from . import artifacts, checkpoints, general_goal, goal_alignment, manual_reviews, model_ledger
 from . import collaboration as collab
 from . import workspace as ws
 from . import scope_approval, workspace_context
@@ -192,23 +192,44 @@ class Service:
                 require(set(stages[-1]['allowed_paths']) == set(allowed_paths), 'GENERAL_GOAL_FINAL_DELIVERABLES_REQUIRED')
         return task
 
-    def propose(self, session_id, cwd, brief, *, source=None, workspace_selection=None):
+    def propose(self, session_id, cwd, brief, *, source=None, workspace_selection=None, alignment=False):
         workspace_context.reject_authority(brief)
+        self._reject_goal_authority(brief)
         selection, identities = (workspace_context.freeze(workspace_selection, self.root.absolute())
                                  if workspace_selection is not None else (None, None))
         task = self._proposal(session_id, cwd, brief, source, selection, identities)
-        self.store.create(task)
+        if alignment:
+            task['_goal_alignment_required'] = True
+        if alignment and task['status'] == 'DRAFT':
+            require(task['provider'] == goal_alignment.CODEX, 'GOAL_CODEX_REQUIRED')
+            seed = goal_alignment.private_seed(self.root)
+            with self.store.connection() as conn:
+                task['goal_alignment'] = goal_alignment.initial(conn, task, seed)
+                self.store.insert_task(conn, task)
+        else:
+            self.store.create(task)
         return self.public(task)
 
     def propose_general(self, session, mode, objective, deliverables, *, provider, model, reasoning_effort=None,
-                        workspace_selection=None):
+                        workspace_selection=None, alignment=False, form_pending=False):
+        spec = general_goal.draft_spec(mode, deliverables)
+        if alignment and form_pending:
+            spec['questions'] = [{'text': '在原對話核對想達成的結果、驗收步驟與這次的限制。', 'blocking': True}]
         task = self.propose(session, None, {'workspace_mode': 'general', 'mode': mode, 'objective': objective,
             'provider': provider, 'model': model, 'reasoning_effort': reasoning_effort,
-            'spec': general_goal.draft_spec(mode, deliverables)}, workspace_selection=workspace_selection)
+            'spec': spec}, workspace_selection=workspace_selection, alignment=alignment)
         return self.snapshot(session, task['objective_id'])
+
+    @staticmethod
+    def _reject_goal_authority(brief):
+        require(not {'goal_alignment', 'goal_actions', 'goal_preference', 'locked_goal_alignment',
+                    'goal_delivery_confirmation', 'goal_delivery_needs_confirmation',
+                    '_goal_alignment_required'} & brief.keys(),
+                'GOAL_AUTHORITY_REQUIRES_HUMAN')
 
     def edit_draft(self, session, cwd, ident, version, brief):
         workspace_context.reject_authority(brief)
+        self._reject_goal_authority(brief)
         current = self.store.load(ident, session)
         selection = current.get('workspace_selection')
         workspace_mode = current.get('workspace_mode', 'repo')
@@ -220,22 +241,107 @@ class Service:
         # A model may recommend a larger spec. Only a human changes a Goal into a quick fix.
         require(selected != collab.QUICK or current.get('mode') == collab.QUICK, 'MODE_SWITCH_REQUIRES_HUMAN')
         merged = {**current, **brief, 'mode': selected}
+        mode_changed = selected != current.get('mode')
+        if mode_changed and 'spec' not in brief:
+            merged['spec'] = {}
+        aligned = 'goal_alignment' in current
+        needs_alignment = aligned or (current.get('_goal_alignment_required') and selected in collab.FIELDS)
+        if needs_alignment:
+            require(current['provider'] == merged['provider'] == goal_alignment.CODEX, 'GOAL_CODEX_REQUIRED')
+            if isinstance(brief.get('limits'), dict):
+                merged['limits'] = {**current['limits'], **brief['limits']}
+        if aligned:
+            if mode_changed and isinstance(merged['spec'], dict) and 'questions' in current['spec']:
+                merged['spec'] = {'questions': current['spec']['questions'], **merged['spec']}
+            if not mode_changed and isinstance(brief.get('spec'), dict):
+                previous, partial = current['spec'], brief['spec']
+                merged['spec'] = {**previous, **partial}
+                if isinstance(partial.get('fields'), dict):
+                    merged['spec']['fields'] = {**previous['fields'], **partial['fields']}
         if workspace_mode == 'general' and 'allowed_paths' not in brief:
             merged.pop('allowed_paths', None)
-        if selected != current.get('mode') and 'spec' not in brief:
-            merged['spec'] = {}
         proposal = self._proposal(session, cwd, merged, None, selection, current.get('_workspace_identities'))
-        def edit(task):
+        seed = goal_alignment.private_seed(self.root) if needs_alignment else {}
+        def edit(task, conn=None):
             require(task['status'] in ('DRAFT','PROPOSED') and not task.get('locked_spec'), 'STATE_CONFLICT')
             if task.get('manual_mode'):
                 require(selected == task['mode'], 'MODE_SWITCH_REQUIRES_HUMAN')
-            for key in ('objective','read_paths','allowed_paths','allowed_commands','baseline','baseline_modes',
-                        'limits','mode','status'):
-                task[key] = proposal[key]
+            if needs_alignment and not aligned:
+                require(not self.store.draft_in_transaction(conn, session), 'UPDATE_EXISTING_DRAFT')
+            keys = ('objective','read_paths','allowed_paths','allowed_commands','baseline','baseline_modes',
+                    'limits','mode','status')
+            if aligned and all(task[key] == proposal[key] for key in keys) and task['spec'] == proposal['spec']:
+                return False
+            if aligned:
+                task['goal_alignment']['draft_changes'] = goal_alignment.draft_changes(task, proposal)
+            task.update({key: proposal[key] for key in keys})
             if selected in collab.FIELDS:
                 task['spec'] = proposal['spec']
+            if aligned:
+                review = task['goal_alignment']
+                goal_alignment.refresh_preferences(conn, task, seed)
+                goal_alignment.reset_authorizations(review)
+            elif needs_alignment:
+                task['goal_alignment'] = goal_alignment.initial(conn, task, seed)
             task['approval_version'] += 1
+        if needs_alignment:
+            with self.store.connection() as conn:
+                task = self.store.update_in_transaction(conn, ident, lambda task: edit(task, conn),
+                    session=session, version=version, event='draft-updated')
+            return self.public(task)
         return self.public(self.store.update(ident, edit, session=session, version=version, event='draft-updated'))
+
+    @staticmethod
+    def _require_editable_alignment(task):
+        require(task['status'] == 'DRAFT' and 'goal_alignment' in task, 'GOAL_ALIGNMENT_NOT_EDITABLE')
+
+    def set_goal_preference(self, session, ident, version, choice):
+        with self.store.connection() as conn:
+            def edit(task):
+                self._require_editable_alignment(task)
+                if not goal_alignment.edit_preference(conn, task, choice):
+                    return False
+                goal_alignment.reset_authorizations(task['goal_alignment'])
+                task['approval_version'] += 1
+            task = self.store.update_in_transaction(conn, ident, edit, session=session, version=version,
+                                                   event='goal-preference-edited')
+        return self.public(task)
+
+    def set_goal_actions(self, session, ident, version, rows, *, delivery_revision=None):
+        def edit(task):
+            draft = task['status'] == 'DRAFT' and 'goal_alignment' in task
+            require(draft or goal_alignment.review_editable(task), 'GOAL_ALIGNMENT_NOT_EDITABLE')
+            revision = task.get('goal_delivery_confirmation', {}).get('revision', 0)
+            require((draft and delivery_revision is None) or delivery_revision == revision,
+                    'GOAL_DELIVERY_VERSION_CONFLICT')
+            previous = goal_alignment.effective_actions(task)
+            actions = goal_alignment.updated_actions(task, previous, rows)
+            if actions == previous:
+                return False
+            if draft:
+                task['goal_alignment']['actions'] = actions
+                task['approval_version'] += 1
+            else:
+                _, _, fingerprint = self.candidate_state(task)
+                require(fingerprint == task['candidate_fingerprint'], 'CANDIDATE_CHANGED')
+                task['goal_delivery_confirmation'] = {'version': version, 'revision': revision + 1,
+                    'fingerprint': fingerprint, 'actions': actions}
+                task['goal_delivery_needs_confirmation'] = True
+        return self.public(self.store.update(ident, edit, session=session, version=version,
+                                             event='goal-delivery-reviewed'))
+
+    def check_goal_action(self, session, ident, version, kind, target):
+        task = self.store.load(ident, session)
+        action = goal_alignment.require_action(task, kind, target, version)
+        if goal_alignment.review_editable(task):
+            _, _, fingerprint = self.candidate_state(task)
+            require(fingerprint == task['candidate_fingerprint'], 'CANDIDATE_CHANGED')
+        if kind == 'preview':
+            entry = next((row for row in task.get('artifacts', []) if row['path'] == target['artifact']
+                          and row['version'] == version and row['available'] and row['sha256']), None)
+            require(entry is not None, 'ARTIFACT_UNAVAILABLE')
+            artifacts.open_preview(task, version, entry['path'], entry['sha256'])
+        return action
 
     @staticmethod
     def can_select_subscription(task):
@@ -266,7 +372,7 @@ class Service:
 
     def switch_mode(self, session, ident, version, mode):
         require(isinstance(mode, str) and (mode in collab.FIELDS or mode in (collab.QUICK,'daily')), 'INVALID_MODE')
-        def switch(task):
+        def switch(task, conn):
             require(task['status'] in ('DRAFT','PROPOSED') and not task.get('locked_spec'), 'STATE_CONFLICT')
             if task.get('workspace_mode') == 'general':
                 require(mode in collab.FIELDS or mode == 'daily', 'GENERAL_GOAL_MODE_REQUIRED')
@@ -274,10 +380,26 @@ class Service:
                 old = task.get('spec') or {}
                 task['spec'] = {'fields':{}, 'acceptance': old.get('acceptance', []),
                                 **({'artifacts': old['artifacts']} if 'artifacts' in old else {})}
+                if mode in collab.FIELDS and (task.get('_goal_alignment_required') or 'goal_alignment' in task):
+                    require(task['provider'] == goal_alignment.CODEX, 'GOAL_CODEX_REQUIRED')
+                    require(self.store.draft_in_transaction(conn, session) in (None, ident), 'UPDATE_EXISTING_DRAFT')
+                    task['mode'] = mode
+                    seed = goal_alignment.private_seed(self.root)
+                    if 'goal_alignment' in task:
+                        task['spec']['questions'] = old.get('questions', [])
+                        goal_alignment.refresh_preferences(conn, task, seed)
+                        goal_alignment.reset_authorizations(task['goal_alignment'])
+                    else:
+                        task['goal_alignment'] = goal_alignment.initial(conn, task, seed)
+                elif mode not in collab.FIELDS:
+                    task.pop('goal_alignment', None)
             task.update(mode=mode, manual_mode=True, approval_version=version+1)
             task['status'] = ('REJECTED' if mode == 'daily' else 'PROPOSED'
                               if mode == collab.QUICK and task['allowed_paths'] and task['allowed_commands'] else 'DRAFT')
-        return self.public(self.store.update(ident, switch, session=session, version=version, event='mode-changed'))
+        with self.store.connection() as conn:
+            task = self.store.update_in_transaction(conn, ident, lambda row: switch(row, conn), session=session,
+                                                   version=version, event='mode-changed')
+        return self.public(task)
 
     def review_input(self, session, text):
         require(isinstance(text, str) and 0 < len(text.strip()) <= 8000, 'FEEDBACK_REQUIRED')
@@ -323,7 +445,8 @@ class Service:
     @staticmethod
     def public(task):
         result = {key: copy.deepcopy(value) for key, value in task.items() if not key.startswith('_artifact_')
-                  and key not in ('baseline', 'baseline_modes', 'review_input', 'scope_seed', 'round_start_files', '_workspace_identities')}
+                  and key not in ('baseline', 'baseline_modes', 'review_input', 'scope_seed', 'round_start_files',
+                                  '_workspace_identities', '_goal_alignment_required')}
         for key, default in (('scope_history', []), ('scope_request', None), ('checkpoint', None),
                              ('artifacts', []), ('manual_reviews', [])):
             result.setdefault(key, default)
@@ -332,6 +455,11 @@ class Service:
         result['execution_state'] = scope_approval.execution_state(task)
         result['execution_seconds'] = execution_clock.used(task)
         result['spec_ready'] = collab.ready(task)
+        if review := goal_alignment.public(task):
+            result['goal_alignment'] = review
+            result.pop('locked_goal_alignment', None)
+            result.pop('goal_delivery_confirmation', None)
+            result.pop('goal_delivery_needs_confirmation', None)
         if task['status'] == 'DRAFT' and task.get('mode') == 'full_goal' and result['spec_ready']:
             result['spec']['stages'] = checkpoints.stage_plan(task, task['spec'])
         result['acceptance_results'] = collab.results(task)
@@ -545,6 +673,8 @@ class Service:
             require(not t.get('case_only'), 'CASE_MAIL_APPROVAL_REQUIRED')
             if lock:
                 require(t['status'] == 'DRAFT', 'STATE_CONFLICT')
+                if t.get('_goal_alignment_required'):
+                    require('goal_alignment' in t and t['provider'] == goal_alignment.CODEX, 'GOAL_CODEX_REQUIRED')
                 require(collab.ready(t), 'GOAL_SPEC_INCOMPLETE')
                 spec = collab.clean_spec(t['mode'], t['spec'], t['allowed_commands'], t['allowed_paths'],
                                         general=t.get('workspace_mode') == 'general')
@@ -552,6 +682,9 @@ class Service:
                     spec['stages'] = checkpoints.stage_plan(t, spec)
                     t.update(stage_index=0, checkpoint_history=[], stage_diff='', stage_changes=[])
                 t.update(locked_spec=spec, locked_version=version, locked_at=time.time())
+                if 'goal_alignment' in t:
+                    require(t['provider'] == goal_alignment.CODEX, 'GOAL_CODEX_REQUIRED')
+                    t['locked_goal_alignment'] = {**copy.deepcopy(t['goal_alignment']), 'version': version}
             else:
                 require(t['status'] == 'PROPOSED' and t.get('mode', collab.QUICK) == collab.QUICK, 'STATE_CONFLICT')
             self._actor(t, actor)
@@ -823,6 +956,8 @@ class Service:
         collab.archive_round(t)
         t['approval_actor'] = self._actor(t, actor)
         t['approval_version'] += 1
+        if feedback and 'locked_goal_alignment' in t:
+            t['goal_delivery_needs_confirmation'] = True
         now = time.time()
         t['feedback'].append({'version': t['approval_version'], 'text': feedback,
                               'source': t['source'], 'channel': channel, 'at': now,

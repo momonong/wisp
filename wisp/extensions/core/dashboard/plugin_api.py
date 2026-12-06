@@ -20,6 +20,7 @@ if name not in sys.modules:
 runtime = importlib.import_module(name + '.runtime')
 runtime.seed_chat_layout(root)
 model_ledger = importlib.import_module(name + '.model_ledger')
+goal_alignment = importlib.import_module(name + '.goal_alignment')
 get_service = runtime.get_service
 memory_api = importlib.import_module(name + '.memory_api')
 memory_context = importlib.import_module(name + '.memory_context')
@@ -80,12 +81,36 @@ class RevisionScope(BaseModel):
     reason: str = Field(default='', max_length=2000)
 
 
+class GoalPreferenceEdit(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    id: str = Field(min_length=1, max_length=64)
+    text: str = Field(min_length=1, max_length=1000)
+    scope: Literal['personal', 'project']
+    mode: Literal['once', 'future']
+
+
+class GoalDeliveryAction(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    kind: Literal['preview', 'merge', 'push', 'deploy']
+    target: dict[str, str] = Field(max_length=4)
+    authorized: StrictBool
+
+
+class GoalDeliveryCheck(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    session_id: str = Field(min_length=1, max_length=256)
+    task_id: str = Field(pattern='^[a-f0-9]{32}$')
+    version: int = Field(ge=1)
+    kind: Literal['preview', 'merge', 'push', 'deploy']
+    target: dict[str, str] = Field(max_length=4)
+
+
 class Action(BaseModel):
     model_config = ConfigDict(extra='forbid')
     session_id: str = Field(min_length=1, max_length=256)
     task_id: str = Field(pattern='^[a-f0-9]{32}$')
     version: int = Field(ge=1, strict=True)
-    action: Literal['approve','reject','revise','approve_scope','reject_scope','checkpoint','manual_review','revise_manual','revise_saved_document','cancel','accept','check','preview_apply','apply','rollback','project_context','share_project','preview_verify','verify','record_note','update_note','lock_goal','discuss','switch_mode','select_subscription']
+    action: Literal['approve','reject','revise','approve_scope','reject_scope','checkpoint','manual_review','revise_manual','revise_saved_document','cancel','accept','check','preview_apply','apply','rollback','project_context','share_project','preview_verify','verify','record_note','update_note','lock_goal','discuss','switch_mode','select_subscription','set_goal_preference','set_goal_actions']
     mode: Literal['daily','quick_fix','focused_goal','full_goal'] | None = None
     feedback: str = Field(default='', max_length=8000)
     scope: RevisionScope | None = None
@@ -103,9 +128,22 @@ class Action(BaseModel):
     note_text: str = Field(default='', max_length=1000)
     note_revision: int = Field(default=1, ge=1, strict=True)
     note_status: Literal['open','done','withdrawn'] = 'open'
+    goal_preference: GoalPreferenceEdit | None = None
+    goal_actions: list[GoalDeliveryAction] | None = Field(default=None, max_length=4)
+    goal_action_revision: int | None = Field(default=None, ge=0, strict=True)
 
     @model_validator(mode='after')
     def validate_review_action(self):
+        base = {'session_id','task_id','version','action'}
+        goal_inputs = {'set_goal_preference': 'goal_preference', 'set_goal_actions': 'goal_actions'}
+        if key := goal_inputs.get(self.action):
+            fields = self.model_fields_set
+            if self.action == 'set_goal_actions':
+                fields = fields - {'goal_action_revision'}
+            if fields != base | {key} or getattr(self, key) is None:
+                raise ValueError('A Goal action accepts only its own versioned edit.')
+        elif self.model_fields_set & (set(goal_inputs.values()) | {'goal_action_revision'}):
+            raise ValueError('Goal review fields require the matching action.')
         if self.action == 'select_subscription' and self.model_fields_set != {'session_id', 'task_id', 'version', 'action'}:
             raise ValueError('A subscription change uses the current profile route.')
         if self.scope is not None and self.action != 'revise':
@@ -216,6 +254,7 @@ class GeneralGoalDraft(BaseModel):
     mode: Literal['focused_goal', 'full_goal']
     objective: str = Field(min_length=1, max_length=8000)
     deliverables: list[GeneralDeliverable] = Field(min_length=1, max_length=16)
+    alignment: bool = False
 
 
 @router.post('/general-goals')
@@ -226,7 +265,8 @@ def general_goal(body: GeneralGoalDraft):
         selected = runtime.current_workspace(body.session_id, service=service)
         draft = service.propose_general(body.session_id, body.mode, body.objective,
             [item.model_dump() for item in body.deliverables], provider=provider, model=model, reasoning_effort=effort,
-            workspace_selection={**selected, 'primary': None})
+            workspace_selection={**selected, 'primary': None}, alignment=body.alignment or provider == goal_alignment.CODEX,
+            form_pending=True)
         return memory_context.for_card(service.store, draft)
     except (ValueError, OSError, sqlite3.Error) as error:
         raise HTTPException(status_code=409, detail=str(error)) from None
@@ -259,11 +299,25 @@ def artifact(session_id: str = Query(min_length=1, max_length=256),
         raise HTTPException(status_code=409, detail=str(error)) from None
 
 
+@router.post('/goal-delivery/check')
+def goal_delivery_check(body: GoalDeliveryCheck):
+    """Read the live consent check without triggering the external effect."""
+    try:
+        return get_service().check_goal_action(body.session_id, body.task_id, body.version, body.kind, body.target)
+    except (ValueError, OSError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+
+
 @router.post('/action')
 def action(body: Action):
     service=get_service()
     try:
         args=(body.session_id,body.task_id,body.version)
+        if body.action=='set_goal_preference':
+            return service.set_goal_preference(*args, body.goal_preference.model_dump())
+        if body.action=='set_goal_actions':
+            return service.set_goal_actions(*args, [row.model_dump() for row in body.goal_actions],
+                                            delivery_revision=body.goal_action_revision)
         if body.action=='select_subscription':
             return service.select_subscription(*args, runtime.current_development_route())
         if body.action=='switch_mode':

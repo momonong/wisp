@@ -542,7 +542,7 @@ test('the Wisp pane creates a daily draft with two individual deliverables befor
   assert.equal(findButton(form.render(),'建立草稿').props.disabled,false);
   await byType('form')[0].props.onSubmit({preventDefault(){}});
   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),['/general-goals',{method:'POST',body:{
-    session_id:'chat-a',mode:'full_goal',objective:'整理耳機保固送修',deliverables:[
+    session_id:'chat-a',alignment:true,mode:'full_goal',objective:'整理耳機保固送修',deliverables:[
       {title:'行動清單',format:'markdown',expected:'確認每項準備工作'},
       {title:'客服信草稿',format:'html',expected:'核對主旨與故障情形'}
     ]
@@ -920,6 +920,7 @@ test('goal draft displays both spec tiers, required actions, and a ready-only st
   for(const value of ['小型 Goal','草稿・尚未開工','問題邊界','儲存連按','只調整按鈕','送出時停用',
     '操作步驟','連按儲存兩次','預期結果','只送出一次','驗證測試','python3'])assert.ok(content(rendered).includes(value),value);
   assert.deepEqual(calls,[]);
+  assert.equal(nodes(rendered).some(node=>node.props['aria-label']==='目標確認'),false);
   assert.equal(findButton(rendered,'確認定稿並開工').props.disabled,true);
   assert.equal(findButton(rendered,'批准開發'),undefined);
   await findButton(rendered,'繼續討論修改').props.onClick();
@@ -939,6 +940,75 @@ test('goal draft displays both spec tiers, required actions, and a ready-only st
   assert.deepEqual(calls.at(-1),{version:2,action:'lock_goal'});
   task.capabilities={development:{ready:false}};
   assert.equal(findButton(flow.render(),'確認定稿並開工').props.disabled,true);
+});
+
+const alignmentPreference={id:'pref-summary',label:'摘要格式',text:'兩行摘要',scope:'personal',choice:'suggested',
+  source:{title:'上次交付驗收',date:'2026-12-01',reference:'原對話的驗收紀錄'}};
+const deliveryActions=[
+  {kind:'preview',target:{artifact:'release.md',endpoint:''},authorized:false},
+  {kind:'merge',target:{repository:'team/wisp',source:'feat/goal',destination:'main'},authorized:false},
+  {kind:'push',target:{repository:'team/wisp',remote:'origin',destination:'feat/goal'},authorized:false},
+  {kind:'deploy',target:{host:'test-host',service:'wisp',release:'build-42'},authorized:false},
+];
+const findControl=(tree,label)=>nodes(tree).find(node=>node.props['aria-label']===label);
+
+test('the repo Goal records a future preference in the selected project scope',async()=>{
+  const {mountCard}=await load();const actions=[];
+  const task={...baseTask,status:'DRAFT',mode:'focused_goal',spec_ready:false,
+    goal_alignment:{questions:[{text:'哪個分支是驗收基準？',blocking:true},{text:'要附截圖嗎？',blocking:false}],
+      preferences:[alignmentPreference],actions:[]}};
+  const flow=mountCard({task,busy:false,act:async(current,action,extra)=>{
+    actions.push(JSON.parse(JSON.stringify({version:current.approval_version,action,...extra})));return current;
+  }});
+  let tree=flow.render();
+  for(const line of ['待你確認','哪個分支是驗收基準？','選填','要附截圖嗎？','上次交付驗收','2026-12-01','原對話的驗收紀錄'])
+    assert.ok(content(tree).includes(line),line);
+  assert.equal(findButton(tree,'確認定稿並開工').props.disabled,true);
+  assert.ok(findButton(tree,'繼續討論修改'));
+  assert.equal(findControl(tree,'摘要格式').props.value,'兩行摘要');
+  findControl(tree,'摘要格式').props.onChange({target:{value:' 先列決策，再列證據 '}});
+  tree=flow.render();
+  findControl(tree,'摘要格式的預設範圍').props.onChange({target:{value:'project'}});
+  await findButton(flow.render(),'以後都這樣').props.onClick();
+  assert.deepEqual(actions,[{version:2,action:'set_goal_preference',
+    goal_preference:{id:'pref-summary',text:'先列決策，再列證據',mode:'future',scope:'project'}}]);
+});
+
+test('the repo Goal saves exact delivery targets and requires renewed consent after target edits',async()=>{
+  const {mountCard}=await load();const actions=[];
+  const task={...baseTask,status:'DRAFT',mode:'full_goal',spec_ready:true,
+    goal_alignment:{questions:[],preferences:[],actions:deliveryActions}};
+  const flow=mountCard({task,busy:false,act:async(current,action,extra)=>{
+    actions.push(JSON.parse(JSON.stringify({version:current.approval_version,action,...extra})));return current;
+  }});
+  let tree=flow.render();
+  for(const kind of ['私人預覽','合併','推送','正式部署'])assert.equal(findControl(tree,`授權${kind}`).props.checked,false);
+  assert.equal(findButton(tree,'確認定稿並開工').props.disabled,false);
+  const change=(label,value)=>findControl(flow.render(),label).props.onChange({target:{value}});
+  const consent=(kind,checked)=>findControl(flow.render(),`授權${kind}`).props.onChange({target:{checked}});
+  consent('私人預覽',true);
+  assert.equal(findButton(flow.render(),'儲存交付授權').props.disabled,true);
+  assert.equal(findButton(flow.render(),'確認定稿並開工').props.disabled,true);
+  findButton(flow.render(),'放棄交付授權編輯').props.onClick();
+  assert.equal(findControl(flow.render(),'授權私人預覽').props.checked,false);
+  assert.equal(findButton(flow.render(),'確認定稿並開工').props.disabled,false);
+  consent('合併',true);
+  change('合併 · 目的分支',' release/dec ');
+  assert.equal(findControl(flow.render(),'授權合併').props.checked,false);
+  consent('合併',true);
+  tree=flow.render();
+  assert.match(content(tree),/release\/dec/);
+  const save=findButton(tree,'儲存交付授權');
+  assert.equal(save.props.disabled,false);
+  assert.equal(findButton(tree,'確認定稿並開工').props.disabled,true);
+  await save.props.onClick();
+  assert.deepEqual(actions,[{version:2,action:'set_goal_actions',goal_actions:deliveryActions.map(row=>row.kind==='merge'?
+    {...row,target:{...row.target,destination:'release/dec'},authorized:true}:row)}]);
+  task.approval_version=3;
+  assert.equal(findControl(flow.render(),'授權合併').props.checked,false);
+  assert.equal(findControl(flow.render(),'合併 · 目的分支').props.value,'main');
+  await save.props.onClick();
+  assert.equal(actions.length,1);
 });
 
 test('goal delivery keeps locked acceptance entries and exposes each test command and real result',async()=>{
@@ -1611,6 +1681,7 @@ test('general directive renders the draft in place and opens work only once on e
   const {flow,tree}=await inlineContent(loadResult,task,ctx);
   assert.match(content(tree),/準備送修資料.*預計交付 2 份文件.*客服信.*核對清單.*序號先保留待填/s);
   assert.equal(findButton(tree,'展開 Wisp 任務'),undefined);
+  assert.equal(findControl(tree,'目標確認'),undefined);
   assert.deepEqual(actions,[]);
   const start=findButton(tree,'確認開工').props.onClick;
   await Promise.all([start(),start()]);
@@ -1619,6 +1690,63 @@ test('general directive renders the draft in place and opens work only once on e
   assert.equal(actions[0].version,3);
   assert.match(content(flow.render()),/準備中/);
   assert.deepEqual(workspaces,[]);
+});
+
+test('the general transcript saves a preference for this Goal and shows locked evidence without controls',async()=>{
+  const actions=[];
+  let task={...intakeDraft,goal_alignment:{questions:[],preferences:[alignmentPreference],actions:deliveryActions}};
+  const ctx={rest:async(path,options)=>{
+    if(options){
+      actions.push(JSON.parse(JSON.stringify(options.body)));
+      task={...task,approval_version:4,goal_alignment:{...task.goal_alignment,
+        preferences:[{...alignmentPreference,choice:'once',text:options.body.goal_preference.text}]}};
+    }
+    return task;
+  }};
+  const {flow,tree}=await inlineContent(await load(),task,ctx);
+  assert.match(content(tree),/上次交付驗收.*原對話的驗收紀錄/s);
+  assert.equal(findControl(tree,'摘要格式的預設範圍'),undefined);
+  findControl(tree,'授權合併').props.onChange({target:{checked:true}});
+  assert.equal(findButton(flow.render(),'確認開工').props.disabled,true);
+  findButton(flow.render(),'放棄交付授權編輯').props.onClick();
+  assert.equal(findButton(flow.render(),'確認開工').props.disabled,false);
+  findControl(tree,'摘要格式').props.onChange({target:{value:'改用條列摘要'}});
+  await findButton(flow.render(),'只改這次').props.onClick();
+  assert.deepEqual(actions,[{session_id:'chat-a',task_id:inlineId,version:3,action:'set_goal_preference',
+    goal_preference:{id:'pref-summary',text:'改用條列摘要',mode:'once',scope:'personal'}}]);
+  assert.match(content(flow.render()),/本次採用/);
+  task={...task,status:'RUNNING',approval_version:5,locked_spec:intakeSpec,goal_alignment:{...task.goal_alignment,
+    actions:deliveryActions.map(row=>row.kind==='deploy'?{...row,authorized:true}:row)}};
+  await flow.poll();
+  const locked=flow.render();
+  assert.match(content(locked),/改用條列摘要/);
+  assert.match(content(locked),/test-host.*wisp.*build-42/s);
+  assert.equal(findControl(locked,'摘要格式'),undefined);
+  assert.equal(findControl(locked,'授權正式部署'),undefined);
+  assert.equal(findButton(locked,'只改這次'),undefined);
+  assert.equal(findButton(locked,'儲存交付授權'),undefined);
+});
+
+test('the inline Goal saves a pending withdrawal before accepting a reviewed delivery',async()=>{
+  const actions=[];
+  let task={...intakeReview,acceptance_results:intakeReview.acceptance_results.map(row=>({...row,result:'passed'})),
+    goal_alignment:{questions:[],preferences:[],delivery_editable:true,delivery_revision:2,
+      actions:deliveryActions.map(row=>row.kind==='deploy'?{...row,authorized:true}:row)}};
+  const ctx={rest:async(path,options)=>{
+    if(options){
+      actions.push(JSON.parse(JSON.stringify(options.body)));
+      task={...task,goal_alignment:{...task.goal_alignment,delivery_revision:3,actions:options.body.goal_actions}};
+    }
+    return task;
+  }};
+  const {flow,tree}=await inlineContent(await load(),task,ctx);
+  assert.equal(findButton(tree,'簽核並保存交付').props.disabled,false);
+  findControl(tree,'授權正式部署').props.onChange({target:{checked:false}});
+  assert.equal(findButton(flow.render(),'簽核並保存交付').props.disabled,true);
+  await findButton(flow.render(),'儲存交付授權').props.onClick();
+  assert.equal(actions[0].goal_action_revision,2);
+  assert.equal(actions[0].goal_actions.find(row=>row.kind==='deploy').authorized,false);
+  assert.equal(findButton(flow.render(),'簽核並保存交付').props.disabled,false);
 });
 
 test('an old daily draft can explicitly select the profile subscription and still needs approval',async()=>{

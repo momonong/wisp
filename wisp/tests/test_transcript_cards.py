@@ -32,7 +32,7 @@ class TranscriptCardTests(unittest.TestCase):
             register_system_prompt_section=lambda *args: None))
         with (patch.object(plugin, 'get_service', return_value=service),
               patch.object(plugin, 'current_session', return_value=SESSION),
-              patch.object(plugin, 'current_development_route', return_value=('hermes-openai-api', 'gpt-test', 'high'))):
+              patch.object(plugin, 'current_development_route', return_value=('hermes-openai-codex', 'gpt-test', 'high'))):
             self.result = self.tools['wisp_propose'](DRAFT)
             task = json.loads(self.result)
             self.assertEqual(task['task']['status'], 'DRAFT')

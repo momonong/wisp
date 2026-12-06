@@ -13,6 +13,9 @@ POLICY = '''Wisp 開發流程：日常對話與小型唯讀問題直接回答。
 POLICY += ' wisp_status 的 overview=true 可讀來源接點與本對話的 Wisp 工作者請求帳本；不是帳戶配額、費用或所有工具的總用量。設定存在不代表登入有效；未接入的來源不得宣稱可派發。'
 POLICY += ' 任務卡的決策／待辦由 GUI 或已授權操作者保存，附來源。只把有效紀錄當接續資料；已撤回決策不可當現行決策，待辦完成不等於程式驗收通過。紀錄及摘要不授權新工作；模型不可自行保存、勾選完成或改任務批准。'
 POLICY += ' notes_truncated 或 text_truncated 表示紀錄有省略，不能推論被省略的限制；需要依據時用 wisp_status 的 objective_id 讀原任務完整紀錄。'
+POLICY += '''
+對話定案時，先用原卡回述成果，再確認最影響範圍、設計或驗收的缺口。用 spec.questions 記錄待釐清事項，每項填 text 與 blocking。必要答案未確定時保留 blocking=true；可自行處理的細節不用追問。回答後用原卡的 objective_id 和最新 version 更新規格，明確移除已釐清的問題。保留既有已確認欄位。驗收要有能重現的操作與預期結果，以及和風險相稱的失敗或回歸情境。把架構取捨、測試依據、既有可沿用設計與必要擴充留在本張草稿。預填偏好和來源供使用者核對。任何私人預覽、合併、推送、正式部署的計畫或以往偏好皆不授權操作；只有使用者在本張卡確認目標才記錄本次授權。
+'''
 
 POLICY += '''
 使用者用一般語言交辦時，主動判斷協作層級。日常問題直接回答；單點行為修正（包括只敘述症狀）使用 quick_fix。範圍有歧義先問一個能決定做法的問題，同時建議 focused_goal 或 full_goal。單一複雜問題選 focused_goal，跨模組、多階段或新產品選 full_goal。使用者可指定層級。開發需求請先用 wisp_status(project_files=true) 確認目前專案，用 wisp_status 的 primary_inspect 檢視使用者在本對話選取的主資料夾。以 list 列目錄、read 讀相對檔名、search 用 query 找出相關文字，再核對測試。不要用 shell、寫檔、背景任務或其他代理代做。用 wisp_propose 建卡，獨立一行原樣輸出工具的 ::wisp-task 指令。Quick Fix 要列可改檔（含需要新增的回歸測試）、可讀檔、專案現有的測試 argv 與足夠連續修訂的總請求上限。已有 DRAFT 或同一目標的 PROPOSED，用 objective_id 和 version 更新原卡。Goal 可先存不完整草稿，用 spec.fields 和 spec.acceptance 逐輪補齊。steps 是操作步驟，expected 是可觀察結果。command 條目用 command_id 對應 allowed_commands。需要人實際讀報告或看畫面時，用 spec.artifacts 列出路徑與標題，在 manual_review 條目提供唯一 id 與 artifact_paths。可同時列自動與人工條目。文字交付物列入可改範圍；PNG 使用獨立交付附件。簽核與帶回意見由使用者在原卡操作。人按確認定稿並開工前只討論。輸入「Wisp Goal 草稿（尚未開工）」代表來自桌面的草稿指令。
@@ -54,6 +57,10 @@ PROPOSE = {'name':'wisp_propose','description':'提出或更新 Wisp 任務卡�
                       'description':'focused_goal: boundary/scope/approach。full_goal: audience/deliverable/architecture/interface/milestones/stop_conditions。只填已釐清欄位。','additionalProperties':False},
             'pending_inputs':{'type':'array','maxItems':16,'items':{'type':'string','minLength':1,'maxLength':2000},
                               'description':'日常交辦可選。每項列出尚缺的資料與可先進行的做法。'},
+            'questions':{'type':'array','maxItems':12,'items':{'type':'object', 'properties':{
+                'text':{'type':'string','minLength':1,'maxLength':500}, 'blocking':{'type':'boolean'}},
+                'required':['text','blocking'],'additionalProperties':False},
+                'description':'待釐清的完整問題清單。決定成果所需的答案須標 blocking；解答後送回更新的清單。'},
             'stages':{'type':'array','minItems':2,'maxItems':collaboration.MAX_STAGES,'items':{
                 'type':'object','properties':{'title':{'type':'string','maxLength':120},
                     'instruction':{'type':'string','maxLength':2000},'allowed_paths':PATHS,
@@ -159,7 +166,7 @@ def new_card(service, session, brief):
             raise ValueError('WORKSPACE_PRIMARY_REQUIRED')
         selected = {**selected, 'primary': None}
         brief = {**brief, 'workspace_mode': 'general'}
-    return service.propose(session, selected['primary'], brief, workspace_selection=selected)
+    return service.propose(session, selected['primary'], brief, workspace_selection=selected, alignment=True)
 
 
 def propose(args, **kwargs):
@@ -186,6 +193,11 @@ def propose(args, **kwargs):
             cwd = current.get('repo')
             task = service.edit_draft(session, cwd, ident, version, args)
         else:
+            if existing := service.store.open_draft(session):
+                current = service.snapshot(session, existing)
+                if 'goal_alignment' in current:
+                    return json.dumps({'error':'CURRENT_CARD_VERSION_REQUIRED',
+                        'objective_id':existing, 'version':current['approval_version']}, ensure_ascii=False)
             provider, model, effort = current_development_route(args.get('model'))
             brief = {**args, 'provider':provider, 'model':model, 'reasoning_effort':effort}
             task = new_card(service, session, brief)

@@ -565,7 +565,7 @@ print(json.dumps([old, card['integration'], previews]))
         with (patch.object(core, 'get_service', return_value=self.service),
               patch.object(core, 'current_session', return_value=SESSION),
               patch.object(core, 'current_project', side_effect=AssertionError('no repo should be requested')),
-              patch.object(core, 'current_development_route', return_value=('hermes-openai-api', 'gpt-6.2-sol', 'high'))):
+              patch.object(core, 'current_development_route', return_value=('hermes-openai-codex', 'gpt-6.2-sol', 'high'))):
             proposed = json.loads(core.propose(arguments))
             self.assertIn('task', proposed, proposed)
             draft = proposed['task']
@@ -588,7 +588,7 @@ print(json.dumps([old, card['integration'], previews]))
         with (patch.object(core, 'get_service', return_value=self.service),
               patch.object(core, 'current_session', return_value=SESSION),
               patch.object(core, 'current_project', side_effect=AssertionError('daily is repo-free')),
-              patch.object(core, 'current_development_route', return_value=('hermes-openai-api', 'gpt-6.2-sol', 'high'))):
+              patch.object(core, 'current_development_route', return_value=('hermes-openai-codex', 'gpt-6.2-sol', 'high'))):
             result = json.loads(core.propose({'mode': 'focused_goal', 'objective': DRAFT['objective'], 'spec': spec}))
         self.assertIn('task', result, result)
         draft = result['task']

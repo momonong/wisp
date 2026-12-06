@@ -5,7 +5,7 @@ import logging
 import sqlite3
 from threading import Lock
 
-from . import memories, runtime
+from . import goal_alignment, memories, runtime
 
 logger = logging.getLogger(__name__)
 # Hermes may invoke pre_llm_call on a bounded background thread, then assemble
@@ -79,10 +79,13 @@ def planning_request(request, session_id='', turn_id='', platform='', **kwargs):
     try:
         store = runtime.get_service().store
         draft = store.open_draft(session_id)
+        aligned = None
         if draft:
-            general = general or store.load(draft, session_id).get('workspace_mode') == 'general'
+            task = store.load(draft, session_id)
+            aligned = task.get('goal_alignment')
+            general = general or task.get('workspace_mode') == 'general'
         project = None if general else runtime.current_workspace(session_id)['primary']
-        result = _add_to_user_input(request, _request_context(project, store))
+        result = _add_to_user_input(request, _request_context(project, store) + goal_alignment.context(aligned))
         if result is not request:
             return {'request': result, 'source': 'wisp-core', 'reason': 'user-preferences'}
     except (ValueError, OSError, sqlite3.Error):
@@ -93,7 +96,8 @@ def worker_request(store, task, message):
     body = message.get('body')
     if not isinstance(body, dict):
         return message
-    context = _request_context(memories.task_project(task), store, worker=True)
+    context = (_request_context(memories.task_project(task), store, worker=True)
+               + goal_alignment.context(task.get('locked_goal_alignment')))
     changed = _add_to_user_input(body, context)
     return {**message, 'body': changed} if changed is not body else message
 
