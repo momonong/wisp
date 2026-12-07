@@ -1,10 +1,9 @@
 """Turn adverse service decisions and case-owner evidence into review-only replies."""
 import re
 
+from . import case_secretary
+from .case_secretary import visible_lines
 
-QUOTE_START = re.compile(
-    r'^(?:-{2,}\s*(?:original message|forwarded message|原始郵件|轉寄郵件)|on .+ wrote:|'
-    r'.+寫道[：:]|(?:from|寄件者|寄信者|发件人|轉寄自)\s*[：:])', re.I)
 DENIAL = re.compile(
     r'(?:拒保|(?:拒絕|拒予|不予)(?:提供)?(?:保固|保修))|不(?:在|屬於?)(?:本公司)?保固範圍|'
     r'(?:過保|保固期滿).{0,18}(?:不予|不受理|無法)(?:更換|換新|維修)|'
@@ -36,18 +35,12 @@ FEE_TWD = re.compile(
     r'\s*(?:(?:為|是|共計|合計|is|of|:)\s*)?(?:NT\s*\$|TWD|新臺幣|新台幣)\s*'
     r'(\d{1,3}(?:,\d{3}){1,2}|\d{1,9})(?![\d,]|\.\d)', re.I)
 PAYMENT_QUESTION = re.compile(r'(?:同意|接受|願意).{0,7}(?:自費|報價|付款)|(?:agree to pay|accept the quote)', re.I)
+COMMITMENT_QUESTION = re.compile(
+    r'(?:同意|接受|願意|確認|請).{0,7}(?:和解|放棄|簽署|承諾|扣款|扣除|先(?:付|繳))|'
+    r'(?:accept|agree to|confirm|sign).{0,25}(?:offer|settlement|waiv\w*|release|deduction|advance charge)', re.I)
 SUMMARIES = {'coverage_denied':'爭取個案免費檢驗與換新', 'refund_denied':'請求退款複核與條款依據',
              'claim_denied':'請求理賠複核與書面依據', 'fee_disputed':'要求費用明細與重新評估',
              'responsibility_deflected':'要求承辦窗口接手並追蹤'}
-
-
-def visible_lines(body):
-    for line in body.splitlines():
-        line = line.strip()
-        if QUOTE_START.match(line) or line in ('--', '——'):
-            break
-        if line and not line.startswith(('>', '＞')):
-            yield line
 
 
 def checked_facts(raw):
@@ -127,9 +120,17 @@ def conflict_types(visible, facts, same_message):
     return [kind for kind in SUMMARIES if kind in found], use_facts
 
 
-def recommend(inbound, evidence, questions):
+def recommend(inbound, evidence, questions, *, history=()):
     visible = list(visible_lines(inbound['body']))
     facts = (evidence or {}).get('facts', {})
+    if review := case_secretary.review(inbound, history=history, item=facts.get('item')):
+        paragraphs = [review['draft']]
+        for question in questions:
+            if not PAYMENT_QUESTION.search(question) and not COMMITMENT_QUESTION.search(question):
+                paragraphs.append(f'> {question}\n〔請補充〕')
+        return {'body':'\n\n'.join(paragraphs), 'advocacy':{
+            'conflicts':[], 'uses_confirmed_facts':review['uses_confirmed_item'],
+            'summary':review['summary'], 'decision':review['decision']}}
     conflicts, use_facts = conflict_types(visible, facts, bool(evidence and evidence['message_id'] == inbound['id']))
     if not conflicts:
         return None

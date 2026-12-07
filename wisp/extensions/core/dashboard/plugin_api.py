@@ -21,6 +21,8 @@ runtime = importlib.import_module(name + '.runtime')
 runtime.seed_chat_layout(root)
 model_ledger = importlib.import_module(name + '.model_ledger')
 goal_alignment = importlib.import_module(name + '.goal_alignment')
+broker_routing = importlib.import_module(name + '.broker_routing')
+broker_integration = importlib.import_module(name + '.broker_integration')
 get_service = runtime.get_service
 memory_api = importlib.import_module(name + '.memory_api')
 memory_context = importlib.import_module(name + '.memory_context')
@@ -35,6 +37,7 @@ case_push_api = importlib.import_module(name + '.case_push_api')
 router = APIRouter(dependencies=[Depends(private_response)], lifespan=case_push_api.lifespan(root))
 memory_api.mount(router, lambda: get_service())
 workspace_picker_api.mount(router, lambda: get_service())
+importlib.import_module(name + '.local_secretary_api').mount(router)
 importlib.import_module(name + '.case_api').mount(router, lambda: get_service())
 case_push_api.mount(router, lambda: get_service().store, plugin_root=root)
 
@@ -43,9 +46,42 @@ case_push_api.mount(router, lambda: get_service().store, plugin_root=root)
 def overview(session_id: str = Query(min_length=1,max_length=256)):
     try:
         service = get_service()
-        return {**runtime.overview(service, session_id), 'ledger': model_ledger.summary(service.store, session_id)}
+        return {**runtime.overview(service, session_id), 'ledger': model_ledger.summary(service.store, session_id),
+                'broker_routing':{'enabled':broker_routing.opted_in(broker_integration._profile())}}
     except (ValueError,OSError) as error:
         raise HTTPException(status_code=409,detail=str(error)) from None
+
+
+@router.get('/broker-routing/receipts')
+def broker_receipts(session_id: str = Query(min_length=1,max_length=256)):
+    try:
+        profile = broker_integration._profile()
+        return {'enabled':broker_routing.opted_in(profile),
+                'receipts':broker_routing.Router.receipts(get_service().store,session_id)}
+    except (OSError, ValueError, sqlite3.Error):
+        raise HTTPException(status_code=503,detail='BROKER_RECEIPTS_UNAVAILABLE') from None
+
+
+class BrokerRecovery(BaseModel):
+    model_config = ConfigDict(extra='forbid',strict=True)
+    session_id: str = Field(min_length=1,max_length=256)
+    request_key: str = Field(pattern='^wisp-[a-f0-9]{64}$')
+
+
+@router.post('/broker-routing/reconcile')
+def reconcile_broker(body: BrokerRecovery):
+    try:
+        _, routes = broker_integration._router(broker_integration._profile(),get_service().store)
+        return {'receipt':routes.reconcile(body.session_id,body.request_key)}
+    except ValueError as error:
+        code = str(error)
+        if code == 'BROKER_OPERATION_NOT_FOUND':
+            raise HTTPException(status_code=404,detail=code) from None
+        if code in ('BROKER_SCOPE_CHANGED','BROKER_LOCAL_OPERATION_REQUIRED'):
+            raise HTTPException(status_code=409,detail=code) from None
+        raise HTTPException(status_code=503,detail='BROKER_RECOVERY_UNAVAILABLE') from None
+    except (OSError, sqlite3.Error):
+        raise HTTPException(status_code=503,detail='BROKER_RECOVERY_UNAVAILABLE') from None
 
 
 class ModelSelection(BaseModel):

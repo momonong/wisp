@@ -18,7 +18,7 @@ VERSION='0.1.4'
 NATIVE_FILES={'host_doctor.py','platform_support.py','launcher.py','profile_migration.py','smoke.py','install.py',
               'app_mode.py','wisp-icon-512.png'}
 DESKTOP_FILES={'native_desktop.py','wisp-main.cjs','wisp-home.js','wisp-home.css'}
-PAYLOAD_FILES=NATIVE_FILES | DESKTOP_FILES | {'wisp.ps1','wisp.cmd','README.md'}
+PAYLOAD_FILES=NATIVE_FILES | DESKTOP_FILES | {'wisp.ps1','wisp.cmd','README.md','gmail_oauth.py'}
 
 
 def digest(data): return hashlib.sha256(data).hexdigest()
@@ -51,6 +51,8 @@ def payload(source):
         result[name]=data
     if b'from . import native_desktop' in result['launcher.py'] and not DESKTOP_FILES <= result.keys():
         raise ValueError('安裝包缺少 Wisp 原生桌面檔案。')
+    if b"bundled_helper('gmail_oauth')" in result['host_doctor.py'] and 'gmail_oauth.py' not in result:
+        raise ValueError('安裝包缺少 Gmail OAuth 健檢元件。')
     return manifest,result
 
 

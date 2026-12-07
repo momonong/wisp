@@ -1,0 +1,38 @@
+{
+  "training": {
+    "comparisons": 12240,
+    "near_match_at_0_85": 0,
+    "identical_turns": 0,
+    "duplicate_ids": 0
+  },
+  "v16_training": {
+    "comparisons": 39882,
+    "near_match_at_0_85": 0,
+    "identical_turns": 0,
+    "duplicate_ids": 0
+  },
+  "first_holdout": {
+    "comparisons": 1360,
+    "near_match_at_0_85": 0,
+    "identical_turns": 0,
+    "duplicate_ids": 0
+  },
+  "second_holdout": {
+    "comparisons": 1088,
+    "near_match_at_0_85": 0,
+    "identical_turns": 0,
+    "duplicate_ids": 0
+  },
+  "original_evaluation": {
+    "comparisons": 2040,
+    "near_match_at_0_85": 0,
+    "identical_turns": 0,
+    "duplicate_ids": 0
+  },
+  "v16_holdout": {
+    "comparisons": 1020,
+    "near_match_at_0_85": 0,
+    "identical_turns": 0,
+    "duplicate_ids": 0
+  }
+}

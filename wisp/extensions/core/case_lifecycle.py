@@ -8,7 +8,8 @@ import sqlite3
 import time
 from uuid import uuid4
 
-from . import case_advocacy
+from . import case_advocacy, case_advice, constraint_guard
+from .case_images import CaseImage, decode_selection, select_images
 from .case_schedule import next_check
 from .store import Store
 
@@ -126,6 +127,12 @@ class CaseStore:
             conn.execute('''CREATE TABLE IF NOT EXISTS case_draft_history (
                 task_id TEXT NOT NULL, draft_id TEXT NOT NULL, body TEXT NOT NULL,
                 PRIMARY KEY(task_id, draft_id))''')
+            conn.execute('''CREATE TABLE IF NOT EXISTS case_draft_revisions (
+                task_id TEXT NOT NULL, draft_id TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL,
+                PRIMARY KEY(task_id, draft_id, version))''')
+            conn.execute('''CREATE TABLE IF NOT EXISTS case_draft_images (
+                task_id TEXT NOT NULL, position INTEGER NOT NULL, content BLOB NOT NULL,
+                PRIMARY KEY(task_id, position))''')
 
             conn.execute("CREATE TABLE IF NOT EXISTS case_migrations (name TEXT PRIMARY KEY)")
             if conn.execute("INSERT OR IGNORE INTO case_migrations VALUES ('taipei-checks-v11')").rowcount:
@@ -135,6 +142,10 @@ class CaseStore:
                     body=json_set(body,'$.next_check_at',?)
                     WHERE next_check_at>? AND (lease_until IS NULL OR lease_until<=?)""", (slot, slot, now, now))
             self._init_notices(conn)
+            conn.execute('''CREATE TABLE IF NOT EXISTS case_model_advice (
+                task_id TEXT NOT NULL, session_id TEXT NOT NULL, version INTEGER NOT NULL,
+                facts TEXT NOT NULL, recommendation TEXT NOT NULL, request_key TEXT NOT NULL,
+                model TEXT, target TEXT, observed_at REAL NOT NULL, PRIMARY KEY(task_id,session_id))''')
 
     @staticmethod
     def _init_notices(conn):
@@ -176,7 +187,46 @@ class CaseStore:
     @staticmethod
     def _by_session(conn, session_id):
         row = conn.execute('SELECT body FROM case_lifecycles WHERE session_id=?', (session_id,)).fetchone()
-        return _public(json.loads(row[0])) if row else None
+        return CaseStore._with_model_advice(conn,json.loads(row[0])) if row else None
+
+    @staticmethod
+    def _with_model_advice(conn, case):
+        case = _public(case)
+        if not conn.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='case_model_advice'").fetchone():
+            return case
+        row = conn.execute('''SELECT facts,recommendation,request_key,model,target,observed_at FROM case_model_advice
+            WHERE task_id=? AND session_id=? AND version=?''',
+                           (case['task_id'],case['session_id'],case['version'])).fetchone()
+        if row:
+            try:
+                known = case_advice.facts(case)
+                matches = json.loads(row[0]) == known and row[1] in case_advice.choices(known)
+            except (TypeError,ValueError):
+                matches = False
+            if matches:
+                return {**case,'model_advice':{'code':row[1],'text':case_advice.TEXT[row[1]],'request_key':row[2],
+                        'model':row[3],'target':row[4],'observed_at':row[5],'case_version':case['version']}}
+        return case
+
+    def save_model_advice(self, task_id, session_id, version, known, recommendation, receipt):
+        if recommendation not in case_advice.choices(known) or receipt.get('status') != 'completed':
+            return False
+        with self.store.connection() as conn:
+            current = self._load(conn,task_id,session_id)
+            if version != current.get('version',1) or known != case_advice.facts(current):
+                return False
+            origin = conn.execute('''SELECT model,target FROM wisp_model_routes
+                WHERE request_key=? AND session=? AND provider='quota-local-only' AND feature='case_state'
+                AND status='completed' ''', (receipt['key'],session_id)).fetchone()
+            if not origin:
+                return False
+            conn.execute('''INSERT INTO case_model_advice VALUES (?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(task_id,session_id) DO UPDATE SET version=excluded.version,facts=excluded.facts,
+                recommendation=excluded.recommendation,request_key=excluded.request_key,
+                model=excluded.model,target=excluded.target,observed_at=excluded.observed_at''',
+                         (task_id,session_id,version,json.dumps(known),recommendation,receipt['key'],
+                          origin[0],origin[1],self.clock()))
+        return True
 
     @classmethod
     def read_session(cls, path, session_id):
@@ -228,6 +278,16 @@ class CaseStore:
                                  (task_id, record['id'], json.dumps(record, ensure_ascii=False))).rowcount)
 
     @staticmethod
+    def _recommend(conn, case, inbound, evidence, questions):
+        rows = conn.execute('''SELECT body FROM case_mail_records WHERE task_id=? AND message_id<>?
+                               AND json_extract(body,'$.direction')='inbound'
+                               AND json_extract(body,'$.received_at')<=?
+                               ORDER BY json_extract(body,'$.received_at') DESC, rowid DESC LIMIT 12''',
+                            (case['task_id'], inbound['id'], inbound['received_at']))
+        history = [json.loads(row[0]) for row in rows]
+        return case_advocacy.recommend(inbound, evidence, questions, history=history)
+
+    @staticmethod
     def _open(case):
         if case['lifecycle_state'] == RESOLVED:
             raise ValueError('CASE_CLOSED')
@@ -242,7 +302,7 @@ class CaseStore:
     def get(self, task_id, session_id):
         with self.store.connection(immediate=False) as conn:
             row = self._read(conn, task_id, session_id)
-            return _public(json.loads(row[0])) if row else None
+            return self._with_model_advice(conn,json.loads(row[0])) if row else None
 
     def for_session(self, session_id):
         with self.store.connection(immediate=False) as conn:
@@ -265,16 +325,112 @@ class CaseStore:
             rows = conn.execute('SELECT body FROM case_draft_history WHERE task_id=? ORDER BY rowid', (task_id,))
             return [json.loads(row[0]) for row in rows]
 
-    def start(self, task_id, session_id, recipient, subject, body, *, new_task=None):
+    @staticmethod
+    def _remember_revision(conn, task_id, draft):
+        conn.execute('INSERT INTO case_draft_revisions VALUES (?,?,?,?)',
+                     (task_id, draft['id'], draft['version'], draft['body']))
+
+    @staticmethod
+    def _review_user_text(db, session_id):
+        # The gateway and task store share a profile. Read only human turns
+        # from the bound session, leaving other chats and mailbox contents out.
+        if db.parent.parent.name != 'plugin-data':
+            return None
+        chat = db.parents[2] / 'state.db'
+        if not chat.is_file() or chat.is_symlink():
+            return None
+        with closing(sqlite3.connect(chat.as_uri() + '?mode=ro', uri=True, timeout=5)) as conn:
+            columns = {row[1] for row in conn.execute('PRAGMA table_info(messages)')}
+            if not {'session_id', 'role', 'content'} <= columns:
+                return None
+            active = 'AND active = 1' if 'active' in columns else ''
+            rows = conn.execute(f'''SELECT substr(content, 1, 16385) FROM messages
+                WHERE session_id=? AND role='user' {active} AND typeof(content)='text'
+                ORDER BY rowid DESC LIMIT 129''', (session_id,)).fetchall()
+        messages = [{'role': 'user', 'content': content[:16384]} for content, in reversed(rows[:128])]
+        return messages, len(rows) > 128 or any(len(content) > 16384 for content, in rows)
+
+    @classmethod
+    def read_review(cls, path, task_id, session_id, draft_id, version):
+        """Read the preceding wording and citation labels for the current draft."""
+        db = cls._db_path(path)
+        if not db.exists():
+            raise ValueError('CASE_NOT_FOUND')
+        with closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True, timeout=10)) as conn:
+            conn.execute('BEGIN')
+            case = cls._load(conn, task_id, session_id)
+            cls._open(case)
+            draft = cls._current_draft(case, draft_id, version)
+            if draft['status'] not in {'DRAFT', 'SEND_REJECTED'}:
+                raise ValueError('CASE_DRAFT_NOT_EDITABLE')
+            available = conn.execute("SELECT 1 FROM sqlite_schema WHERE name='case_draft_revisions' AND type='table'").fetchone()
+            prior = conn.execute('''SELECT version,body FROM case_draft_revisions
+                WHERE task_id=? AND draft_id=? AND version<? ORDER BY version DESC LIMIT 1''',
+                (task_id, draft_id, version)).fetchone() if available else None
+            evidence = []
+            requested = (draft.get('advocacy') or {}).get('decision', {}).get('evidence', [])
+            for source in requested:
+                row = conn.execute('SELECT body FROM case_mail_records WHERE task_id=? AND message_id=?',
+                                   (task_id, source.get('message_id'))).fetchone()
+                if row:
+                    mail = json.loads(row[0])
+                    evidence.append({'id': mail['id'], 'subject': mail['subject'],
+                                     'received_at': mail['received_at'], 'excerpt': source['excerpt']})
+            snapshot = {'previous': {'version': prior[0], 'body': prior[1]} if prior else None, 'evidence': evidence}
+        if (source := cls._review_user_text(db, session_id)) is not None:
+            messages, limited = source
+            check = constraint_guard.inspect_constraints(messages, draft['body'], case_send_approval=True)
+            if limited:
+                check.update(status='review_required', partial_history=True)
+            snapshot['constraint_check'] = check
+        return snapshot
+
+    @staticmethod
+    def _read_images(conn, task_id, draft):
+        manifest = draft.get('attachments', [])
+        if not manifest:
+            return []
+        rows = conn.execute('SELECT position,content FROM case_draft_images WHERE task_id=? ORDER BY position', (task_id,)).fetchall()
+        if len(rows) != len(manifest) or any(position != index or not isinstance(data, bytes)
+                                             for index, (position, data) in enumerate(rows)):
+            raise ValueError('CASE_ATTACHMENT_CONTENT_MISMATCH')
+        images = [CaseImage(info['filename'], info['mime_type'], data) for info, (_, data) in zip(manifest, rows)]
+        if [image.descriptor() for image in images] != manifest:
+            raise ValueError('CASE_ATTACHMENT_CONTENT_MISMATCH')
+        return images
+
+    @staticmethod
+    def _save_images(conn, task_id, draft, images):
+        conn.execute('DELETE FROM case_draft_images WHERE task_id=?', (task_id,))
+        conn.executemany('INSERT INTO case_draft_images VALUES (?,?,?)',
+                         ((task_id, index, image.data) for index, image in enumerate(images)))
+        if images:
+            draft['attachments'] = [image.descriptor() for image in images]
+        else:
+            draft.pop('attachments', None)
+
+    def draft_images(self, task_id, session_id, draft_id, version):
+        with self.store.connection(immediate=False) as conn:
+            case = self._load(conn, task_id, session_id)
+            self._open(case)
+            draft = self._current_draft(case, draft_id, version)
+            if draft['status'] == 'SENT':
+                raise ValueError('CASE_DRAFT_NOT_EDITABLE')
+            return self._read_images(conn, task_id, draft)
+
+    def start(self, task_id, session_id, recipient, subject, body, *, new_task=None, attachments=None):
         case = _new_case(task_id, session_id, recipient, subject, self.clock())
         case['draft'] = _draft(case, body)
+        images = select_images(decode_selection(attachments), []) if attachments is not None else []
+        manifest = [image.descriptor() for image in images]
         with self.store.connection() as conn:
             row = self._read(conn, task_id, session_id)
             if row:
                 existing = json.loads(row[0])
                 if (not existing['thread_id'] and existing['draft'] and existing['draft']['status'] == 'DRAFT'
                         and existing['draft']['version'] == 1 and existing['subject'] == case['subject']
-                        and existing['recipient'] == case['recipient'] and existing['draft']['body'] == body):
+                        and existing['recipient'] == case['recipient'] and existing['draft']['body'] == body
+                        and existing['draft'].get('attachments', []) == manifest):
                     return _public(existing)
                 raise ValueError('CASE_ALREADY_EXISTS')
             self._require_unbound_session(conn, session_id)
@@ -288,17 +444,24 @@ class CaseStore:
                         or new_task.get('read_paths') != [] or new_task.get('allowed_commands') != []):
                     raise ValueError('CASE_TASK_INVALID')
                 Store.insert_task(conn, new_task)
+            if images:
+                self._save_images(conn, task_id, case['draft'], images)
             self._save(conn, case, notice='DRAFT_READY')
         return _public(case)
 
-    def edit_draft(self, task_id, session_id, draft_id, version, body):
+    def edit_draft(self, task_id, session_id, draft_id, version, body, *, attachments=None):
         body = _body(body)
+        selection = decode_selection(attachments) if attachments is not None else None
         with self.store.connection() as conn:
             case = self._load(conn, task_id, session_id)
             self._open(case)
             draft = self._current_draft(case, draft_id, version)
             if draft['status'] not in {'DRAFT', 'SEND_REJECTED'}:
                 raise ValueError('CASE_DRAFT_NOT_EDITABLE')
+            if selection is not None:
+                existing = self._read_images(conn, task_id, draft) if any(type(item) is int for item in selection) else []
+                self._save_images(conn, task_id, draft, select_images(selection, existing))
+            self._remember_revision(conn, task_id, draft)
             draft.update(body=body, version=version + 1, status='DRAFT', error=None)
             case['updated_at'] = self.clock()
             self._save(conn, case)
@@ -316,7 +479,7 @@ class CaseStore:
                     or draft['parent_message_id'] != inbound['id']):
                 raise ValueError('CASE_DRAFT_NOT_EDITABLE')
             evidence = {'source':'user', 'message_id':inbound['id'], 'facts':facts} if facts else None
-            advice = case_advocacy.recommend(inbound, evidence, case['questions'])
+            advice = self._recommend(conn, case, inbound, evidence, case['questions'])
             updated = dict(draft)
             if advice:
                 updated.update(advice)
@@ -331,6 +494,7 @@ class CaseStore:
                     case['advocacy_evidence'] = evidence
                 else:
                     case.pop('advocacy_evidence', None)
+                self._remember_revision(conn, task_id, draft)
                 updated.update(version=version + 1, status='DRAFT', error=None)
                 case.update(draft=updated, updated_at=self.clock())
                 self._save(conn, case)
@@ -402,6 +566,7 @@ class CaseStore:
             if error is None:
                 self._record_send(conn, case, account, thread_id, message_id, now, draft=draft)
                 draft.update(status='SENT', error=None)
+                conn.execute('DELETE FROM case_draft_images WHERE task_id=?', (task_id,))
             elif unknown:
                 draft.update(status='SEND_UNKNOWN', error=error)
                 case.update(next_action='CHECK_SEND_RECEIPT', updated_at=now)
@@ -523,7 +688,7 @@ class CaseStore:
         if not isinstance(questions, list) or len(questions) > 25:
             raise ValueError('CASE_QUESTIONS_INVALID')
         questions = [_text(question, 1500, 'CASE_QUESTIONS_INVALID') for question in questions]
-        advice = case_advocacy.recommend(latest, case.get('advocacy_evidence'), questions)
+        advice = self._recommend(conn, case, latest, case.get('advocacy_evidence'), questions)
         suggestion = _draft(case, advice['body'] if advice else draft_body, latest['id'])
         suggestion['subject'] = latest['subject']
         if advice:
@@ -534,6 +699,8 @@ class CaseStore:
             archived = {**draft, 'superseded_by_message_id': latest['id'], 'superseded_at': now}
             conn.execute('INSERT INTO case_draft_history VALUES (?,?,?)',
                          (task_id, draft['id'], json.dumps(archived, ensure_ascii=False)))
+        if draft and draft.get('attachments'):
+            conn.execute('DELETE FROM case_draft_images WHERE task_id=?', (task_id,))
         case.update(lifecycle_state=ACTION_REQUIRED_USER, next_action='CONFIRM_DRAFT',
                     latest_inbound=latest, draft=suggestion,
                     questions=questions,
@@ -551,5 +718,6 @@ class CaseStore:
                 raise ValueError('CASE_SEND_PENDING')
             case.update(lifecycle_state=RESOLVED, next_action='CLOSED', updated_at=self.clock(), next_check_at=None)
             self._save(conn, case)
+            conn.execute('DELETE FROM case_draft_images WHERE task_id=?', (task_id,))
             conn.execute('UPDATE case_lifecycles SET lease=NULL,lease_until=NULL WHERE task_id=?', (task_id,))
         return _public(case)

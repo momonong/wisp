@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -113,19 +114,47 @@ def safe_output(text: str) -> str:
                   '[私人啟動連結已隱藏；請在自己的終端執行 wisp --no-open]',text)
 
 
+def secretary_command(argv):
+    parser = argparse.ArgumentParser(prog='wisp secretary', description='用本機模型產生待審草稿。')
+    parser.add_argument('--engines', action='store_true', help='列出已註冊的本機引擎')
+    parser.add_argument('--engine', default='local-secretary-v1')
+    parser.add_argument('--input-json', action='store_true', help='從 stdin 讀取多輪 messages JSON')
+    parser.add_argument('--output', type=Path, help='新建 0600 私人結果檔')
+    parser.add_argument('--profile', type=Path, help='使用指定 profile 驗證開發副本')
+    args = parser.parse_args(argv)
+    try:
+        if args.profile is None:
+            profile = Path(load_config(config_path())['hermes_home'])
+            module = profile / 'plugins/wisp-core/local_secretary.py'
+        else:
+            profile = args.profile.resolve(strict=True)
+            module = Path(__file__).with_name('extensions') / 'core' / 'local_secretary.py'
+        spec = importlib.util.spec_from_file_location('_wisp_local_secretary_cli', module)
+        engine = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(engine)
+        return engine.cli(profile, args)
+    except (ValueError, OSError, ImportError):
+        print('SECRETARY_UNAVAILABLE', file=sys.stderr)
+        return 1
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    parser=argparse.ArgumentParser(prog='wisp',description='開啟 Wisp：沿用 Hermes 的原生對話、工具與開發介面。')
+    if argv and argv[0] == 'secretary':
+        return secretary_command(argv[1:])
+    parser=argparse.ArgumentParser(prog='wisp',description='開啟 Wisp：沿用 Hermes 的原生對話、工具與開發介面。以 wisp secretary 使用本機秘書。')
     parser.add_argument('command',nargs='?',choices=['open','desktop','webapp','status','doctor','prepare','smoke','migrate-profile','install-desktop','native-app'],default='open')
     parser.add_argument('--no-open',action='store_true',help='只在自己的終端顯示一次性登入連結；請勿分享')
     parser.add_argument('--offline',action='store_true',help='執行 smoke 的隔離離線案例')
     parser.add_argument('--json', action='store_true', help='以 JSON 輸出 doctor 的主機就緒檢查')
+    parser.add_argument('--require-gmail', action='store_true', help='doctor 同時要求 Gmail 本機授權就緒')
     parser.add_argument('--dry-run',action='store_true',help='預覽 profile 遷移，不變更資料')
     parser.add_argument('--destination',type=Path,help='指定 profile 遷移目的地')
     parser.add_argument('--version',action='version',version=f'Wisp {VERSION}')
     args=parser.parse_args(argv)
     args.app_mode = not argv and native_linux()
     if args.json and args.command != 'doctor': parser.error('--json 只用於 doctor')
+    if args.require_gmail and args.command != 'doctor': parser.error('--require-gmail 只用於 doctor')
     if args.no_open and args.command not in ('open','webapp'): parser.error('--no-open 只用於開啟 Webapp')
     if args.command=='smoke' and not args.offline: parser.error('smoke 需要 --offline')
     if args.offline and args.command!='smoke': parser.error('--offline 只用於 smoke')
@@ -177,6 +206,9 @@ def run_command(args, path, config):
         else:
             from host_doctor import diagnose
         report = diagnose(config, engine_env(config))
+        gmail = report['capabilities']['gmail_oauth']
+        if args.require_gmail and not gmail['ready']:
+            report['ready'] = False
         if args.json:
             print(json.dumps(report, ensure_ascii=False))
             return 0 if report['ready'] else 1
@@ -185,6 +217,7 @@ def run_command(args, path, config):
             print(f'wisp open：Desktop（Hermes {config["desktop"]["version"]}）')
         for name, item in report['checks'].items():
             print(f"{name}  {item['status']}  {item['detail']}")
+        print(f"Gmail OAuth  {gmail['state']}（本機授權檢查）")
         engine_version = report['checks']['engine']['detail']
         if report['checks']['engine']['status'] == 'ok' and engine_version not in ENGINE_VERSIONS:
             print('此 Hermes 版本未列入實測範圍。', file=sys.stderr)
@@ -194,7 +227,7 @@ def run_command(args, path, config):
         # A configured development profile must pass every readiness check.
         installed = (Path(config['hermes_home']) / 'plugins/wisp-core').exists()
         unsafe = any(item['status'] == 'fail' for item in report['checks'].values())
-        return int(unsafe or (installed and not report['ready']))
+        return int(unsafe or ((installed or args.require_gmail) and not report['ready']))
     if args.command == 'doctor' and args.json:
         print(json.dumps({'schema': 1, 'ready': False, 'checks': {
             'platform': {'status': 'fail', 'detail': 'requires_native_linux'}}}))

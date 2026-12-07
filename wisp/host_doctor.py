@@ -107,18 +107,23 @@ def frontend_status(home):
     return result('ok', 'byte_identical')
 
 
+def bundled_helper(name):
+    root = Path(__file__).resolve().parent
+    helper = root / (name + '.py')
+    if not helper.exists():
+        helper = root / 'extensions/core' / (name + '.py')
+    spec = importlib.util.spec_from_file_location('wisp_native_' + name, helper)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def runtime_status(home):
     core = home / 'plugins/wisp-core'
     metadata = core / 'runtime.json'
     if not regular(metadata):
         return result('missing', 'runtime_metadata')
-    root = Path(__file__).resolve().parent
-    helper = root / 'platform_support.py'
-    if not helper.exists():
-        helper = root / 'extensions/core/platform_support.py'
-    spec = importlib.util.spec_from_file_location('wisp_native_platform', helper)
-    support = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(support)
+    support = bundled_helper('platform_support')
     runtime = json.loads(metadata.read_bytes())
     check = support.assess(runtime, require_runtime=True)
     if not check['ready']:
@@ -233,4 +238,9 @@ def diagnose(config, engine_environment):
         except (OSError, ValueError, IndexError, KeyError, TypeError, ImportError, AttributeError,
                 sqlite3.Error, subprocess.TimeoutExpired):
             checks[name] = result('fail', 'inspection_failed')
-    return {'schema': 1, 'ready': all(v['status'] == 'ok' for v in checks.values()), 'checks': checks}
+    # Read with the trusted CLI's implementation. Never execute a diagnosed profile's plugin.
+    oauth = bundled_helper('gmail_oauth').GmailClient(home).status()
+    if oauth['state'] in ('unsafe_client', 'unsafe_token'):
+        checks['env_permissions'] = result('fail', oauth['state'])
+    return {'schema': 1, 'ready': all(v['status'] == 'ok' for v in checks.values()), 'checks': checks,
+            'capabilities':{'gmail_oauth':{'state':oauth['state'], 'ready':oauth['ready'], 'network_checked':False}}}

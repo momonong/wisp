@@ -1,0 +1,44 @@
+{
+  "constraint-training": {
+    "compared": 12960,
+    "matching_ids": 0,
+    "matching_user_turns": 0,
+    "near_match_at_0_85": 0
+  },
+  "v16-training": {
+    "compared": 42228,
+    "matching_ids": 0,
+    "matching_user_turns": 0,
+    "near_match_at_0_85": 0
+  },
+  "v1-eval": {
+    "compared": 2160,
+    "matching_ids": 0,
+    "matching_user_turns": 0,
+    "near_match_at_0_85": 0
+  },
+  "v16-confirmation": {
+    "compared": 1080,
+    "matching_ids": 0,
+    "matching_user_turns": 0,
+    "near_match_at_0_85": 0
+  },
+  "first-constraint-holdout": {
+    "compared": 1440,
+    "matching_ids": 0,
+    "matching_user_turns": 0,
+    "near_match_at_0_85": 0
+  },
+  "second-constraint-holdout": {
+    "compared": 1152,
+    "matching_ids": 0,
+    "matching_user_turns": 0,
+    "near_match_at_0_85": 0
+  },
+  "third-constraint-holdout": {
+    "compared": 1224,
+    "matching_ids": 0,
+    "matching_user_turns": 0,
+    "near_match_at_0_85": 0
+  }
+}

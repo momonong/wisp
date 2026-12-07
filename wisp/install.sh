@@ -15,7 +15,7 @@ python3 - "$wisp_stage" '__ZIP_SHA256__' <<'PY'
 import hashlib, pathlib, sys, zipfile
 root=pathlib.Path(sys.argv[1]); raw=(root/'wisp.zip').read_bytes()
 if hashlib.sha256(raw).hexdigest()!=sys.argv[2]: raise SystemExit('Wisp archive SHA256 mismatch; nothing installed.')
-allowed={'launcher.py','profile_migration.py','host_doctor.py','platform_support.py','smoke.py','install.py','app_mode.py','native_desktop.py','wisp-main.cjs','wisp-home.js','wisp-home.css','wisp-icon-512.png','wisp.ps1','wisp.cmd','README.md','manifest.json'}
+allowed={'launcher.py','profile_migration.py','host_doctor.py','platform_support.py','gmail_oauth.py','smoke.py','install.py','app_mode.py','native_desktop.py','wisp-main.cjs','wisp-home.js','wisp-home.css','wisp-icon-512.png','wisp.ps1','wisp.cmd','README.md','manifest.json'}
 with zipfile.ZipFile(root/'wisp.zip') as z:
     names=set(z.namelist())
     if names!=allowed or len(z.namelist())!=len(names): raise SystemExit('Unexpected Wisp archive entries.')

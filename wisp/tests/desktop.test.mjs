@@ -2272,3 +2272,46 @@ test('a caller-owned abort signal and request headers never join a retry',async(
   }
   assert.equal(attempts,2);
 });
+
+test('the route receipt panel reconciles only an unknown local operation in the same chat',async()=>{
+  const {api,mountElement,switchSession}=await load();
+  const local={key:'wisp-'+'a'.repeat(64),source:'quota-local-only',status:'unknown',target:'edge-local'};
+  const cloud={key:'wisp-'+'b'.repeat(64),source:'hermes-openai-codex',status:'unknown'};
+  const calls=[];
+  const ctx={rest:async(path,options)=>{
+    calls.push([path,options]);
+    if(options)return {receipt:{...local,status:'completed',model:'edge/model'}};
+    return {receipts:[local,cloud]};
+  }};
+  const flow=mountElement({type:api.BrokerReceiptReview,props:{ctx,scope:api.currentScope()}});
+  await findButton(flow.render(),'查看模型路由收據').props.onClick();
+  const current=flow.render();
+  const recovery=nodes(current).filter(n=>n.type==='button'&&content(n)==='核對此操作');
+  assert.equal(recovery.length,1);
+  await recovery[0].props.onClick();
+  assert.equal(calls[0][0],'/broker-routing/receipts?session_id=chat-a');
+  assert.equal(calls[1][0],'/broker-routing/reconcile');
+  assert.equal(calls[1][1].method,'POST');
+  assert.equal(calls[1][1].body.request_key,local.key);
+  assert.equal(calls[1][1].body.session_id,'chat-a');
+  assert.match(content(flow.render()),/本機 Quota Broker · edge-local · edge\/model/);
+  switchSession();
+  assert.equal(flow.render(),null);
+  await recovery[0].props.onClick();
+  assert.equal(calls.length,2);
+});
+
+test('the case card includes read-only model advice only at the current case version',async()=>{
+  const {mountCase}=await load();
+  let current={...waitingCase,model_advice:{case_version:waitingCase.version,text:'等到下次排程查信。'}};
+  const view=mountCase({rest:async()=>({case:current})},caseId);
+  view.render();await view.flush();
+  let shown=content(view.render());
+  assert.match(shown,/等待對方回覆/);
+  assert.match(shown,/本機模型建議.*等到下次排程查信/);
+  current={...current,version:waitingCase.version+1};
+  await view.poll();
+  shown=content(view.render());
+  assert.match(shown,/等待對方回覆/);
+  assert.doesNotMatch(shown,/本機模型建議/);
+});

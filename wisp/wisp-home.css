@@ -155,3 +155,312 @@ body.wisp-in-chat section[aria-label="目標確認"] summary {padding-block:4px}
   #wisp-home .wisp-catalogue-meta {column-gap:12px; font-size:13px}
   #wisp-home [data-archive] .wisp-wide {display:none}
 }
+
+/* The Wisp shell keeps Hermes' renderer mounted between its two workbench panes. */
+body:has([data-wisp-desk]) {
+  --wisp-nav-width: clamp(220px, 18vw, 284px);
+  --wisp-review-width: clamp(328px, 26vw, 416px);
+  --wisp-ground: #10100f;
+  --wisp-surface: #191918;
+  --wisp-raised: #242422;
+  --wisp-rule: #343430;
+  --wisp-text: #f1f0ed;
+  --wisp-muted: #b4b3ad;
+  --wisp-meta: #a4a39b;
+  --wisp-decision: #f0c784;
+  --wisp-outline: #d3d9cd;
+  background: var(--wisp-ground);
+}
+
+body:has([data-wisp-desk]) > #root {
+  position: absolute;
+  inset: 0 var(--wisp-review-width) 0 var(--wisp-nav-width);
+  width: auto;
+  height: auto;
+  contain: none;
+}
+
+/* The engine positions its titlebar with a translation. Preserve the offset
+   using top, so the shell's fixed panels stay sized to the entire window. */
+[data-titlebar-cluster="left"]:has(.wisp-desk) {
+  translate: none;
+  top: calc(var(--titlebar-controls-top, 0px) + var(--titlebar-controls-y-nudge, 0px));
+}
+
+.wisp-desk {
+  color-scheme: dark;
+  color: var(--wisp-text);
+  font: 14px/1.5 system-ui, "Noto Sans CJK TC", sans-serif;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.wisp-desk :is(h1,h2,h3,p,blockquote,ul,pre) { margin: 0; }
+.wisp-desk ul { list-style: none; padding: 0; }
+.wisp-desk button {
+  box-sizing: border-box;
+  color: inherit;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 6px 12px;
+  min-height: 36px;
+  font: inherit;
+  cursor: pointer;
+}
+.wisp-desk button:disabled { cursor: default; opacity: .55; }
+.wisp-desk button:not(:disabled):hover { background: var(--wisp-raised); }
+.wisp-desk :is(button,textarea,input,summary,select):focus-visible,
+.wisp-desk :is(nav,aside):focus-visible {
+  outline: 2px solid var(--wisp-outline);
+  outline-offset: -2px;
+}
+.wisp-desk :is(textarea,input):not([type="file"]) {
+  background: var(--wisp-raised);
+  color: var(--wisp-text);
+  border: 1px solid #66665e;
+  box-sizing: border-box;
+  border-radius: 6px;
+  font: inherit;
+  max-width: 100%;
+  padding: 8px 10px;
+}
+
+.wisp-desk-navigation, .wisp-desk-inspector {
+  position: fixed;
+  inset-block: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--wisp-ground);
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.wisp-desk-navigation { inset-inline-start: 0; width: var(--wisp-nav-width); border-inline-end: 1px solid var(--wisp-rule); }
+.wisp-desk-inspector { inset-inline-end: 0; width: var(--wisp-review-width); border-inline-start: 1px solid var(--wisp-rule); }
+.wisp-desk-brand, .wisp-desk-inspector-header {
+  min-height: 63px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--wisp-rule);
+}
+.wisp-desk-brand { -webkit-app-region: drag; app-region: drag; }
+.wisp-desk-brand button { -webkit-app-region: no-drag; app-region: no-drag; }
+.wisp-desk-brand strong { font-size: 19px; letter-spacing: -.035em; }
+.wisp-desk-nav-scroll, .wisp-desk-review-scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #54544f transparent;
+}
+.wisp-desk-nav-scroll { padding: 17px 12px 24px; }
+.wisp-desk-review-scroll { padding: 16px 14px 24px; }
+.wisp-desk-nav-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; padding: 0 4px 7px; }
+.wisp-desk-nav-heading h1 { font-size: 20px; font-weight: 650; letter-spacing: -.025em; }
+.wisp-desk-nav-heading button { background: var(--wisp-surface); color: var(--wisp-muted); }
+.wisp-desk-nav-scroll section { margin-top: 19px; }
+.wisp-desk-nav-scroll h2 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 5px 6px;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--wisp-muted);
+}
+.wisp-desk-nav-scroll h2 span { font: 12px/1.3 ui-monospace, monospace; color: var(--wisp-meta); }
+.wisp-desk-muted { color: var(--wisp-muted); font-size: 13px; }
+.wisp-desk-nav-scroll p { padding: 0 6px; }
+.wisp-desk .wisp-desk-task {
+  display: block;
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 53px;
+  text-align: start;
+  padding: 8px 8px 8px 11px;
+}
+.wisp-desk .wisp-desk-task[aria-current="true"] { background: var(--wisp-raised); }
+.wisp-desk .wisp-desk-task[aria-current="true"] .wisp-desk-row-title { font-weight: 650; }
+.wisp-desk-task[data-state="ACTION_REQUIRED_USER"] .wisp-desk-row-status { color: var(--wisp-decision); }
+.wisp-desk-row-content { display: grid; min-width: 0; gap: 3px; }
+.wisp-desk-row-title { display: block; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wisp-desk-row-status { color: var(--wisp-meta); font-size: 12px; }
+.wisp-desk .wisp-desk-workspace { width: 100%; text-align: start; background: var(--wisp-surface); overflow-wrap: anywhere; }
+.wisp-desk-history { border-top: 1px solid var(--wisp-rule); margin-top: 21px; padding-top: 8px; }
+.wisp-desk summary { cursor: pointer; }
+.wisp-desk-history summary { color: var(--wisp-muted); padding: 8px 5px; }
+.wisp-desk-inspector-header { justify-content: space-between; }
+.wisp-desk-inspector-header h2 { font-size: 17px; letter-spacing: .005em; }
+.wisp-desk-tabs { display: flex; border-bottom: 1px solid var(--wisp-rule); gap: 7px; padding: 0 12px; }
+.wisp-desk .wisp-desk-tabs button { border-radius: 0; color: var(--wisp-muted); border-bottom: 2px solid transparent; }
+.wisp-desk .wisp-desk-tabs [aria-pressed="true"] { color: var(--wisp-text); border-bottom-color: var(--wisp-text); }
+.wisp-desk-guide { padding: 10px 3px; color: var(--wisp-muted); overflow-wrap: anywhere; }
+.wisp-desk-case, .wisp-desk-secretary { --ui-text-secondary: var(--wisp-muted); overflow-wrap: anywhere; }
+.wisp-desk-case > header { padding: 0 3px 12px; }
+.wisp-desk-case > header > div:first-child strong { color: var(--wisp-decision); }
+.wisp-desk-case > header time, .wisp-desk-citations time { color: var(--wisp-meta); font-variant-numeric: tabular-nums; font-size: 12px; }
+.wisp-desk-case p[role="alert"], .wisp-desk-secretary p[role="alert"] { color: #ffd0ba; }
+.wisp-desk-review-context { border-top: 1px solid var(--wisp-rule); }
+.wisp-desk-review-context section { padding: 11px 3px; border-bottom: 1px solid var(--wisp-rule); }
+.wisp-desk-review-context h3, .wisp-desk-secretary h3 {
+  font-size: 14px;
+  font-weight: 650;
+  margin-bottom: 6px;
+}
+.wisp-desk-review-context h3 span { margin-inline-start: 8px; color: var(--wisp-meta); font-variant-numeric: tabular-nums; }
+.wisp-desk-checklist { display: grid; gap: 5px; }
+.wisp-desk-checklist li { display: flex; align-items: flex-start; gap: 9px; }
+.wisp-desk-checklist i { flex: 0 0 10px; height: 10px; border: 1px solid #b08f5e; border-radius: 2px; margin-top: 5px; }
+.wisp-desk-citations li + li { margin-block-start: 9px; }
+.wisp-desk-citation-title { font-weight: 600; }
+.wisp-desk-citations blockquote { border-inline-start: 2px solid #77776b; padding-inline-start: 9px; margin: 5px 0 2px; color: var(--wisp-muted); }
+.wisp-desk-draft, .wisp-desk-summary { background: var(--wisp-surface); padding: 13px; margin-block: 12px; border-radius: 8px; }
+.wisp-desk-case summary { padding: 6px 0; }
+.wisp-desk-case textarea, .wisp-desk-secretary textarea { width: 100%; min-height: 90px; resize: vertical; }
+.wisp-desk-secretary label { display: grid; gap: 5px; }
+.wisp-desk-secretary form p { margin-block: 8px; }
+.wisp-desk-constraints { min-width: 0; margin-block: 8px; padding: 9px 10px; border: 1px solid var(--wisp-rule); border-radius: 5px; }
+.wisp-desk-review-context .wisp-desk-constraints { padding: 9px 10px; border-bottom: 1px solid var(--wisp-rule); }
+.wisp-desk-constraints[data-review="true"] { border-inline-start: 2px solid var(--wisp-decision); }
+.wisp-desk-constraints p { margin-block: 4px 7px; }
+.wisp-desk-send-warning,
+.wisp-desk-constraints [role="status"],
+.wisp-desk-constraints span:not([data-status="preserved"]) { color: var(--wisp-decision); }
+.wisp-desk-constraints li { display: grid; gap: 4px; padding: 6px 0; border-top: 1px solid var(--wisp-rule); }
+.wisp-desk-constraints li div { display: flex; justify-content: space-between; align-items: baseline; gap: 4px 10px; flex-wrap: wrap; }
+.wisp-desk-constraints blockquote { margin: 0; color: var(--wisp-muted); font-size: 13px; overflow-wrap: anywhere; }
+.wisp-desk .wisp-desk-engine { display: flex; align-items: center; gap: 8px; margin-block: 8px; }
+.wisp-desk-engine select { padding: 5px 9px; background: var(--wisp-surface); border: 1px solid var(--wisp-rule); color: var(--wisp-text); border-radius: 4px; }
+
+.wisp-desk-secretary-notes { display: grid; gap: 12px; padding-inline: 4px; }
+.wisp-desk .wisp-desk-secretary-notes ul { list-style: disc; padding-inline-start: 1.2em; }
+.wisp-desk-secretary-notes li + li { margin-block-start: 3px; }
+.wisp-desk-text { white-space: pre-wrap; }
+.wisp-desk-diff { max-height: 15rem; overflow: auto; background: var(--wisp-ground); border-radius: 4px; }
+.wisp-desk-diff pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; padding: 5px 8px; }
+.wisp-desk-diff div span { padding: 0 8px; font-size: 12px; font-weight: 650; }
+.wisp-desk-diff-removed { background: #352520; color: #f4c1ae; }
+.wisp-desk-diff-added { background: #263028; color: #c8edca; }
+.wisp-desk-diff-removed pre { text-decoration: line-through; text-decoration-thickness: 1px; }
+.wisp-desk-return { padding-top: 10px; }
+.wisp-desk .wisp-desk-primary, .wisp-desk-case button[data-variant="default"] {
+  background: #e9e8e2;
+  color: #191918;
+}
+.wisp-desk .wisp-desk-primary:not(:disabled):hover, .wisp-desk-case button[data-variant="default"]:not(:disabled):hover {
+  background: white;
+}
+.wisp-desk-chat-case {
+  box-sizing: border-box;
+  border-inline-start: 2px solid var(--wisp-outline, currentColor);
+  padding: 3px 12px;
+  margin-block: 12px;
+  overflow-wrap: anywhere;
+}
+.wisp-desk-chat-case header { display: flex; flex-wrap: wrap; gap: 3px 12px; align-items: baseline; }
+.wisp-desk-chat-case time { font-size: 12px; }
+.wisp-desk-chat-case details { margin-block: 6px; }
+.wisp-desk-chat-case details p { margin-block: 5px; }
+.wisp-desk-close-nav, .wisp-desk-close-review, .wisp-desk-open-nav, .wisp-desk-open-review { display: none; }
+.wisp-desk-switches { display: flex; gap: 3px; padding-inline: 2px; }
+
+@media (max-width: 1050px) {
+  body:has([data-wisp-desk]) > #root { inset-inline-end: 0; }
+  .wisp-desk-inspector { display: none; }
+  .wisp-desk[data-wisp-desk="review"] .wisp-desk-inspector { display: flex; width: min(100%, 420px); }
+  .wisp-desk-open-review, .wisp-desk-close-review { display: inline-block; }
+}
+
+@media (max-width: 700px) {
+  body:has([data-wisp-desk]) > #root { inset-inline: 0; }
+  .wisp-desk-navigation { display: none; }
+  .wisp-desk[data-wisp-desk="inbox"] .wisp-desk-navigation,
+  .wisp-desk[data-wisp-desk="review"] .wisp-desk-inspector {
+    display: flex;
+    width: 100%;
+    border: 0;
+    padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
+  }
+  .wisp-desk-open-nav, .wisp-desk-close-nav { display: inline-block; }
+  .wisp-desk-close-nav { margin-inline-start: auto; }
+  .wisp-desk button, .wisp-desk summary { min-height: 44px; }
+  .wisp-desk summary { box-sizing: border-box; align-content: center; }
+  .wisp-desk-brand, .wisp-desk-inspector-header { min-height: 57px; }
+  .wisp-desk-nav-scroll, .wisp-desk-review-scroll { padding-inline: 14px; }
+}
+
+body:has(.wisp-desk[data-wisp-native-nav="false"]) #root [data-tree-split] > div:has([data-tree-tab="sessions"]):not(:has([data-tree-tab="workspace"])) {
+  display: none;
+}
+.wisp-desk .wisp-desk-all-chats { margin-top: 10px; color: var(--wisp-muted); text-align: start; }
+.wisp-desk-device-notices { font-size: 13px; color: var(--wisp-muted); padding-inline: 8px; }
+.wisp-desk-device-notices summary { padding-block: 6px; }
+[data-titlebar-cluster="left"]:has(.wisp-desk) {
+  left: calc(var(--wisp-nav-width) + var(--titlebar-controls-left, 0px));
+}
+body:has([data-wisp-desk]) [data-titlebar-cluster="right"] {
+  right: calc(var(--wisp-review-width) + var(--titlebar-tools-right, 0px));
+}
+@media (max-width: 1050px) {
+  body:has([data-wisp-desk]) [data-titlebar-cluster="right"] {
+    right: var(--titlebar-tools-right, 0px);
+  }
+}
+@media (max-width: 700px) {
+  [data-titlebar-cluster="left"]:has(.wisp-desk) { left: var(--titlebar-controls-left, 0px); }
+}
+
+.wisp-desk-timestamps {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 8px;
+  font-size: 12px;
+  color: var(--wisp-muted);
+}
+.wisp-desk-timestamps details > time { display: block; }
+.wisp-desk-timestamps summary { padding: 4px 0; }
+.wisp-desk-timestamps details[open] { flex-basis: 100%; }
+.wisp-desk-decision-actions {
+  position: sticky;
+  bottom: -24px;
+  background: var(--wisp-ground);
+  border-top: 1px solid var(--wisp-rule);
+  z-index: 1;
+  margin: 12px -14px -24px;
+  padding: 9px 14px 12px;
+}
+.wisp-desk-decision-actions > div:not(.wisp-desk-signature) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.wisp-desk-decision-actions button:not([data-variant="default"]) { border-color: var(--wisp-rule); }
+.wisp-desk-draft { scroll-margin-top: 12px; }
+.wisp-desk-checklist i[data-filled="true"] {
+  color: #c8edca;
+  border-color: transparent;
+  font-style: normal;
+  font-size: 13px;
+  line-height: 10px;
+}
+.wisp-desk-checklist small { color: var(--wisp-muted); font-size: 12px; white-space: nowrap; margin-inline-start: auto; }
+
+@media (max-width: 1050px) {
+  body:has(.wisp-desk[data-wisp-desk="review"]) [data-titlebar-cluster="right"] { visibility: hidden; }
+}
+@media (max-width: 700px) {
+  body:has(.wisp-desk[data-wisp-desk="inbox"]) [data-titlebar-cluster="right"] { visibility: hidden; }
+}

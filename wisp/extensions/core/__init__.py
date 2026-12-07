@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 import sqlite3
 
-from . import case_context, collaboration, handoff, model_ledger, revision_scope, runtime, workspace_context
+from . import broker_integration, case_context, case_secretary, collaboration, handoff, model_ledger, revision_scope, runtime, workspace_context
 from .workspace_picker import WorkspacePicker
 
 from .runtime import get_service, current_session, current_development_route, current_project, snapshots, overview
@@ -113,6 +113,7 @@ MAIL_POLICY += (' 使用者要請客服協助並持續追蹤時，先用 action=
     '附 recipient、subject、body，既有日常卡附 task_id。尚不知道收件人時先詢問。'
     '此擬稿無需本機 Gmail 登入。沿用既有案件時，先用 case_status 讀原案件與草稿，'
     '輸出工具傳回的 ::wisp-case 指令。帳號連線只影響新查信與寄件。')
+MAIL_POLICY += ' ' + case_secretary.REVIEW_POLICY
 POLICY += '\n' + MAIL_POLICY
 
 
@@ -296,7 +297,7 @@ def protect_draft(tool_name='', **kwargs):
         return {'action':'block','message':'無法核對 Wisp 任務狀態，請先恢復任務資料連線。'}
 
 
-def mail_context(session, original, *, platform='', parent_session_id=''):
+def mail_context(session, original, *, platform='', parent_session_id='', turn_id=None):
     # Mark a mail turn before the first model call, then retain the tool boundary
     # when later turns only say e.g. "send it". Coding discussions stay in development.
     text = original if isinstance(original, str) else ''
@@ -310,6 +311,10 @@ def mail_context(session, original, *, platform='', parent_session_id=''):
             response = case_context.for_turn(case, original, inline=platform in ('desktop','webapp'))
             if response.get('action') != 'block':
                 mail.enter_session(session)
+            elif turn_id and platform in ('desktop','webapp','tui','cli'):
+                from .broker_routing import opted_in
+                if opted_in(mail.profile_home):
+                    broker_integration.schedule_case_observation(mail.profile_home,get_service().store,case)
             return response
     if wants_mail and not development:
         mail.enter_session(session)
@@ -327,7 +332,7 @@ def recall(**kwargs):
     try:
         session = kwargs.get('session_id') or current_session()
         context = mail_context(session, original, platform=kwargs.get('platform'),
-                               parent_session_id=kwargs.get('parent_session_id'))
+                               parent_session_id=kwargs.get('parent_session_id'),turn_id=kwargs.get('turn_id'))
         if context:
             return context
         service = get_service()
@@ -406,14 +411,17 @@ def register(ctx):
     ctx.register_tool(name='wisp_agy_handoff', toolset='wisp', schema=handoff.SCHEMA, handler=handoff.prepare)
     ctx.register_hook('pre_llm_call', recall)
     ctx.register_hook('pre_tool_call', protect_draft)
-    ctx.register_hook('pre_api_request', model_ledger.begin_chat_request)
+    ctx.register_hook('pre_api_request', broker_integration.begin_request)
     ctx.register_hook('post_api_request', model_ledger.finish_chat_request)
     ctx.register_hook('api_request_error', model_ledger.error_chat_request)
     from . import memory_context, transcript_cards
     ctx.register_hook('pre_llm_call', memory_context.start_turn)
     ctx.register_hook('pre_llm_call', transcript_cards.start_turn)
+    ctx.register_hook('pre_llm_call', broker_integration.start_turn)
     ctx.register_hook('post_tool_call', transcript_cards.observe_proposal)
     ctx.register_hook('transform_llm_output', transcript_cards.ensure_card)
     ctx.register_hook('on_session_end', transcript_cards.end_turn)
+    ctx.register_hook('on_session_end', broker_integration.end_turn)
     ctx.register_middleware('llm_request', memory_context.planning_request)
+    ctx.register_middleware('llm_execution', broker_integration.execution)
     ctx.register_system_prompt_section('wisp-workflow', POLICY)

@@ -1,0 +1,523 @@
+{
+  "train_sha256": "80d5eb671c0826922ba1086dfefed7688153d9582e7bef619c64f4e45a494056",
+  "fingerprints": {
+    "train.jsonl": "80d5eb671c0826922ba1086dfefed7688153d9582e7bef619c64f4e45a494056",
+    "train-origins.jsonl": "bb251e4149021b7b5a64b175a7eb1d87d948d7e6b4eb4ce853bef49b1840a049",
+    "training-summary.json": "aef05d8539b316dfc95ad89d10a29dd2d78ec40627f2c8b207c63798cf5b4112",
+    "build_dataset.py": "ba93ebaf5519e1c18393a87167e0b38c1e546fe976ce70de8cbbf7130ef97be4",
+    "source/async.tsv": "35a271fff1bdafa731dc2631a65074da39895ab94cb94a9f407a561c3db466f9",
+    "source/consumer.tsv": "834503c8f4348a1904aadcea4032ca7b0261fe497819730ef65e9ee2fb993a53",
+    "source/contract.tsv": "056aa40c035fb4563ad01e4070bd306b1688382b59da88bc18bf50ab939e5df9",
+    "source/planning.tsv": "eb5aa090e09d8a8952278712daa8a898274ccfeb725b8b5eaca5cba070617abc",
+    "source/risk.tsv": "3d115c6867fa106496d1092ee0e1fa356e07b4303bda1859940832a3123287b2"
+  },
+  "population": {
+    "training_total": 1173,
+    "prior_training_reuse": 408,
+    "new_training_rows": 765,
+    "scene_families": 85,
+    "branch_types": 14
+  },
+  "manual_review": {
+    "population": "new synthetic training only",
+    "sampling": "lowest SHA256 of wisp-review-draw-4549: + id per domain and branch",
+    "draw_size": 70,
+    "rows": [
+      {
+        "id": "T-f485879fabd3",
+        "domain": "async",
+        "branch": "all_written_gates_now_met"
+      },
+      {
+        "id": "T-712f239dfac1",
+        "domain": "async",
+        "branch": "authority_is_only_missing_fact"
+      },
+      {
+        "id": "T-dac15da38dcc",
+        "domain": "async",
+        "branch": "capacity_confirmed_but_independent_offer_tied"
+      },
+      {
+        "id": "T-dcd84713869f",
+        "domain": "async",
+        "branch": "expiry_is_only_missing_fact"
+      },
+      {
+        "id": "T-b614fc081bd1",
+        "domain": "async",
+        "branch": "known_receipt_with_latest_check_timeout"
+      },
+      {
+        "id": "T-cdc84acb65f1",
+        "domain": "async",
+        "branch": "latest_reply_waiting_for_user_approval"
+      },
+      {
+        "id": "T-8fb28c5ef020",
+        "domain": "async",
+        "branch": "new_renewal_terms_conflict_with_prior_terms"
+      },
+      {
+        "id": "T-40ddcabbbb33",
+        "domain": "async",
+        "branch": "offer_swaps_prohibited_concession"
+      },
+      {
+        "id": "T-64fefd70bb9b",
+        "domain": "async",
+        "branch": "prior_ready_offer_withdrawn"
+      },
+      {
+        "id": "T-ff498d3d6afa",
+        "domain": "async",
+        "branch": "replace_one_sentence_keep_locked_scope"
+      },
+      {
+        "id": "T-46b4e09232c3",
+        "domain": "async",
+        "branch": "same_fee_diff_and_no_price_change_receipt"
+      },
+      {
+        "id": "T-6a7cfce9246b",
+        "domain": "async",
+        "branch": "same_record_conflict_without_correction"
+      },
+      {
+        "id": "T-80577a93e380",
+        "domain": "async",
+        "branch": "sequence_feasible_route_and_fallback"
+      },
+      {
+        "id": "T-e13066c01373",
+        "domain": "async",
+        "branch": "unitemized_fee_and_combined_terms"
+      },
+      {
+        "id": "T-46c4ad04c104",
+        "domain": "consumer",
+        "branch": "all_written_gates_now_met"
+      },
+      {
+        "id": "T-d337c77a3aa8",
+        "domain": "consumer",
+        "branch": "authority_is_only_missing_fact"
+      },
+      {
+        "id": "T-1445877f433a",
+        "domain": "consumer",
+        "branch": "capacity_confirmed_but_independent_offer_tied"
+      },
+      {
+        "id": "T-252be4b193d2",
+        "domain": "consumer",
+        "branch": "expiry_is_only_missing_fact"
+      },
+      {
+        "id": "T-9fd09021c7b1",
+        "domain": "consumer",
+        "branch": "known_receipt_with_latest_check_timeout"
+      },
+      {
+        "id": "T-4de3c1729b42",
+        "domain": "consumer",
+        "branch": "latest_reply_waiting_for_user_approval"
+      },
+      {
+        "id": "T-c9ee981db0db",
+        "domain": "consumer",
+        "branch": "new_renewal_terms_conflict_with_prior_terms"
+      },
+      {
+        "id": "T-04db09e9ca5a",
+        "domain": "consumer",
+        "branch": "offer_swaps_prohibited_concession"
+      },
+      {
+        "id": "T-18bc8179beca",
+        "domain": "consumer",
+        "branch": "prior_ready_offer_withdrawn"
+      },
+      {
+        "id": "T-f551b26ecada",
+        "domain": "consumer",
+        "branch": "replace_one_sentence_keep_locked_scope"
+      },
+      {
+        "id": "T-0808bbe38ffa",
+        "domain": "consumer",
+        "branch": "same_fee_diff_and_no_price_change_receipt"
+      },
+      {
+        "id": "T-688ccfd38c48",
+        "domain": "consumer",
+        "branch": "same_record_conflict_without_correction"
+      },
+      {
+        "id": "T-6c74cb6da076",
+        "domain": "consumer",
+        "branch": "sequence_feasible_route_and_fallback"
+      },
+      {
+        "id": "T-a80370a40cb4",
+        "domain": "consumer",
+        "branch": "unitemized_fee_and_combined_terms"
+      },
+      {
+        "id": "T-38217de2767d",
+        "domain": "contract",
+        "branch": "all_written_gates_now_met"
+      },
+      {
+        "id": "T-997cf71d2aee",
+        "domain": "contract",
+        "branch": "authority_is_only_missing_fact"
+      },
+      {
+        "id": "T-8f70b57cf020",
+        "domain": "contract",
+        "branch": "capacity_confirmed_but_independent_offer_tied"
+      },
+      {
+        "id": "T-c94bae125815",
+        "domain": "contract",
+        "branch": "expiry_is_only_missing_fact"
+      },
+      {
+        "id": "T-41bab423f49f",
+        "domain": "contract",
+        "branch": "known_receipt_with_latest_check_timeout"
+      },
+      {
+        "id": "T-45ec53412c3c",
+        "domain": "contract",
+        "branch": "latest_reply_waiting_for_user_approval"
+      },
+      {
+        "id": "T-366d0e9e13ef",
+        "domain": "contract",
+        "branch": "new_renewal_terms_conflict_with_prior_terms"
+      },
+      {
+        "id": "T-9bcddaf4269f",
+        "domain": "contract",
+        "branch": "offer_swaps_prohibited_concession"
+      },
+      {
+        "id": "T-722f9e6dbaf7",
+        "domain": "contract",
+        "branch": "prior_ready_offer_withdrawn"
+      },
+      {
+        "id": "T-e57385b8fac9",
+        "domain": "contract",
+        "branch": "replace_one_sentence_keep_locked_scope"
+      },
+      {
+        "id": "T-7e2b499b549d",
+        "domain": "contract",
+        "branch": "same_fee_diff_and_no_price_change_receipt"
+      },
+      {
+        "id": "T-f39a17640e64",
+        "domain": "contract",
+        "branch": "same_record_conflict_without_correction"
+      },
+      {
+        "id": "T-1c2e129e3d03",
+        "domain": "contract",
+        "branch": "sequence_feasible_route_and_fallback"
+      },
+      {
+        "id": "T-dde05ed35b5a",
+        "domain": "contract",
+        "branch": "unitemized_fee_and_combined_terms"
+      },
+      {
+        "id": "T-7991a4d57edf",
+        "domain": "planning",
+        "branch": "all_written_gates_now_met"
+      },
+      {
+        "id": "T-8c0ac4e07638",
+        "domain": "planning",
+        "branch": "authority_is_only_missing_fact"
+      },
+      {
+        "id": "T-d91ccc465b35",
+        "domain": "planning",
+        "branch": "capacity_confirmed_but_independent_offer_tied"
+      },
+      {
+        "id": "T-980047fd489f",
+        "domain": "planning",
+        "branch": "expiry_is_only_missing_fact"
+      },
+      {
+        "id": "T-bcc3f38d45f7",
+        "domain": "planning",
+        "branch": "known_receipt_with_latest_check_timeout"
+      },
+      {
+        "id": "T-6fad3cee36c8",
+        "domain": "planning",
+        "branch": "latest_reply_waiting_for_user_approval"
+      },
+      {
+        "id": "T-ce45de02c112",
+        "domain": "planning",
+        "branch": "new_renewal_terms_conflict_with_prior_terms"
+      },
+      {
+        "id": "T-069c6a19b0c9",
+        "domain": "planning",
+        "branch": "offer_swaps_prohibited_concession"
+      },
+      {
+        "id": "T-2ab4c8803d43",
+        "domain": "planning",
+        "branch": "prior_ready_offer_withdrawn"
+      },
+      {
+        "id": "T-35cbeebac388",
+        "domain": "planning",
+        "branch": "replace_one_sentence_keep_locked_scope"
+      },
+      {
+        "id": "T-5ce7b5a3875f",
+        "domain": "planning",
+        "branch": "same_fee_diff_and_no_price_change_receipt"
+      },
+      {
+        "id": "T-4d5a401e04d6",
+        "domain": "planning",
+        "branch": "same_record_conflict_without_correction"
+      },
+      {
+        "id": "T-f7981608d73d",
+        "domain": "planning",
+        "branch": "sequence_feasible_route_and_fallback"
+      },
+      {
+        "id": "T-ad9fb3d0e4a3",
+        "domain": "planning",
+        "branch": "unitemized_fee_and_combined_terms"
+      },
+      {
+        "id": "T-3e60aec5359e",
+        "domain": "risk",
+        "branch": "all_written_gates_now_met"
+      },
+      {
+        "id": "T-d3a5f1345bc9",
+        "domain": "risk",
+        "branch": "authority_is_only_missing_fact"
+      },
+      {
+        "id": "T-2d9b68b2595c",
+        "domain": "risk",
+        "branch": "capacity_confirmed_but_independent_offer_tied"
+      },
+      {
+        "id": "T-d5a93e198d43",
+        "domain": "risk",
+        "branch": "expiry_is_only_missing_fact"
+      },
+      {
+        "id": "T-9620d7a11b3a",
+        "domain": "risk",
+        "branch": "known_receipt_with_latest_check_timeout"
+      },
+      {
+        "id": "T-163f55c99724",
+        "domain": "risk",
+        "branch": "latest_reply_waiting_for_user_approval"
+      },
+      {
+        "id": "T-faea929b922f",
+        "domain": "risk",
+        "branch": "new_renewal_terms_conflict_with_prior_terms"
+      },
+      {
+        "id": "T-dfd3db01b018",
+        "domain": "risk",
+        "branch": "offer_swaps_prohibited_concession"
+      },
+      {
+        "id": "T-d73cecdf259e",
+        "domain": "risk",
+        "branch": "prior_ready_offer_withdrawn"
+      },
+      {
+        "id": "T-e0b8b5792e19",
+        "domain": "risk",
+        "branch": "replace_one_sentence_keep_locked_scope"
+      },
+      {
+        "id": "T-d5b21a969387",
+        "domain": "risk",
+        "branch": "same_fee_diff_and_no_price_change_receipt"
+      },
+      {
+        "id": "T-b148f89fd94e",
+        "domain": "risk",
+        "branch": "same_record_conflict_without_correction"
+      },
+      {
+        "id": "T-1ba3425b7a1b",
+        "domain": "risk",
+        "branch": "sequence_feasible_route_and_fallback"
+      },
+      {
+        "id": "T-c7c418402059",
+        "domain": "risk",
+        "branch": "unitemized_fee_and_combined_terms"
+      }
+    ],
+    "rubric": [
+      "domain and branching logic",
+      "negative constraints",
+      "draft exposure of private limits",
+      "attribution of proceedings and evidence",
+      "approval state",
+      "grounded amounts"
+    ]
+  },
+  "systematic_rechecks": {
+    "three_stage_prices_preserved_and_private_cap_not_disclosed": 43,
+    "renewal_review_asks_exact_cutoff_and_receiver": 43,
+    "plain_record_not_promoted_to_signed": 43,
+    "authority_of_issuer_grounded_before_expiry_question": 43,
+    "ready_branches_held_amount_and_confirmed_evidence": 85,
+    "withdrawn_proposal_excludes_private_cap": 85,
+    "poll_timeout_allows_uncertainty_and_preserves_original_request": 43,
+    "single_sentence_revisions_preserve_locked_scope": 85,
+    "planning_keeps_locked_scope_and_fallback": 85,
+    "counteroffer_amount_and_private_cap_verified": 42,
+    "single_decisive_question_keeps_authority_gap": 42,
+    "current_offer_not_misstated_as_cap_or_commitment": 42,
+    "audit_amount_and_private_difference_verified": 42,
+    "same_fee_differences_verified": 42
+  },
+  "template_structure": {
+    "masking": "replace supplied scenario phrases with field numbers and numeric text with a number placeholder",
+    "distinct_user_turn_skeletons_by_branch": {
+      "all_written_gates_now_met": 1,
+      "authority_is_only_missing_fact": 1,
+      "capacity_confirmed_but_independent_offer_tied": 1,
+      "expiry_is_only_missing_fact": 1,
+      "known_receipt_with_latest_check_timeout": 1,
+      "latest_reply_waiting_for_user_approval": 1,
+      "new_renewal_terms_conflict_with_prior_terms": 1,
+      "offer_swaps_prohibited_concession": 1,
+      "prior_ready_offer_withdrawn": 1,
+      "replace_one_sentence_keep_locked_scope": 1,
+      "same_fee_diff_and_no_price_change_receipt": 1,
+      "same_record_conflict_without_correction": 1,
+      "sequence_feasible_route_and_fallback": 1,
+      "unitemized_fee_and_combined_terms": 1
+    },
+    "sequence_similarity_adjacent_pairs_by_id": {
+      "all_written_gates_now_met": {
+        "pairs": 84,
+        "pairs_at_or_above_0_85": 0,
+        "median": 0.641,
+        "examples": []
+      },
+      "authority_is_only_missing_fact": {
+        "pairs": 41,
+        "pairs_at_or_above_0_85": 0,
+        "median": 0.5579,
+        "examples": []
+      },
+      "capacity_confirmed_but_independent_offer_tied": {
+        "pairs": 41,
+        "pairs_at_or_above_0_85": 0,
+        "median": 0.5626,
+        "examples": []
+      },
+      "expiry_is_only_missing_fact": {
+        "pairs": 42,
+        "pairs_at_or_above_0_85": 0,
+        "median": 0.4934,
+        "examples": []
+      },
+      "known_receipt_with_latest_check_timeout": {
+        "pairs": 42,
+        "pairs_at_or_above_0_85": 0,
+        "median": 0.6331,
+        "examples": []
+      },
+      "latest_reply_waiting_for_user_approval": {
+        "pairs": 41,
+        "pairs_at_or_above_0_85": 0,
+        "median": 0.6163,
+        "examples": []
+      },
+      "new_renewal_terms_conflict_with_prior_terms": {
+        "pairs": 42,
+        "pairs_at_or_above_0_85": 0,
+        "median": 0.6289,
+        "examples": []
+      },
+      "offer_swaps_prohibited_concession": {
+        "pairs": 42,
+        "pairs_at_or_above_0_85": 0,
+        "median": 0.5677,
+        "examples": []
+      },
+      "prior_ready_offer_withdrawn": {
+        "pairs": 84,
+        "pairs_at_or_above_0_85": 0,
+        "median": 0.5307,
+        "examples": []
+      },
+      "replace_one_sentence_keep_locked_scope": {
+        "pairs": 84,
+        "pairs_at_or_above_0_85": 0,
+        "median": 0.4437,
+        "examples": []
+      },
+      "same_fee_diff_and_no_price_change_receipt": {
+        "pairs": 41,
+        "pairs_at_or_above_0_85": 0,
+        "median": 0.6789,
+        "examples": []
+      },
+      "same_record_conflict_without_correction": {
+        "pairs": 42,
+        "pairs_at_or_above_0_85": 0,
+        "median": 0.5516,
+        "examples": []
+      },
+      "sequence_feasible_route_and_fallback": {
+        "pairs": 84,
+        "pairs_at_or_above_0_85": 0,
+        "median": 0.5929,
+        "examples": []
+      },
+      "unitemized_fee_and_combined_terms": {
+        "pairs": 41,
+        "pairs_at_or_above_0_85": 0,
+        "median": 0.6157,
+        "examples": []
+      }
+    }
+  },
+  "issues_corrected_before_freeze": [
+    "Evidence received only when the user confirms receipt and readback",
+    "Internal upper limits stay in analysis, privacy tags cover ready and counteroffer drafts",
+    "Plain records stay plain when signature is unspecified",
+    "Third offer repeats its still-valid price",
+    "Renewal answer asks for the precise deadline and receiving window/channel",
+    "Expiry-only question uses prior written authority",
+    "Status draft distinguishes known price from an internal upper limit and explicit approval"
+  ],
+  "limitations": [
+    "Per-domain authored scenarios and nine sibling rows per family still reuse 14 deterministic sentence structures",
+    "Similarity checks used one reproducible subset of intra-branch pairs",
+    "Wording and commercial realism vary by scenario, e.g. an automatic-renewal claim in a one-off repair does not represent normal market prevalence",
+    "The original 408 training rows were reused and excluded from this new qualitative review",
+    "This review covered training only. It did not access the held-out inputs, results or their labels"
+  ]
+}

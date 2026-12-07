@@ -1,0 +1,32 @@
+{
+  "new_training": {
+    "comparisons": 11520,
+    "near_match_at_0_85": 0,
+    "identical_turns": 0,
+    "duplicate_ids": 0
+  },
+  "v16_training": {
+    "comparisons": 37536,
+    "near_match_at_0_85": 0,
+    "identical_turns": 0,
+    "duplicate_ids": 0
+  },
+  "first_holdout": {
+    "comparisons": 1280,
+    "near_match_at_0_85": 0,
+    "identical_turns": 0,
+    "duplicate_ids": 0
+  },
+  "historical_evaluation": {
+    "comparisons": 1920,
+    "near_match_at_0_85": 0,
+    "identical_turns": 0,
+    "duplicate_ids": 0
+  },
+  "v16_holdout": {
+    "comparisons": 960,
+    "near_match_at_0_85": 0,
+    "identical_turns": 0,
+    "duplicate_ids": 0
+  }
+}

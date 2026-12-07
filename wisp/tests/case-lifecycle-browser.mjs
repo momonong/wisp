@@ -3,6 +3,7 @@
 // WISP_TEST_REACT_ROOT may override the dependency root for React and esbuild.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -17,7 +18,17 @@ const directory = dirname(fileURLToPath(import.meta.url));
 const source = resolve(join(directory, '..', '..'));
 const session = 'wisp-browser-fixture-case';
 const advocacyMode = process.env.WISP_TEST_CASE_ADVOCACY === '1';
-const request = '幫我聯絡杉丘保固，詢問鍵盤接收器失聯怎麼處理。';
+const request = '幫我聯絡杉丘保固，詢問線材接頭鬆脫怎麼處理。';
+// Generated cable illustration. The fixture includes no real photograph.
+const photo = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAJAAAABYCAMAAAAtI45TAAAALVBMVEUeLkUkOVQZJjhDOTxgRj9PSU63bkZbRD2MX0RbanervsSy' +
+  'xco4QVFtVElHXW3/bG8tAAABtUlEQVRo3u3Z646DIBAFYIpiRwv7/o+7ZNMoCuKoZI7ZzPlrwS9cx9QYjUYjlxcsD+OUSVhPLkJ7' +
+  'MhGaswWhNZkIjVGQghSkIDRGQQpSkILQmH8MMseRBFlepEAmvqvrj9LFX7H6vw+y1g2cvHljdBtkbc/ycEUNQEzPQHHSjtf6XZCx' +
+  'HZvDWur3QcwZi+8e8+QiKVAcoOmTZ8r2nhSot+OnlLEpyLvQnQf9zJlaghx99/Jp0DSn2Qj5ML/oAqj5lH3H5imgzT2BBnkaHgUK' +
+  '2YugoO2tTs7Hc+h9FtRs26+HJ2L+2uO2fbp6gp/bo64On3LS9qDLNVk+5FftMeVH4nGbR5ACbfFQ9swyt1nLEnbZXqHwlCtyzYr8' +
+  'xeOKPUh/Bi3b3e/0IfuhuHi4vZTD4xyDZg9xe7yZA9Ag7amDluM5XOm7OcgBPDVQQHgqIKofP9Kgyu2FAKWls6ynDEprQ3+n9yYg' +
+  'n3LEjp89kF8XzpLbKwetP0kByycFlQoYwPDUQCS9mg9AiNnaBxGMUwRh1s4OiBxo6WxBRKF3ryf8P3Wt8JXyPED0NND1rxUpD5Rk' +
+  'NBqNXH4B03VPZH9cH9YAAAAASUVORK5CYII=','base64');
 const output = process.env.WISP_TEST_OUTPUT && resolve(process.env.WISP_TEST_OUTPUT);
 const lookup = root => root ? { paths:[root] } : undefined;
 const browserDependencies = lookup(process.env.WISP_PLAYWRIGHT_ROOT);
@@ -281,7 +292,7 @@ async function verify(profile,javascript) {
     if(advocacyMode){
       await latest.getByText('爭取個案免費檢驗與換新',{exact:true}).waitFor();
       await latest.getByRole('button',{name:'補充已確認的事實'}).click();
-      await latest.getByLabel('對應品項').fill('接收器');
+      await latest.getByLabel('對應品項').fill('線材');
       await latest.getByLabel('實際使用月數').fill('1–2');
       await latest.getByLabel('使用期間沒有外力拉扯').check();
       await latest.getByLabel('觀察到接頭與本體分離').check();
@@ -291,8 +302,8 @@ async function verify(profile,javascript) {
       assert(await latest.getByRole('button',{name:'檢閱並寄出'}).isEnabled());
       await screenshot(latest,'synthetic-advocacy-draft');
     }else{
-      await latest.getByText(/失聯發生在什麼時候/).first().waitFor();
-      await latest.getByText(/更換 USB 插槽/).first().waitFor();
+      await latest.getByText(/在什麼情境下鬆脫/).first().waitFor();
+      await latest.getByText(/能否補充接頭近照/).first().waitFor();
       await latest.getByRole('region',{name:'案件草稿'}).getByText('回覆草稿',{exact:true}).waitFor();
       await card(page).last().getByText('排程已到，待查信',{exact:false}).waitFor();
       await screenshot(reread,'synthetic-next-day-reply-draft');
@@ -327,6 +338,34 @@ async function verify(profile,javascript) {
       checkpoints.afterRevisionReopen=await call(server.origin,'receipt');
       assert.notEqual(checkpoints.afterRevisionReopen.pid,checkpoints.afterRestart.pid);
       assert.equal(checkpoints.afterRevisionReopen.send_count,1);
+    }else{
+      await latest.getByRole('button',{name:'修改草稿',exact:true}).click();
+      const picker=latest.getByLabel('加入圖片附件');
+      await picker.setInputFiles({name:'錯誤照片.svg',mimeType:'image/svg+xml',buffer:Buffer.from('<svg/>')});
+      await latest.getByRole('alert').filter({hasText:'JPEG 或 PNG'}).waitFor();
+      assert(await latest.getByRole('button',{name:'保存草稿',exact:true}).isDisabled());
+      await picker.setInputFiles({name:'線材接頭.png',mimeType:'image/png',buffer:photo});
+      await latest.getByText('線材接頭.png',{exact:true}).waitFor();
+      await latest.getByRole('textbox',{name:'郵件正文'}).fill('您好，附上測試用的線材接頭圖片。再麻煩確認，謝謝。');
+      await latest.getByRole('button',{name:'保存草稿',exact:true}).click();
+      await latest.getByText('草稿已保存。',{exact:true}).waitFor();
+      await latest.getByRole('button',{name:'檢閱並寄出'}).click();
+      await latest.getByRole('button',{name:'預覽 線材接頭.png'}).click();
+      const preview=latest.getByRole('img',{name:'線材接頭.png'});
+      await preview.waitFor();
+      assert.equal(await preview.evaluate(image=>image.decode().then(()=>image.naturalWidth)),144);
+      assert.equal((await call(server.origin,'receipt')).send_count,1);
+      await screenshot(latest,'synthetic-case-image-review');
+      await latest.getByRole('button',{name:'確認寄出',exact:true}).click();
+      await status(latest,'等待對方回覆');
+      await latest.getByRole('button',{name:'核對 Gmail 寄件收據'}).click();
+      await latest.getByText('Gmail 已核對第 3 版寄件收據與圖片附件。',{exact:true}).waitFor();
+      checkpoints.attachmentSent=await call(server.origin,'receipt');
+      assert.equal(checkpoints.attachmentSent.send_count,2);
+      assert.deepEqual(checkpoints.attachmentSent.attachments,[{
+        filename:'線材接頭.png',sha256:createHash('sha256').update(photo).digest('hex'),
+      }]);
+      await screenshot(latest,'synthetic-case-image-receipt');
     }
     if(output)await writeFile(join(output,'synthetic-browser-receipt.json'),JSON.stringify(checkpoints,null,2)+'\n');
     process.stdout.write('PASS isolated Wisp case browser acceptance\n');

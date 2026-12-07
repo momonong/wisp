@@ -292,6 +292,7 @@ function details(title,children,open=false){return h('details',{open,style:{marg
 function sourceLabel(provider){
   if(provider==='hermes-openai-codex')return 'Hermes 的 ChatGPT／Codex 訂閱';
   if(provider==='hermes-openai-api')return 'OpenAI API';
+  if(provider==='quota-local-only')return '本機 Quota Broker';
   return `尚未辨識的來源：${provider??'未指定'}`;
 }
 function draftSubscriptionControl(task,act,busy){
@@ -310,7 +311,8 @@ function ledgerCounts(row){
   const tokens=row.tokens.total_tokens;
   const missing=row.requests-row.requests_with_total_tokens;
   const tokenText=tokens===null?'tokens 未回報':`${tokens.toLocaleString()} tokens`;
-  return `OpenAI API ${row.openai_api_requests} 次 · 訂閱 ${row.subscription_requests} 次 · ${tokenText}${missing?`（${missing} 筆未回報）`:''}`;
+  const local=row.local_requests?` · 本機 Broker ${row.local_requests} 次`:'';
+  return `OpenAI API ${row.openai_api_requests} 次 · 訂閱 ${row.subscription_requests} 次${local} · ${tokenText}${missing?`（${missing} 筆未回報）`:''}`;
 }
 
 function ledgerView(ledger){
@@ -330,6 +332,39 @@ function ledgerView(ledger){
         h('strong',{title:row.task_id},`任務 ${row.task_id.slice(0,12)}`),h('p',null,ledgerCounts(row))))):
       h('p',{style:muted},'這個對話沒有已派送的任務請求。')),
     h('p',{style:muted},'統計使用本機收據。供應商帳戶餘額、費用及底層傳輸重試未查詢。'));
+}
+
+export function BrokerReceiptReview({ctx,scope}){
+  const [rows,setRows]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(false);
+  const operation=useRef(false);
+  const read=async(row=null)=>{
+    if(operation.current||!sameScope(scope))return;
+    operation.current=true;setBusy(true);setError(false);
+    try{
+      if(row){
+        const {receipt}=await ctx.rest('/broker-routing/reconcile',{method:'POST',body:{
+          session_id:scope.session,request_key:row.key}});
+        if(sameScope(scope)&&receipt?.key===row.key)
+          setRows(current=>current?.map(item=>item.key===row.key?receipt:item));
+      }else{
+        const {receipts}=await ctx.rest('/broker-routing/receipts?session_id='+encodeURIComponent(scope.session));
+        if(sameScope(scope))setRows(Array.isArray(receipts)?receipts:[]);
+      }
+    }catch{if(sameScope(scope))setError(true);}
+    finally{operation.current=false;setBusy(false);}
+  };
+  const states={completed:'已取得模型結果',unknown:'結果待確認',failed:'未完成',not_dispatched:'未派送'};
+  if(!sameScope(scope))return null;
+  return h('section',{'aria-label':'對話路由收據',style:{marginBlock:'12px'}},
+    control(busy?'讀取路由中…':rows?'重新讀取原操作':'查看模型路由收據',()=>read(),{disabled:busy}),
+    error&&h('p',{role:'alert'},'目前無法查詢原操作收據。'),
+    rows?.length===0&&h('p',{style:muted},'這個對話目前沒有路由收據。'),
+    rows?.length>0&&h('ul',{style:{paddingInlineStart:'18px'}},...rows.map(row=>h('li',{key:row.key},
+      h('strong',null,states[row.status]??'狀態待確認'),
+      h('p',{style:{...muted,margin:'4px 0'}},[sourceLabel(row.source),row.target,row.model].filter(Boolean).join(' · ')),
+      details('原操作識別碼',h('code',{style:wrap},row.key)),
+      row.source==='quota-local-only'&&row.status==='unknown'&&/^wisp-[a-f0-9]{64}$/.test(row.key)&&
+        control('核對此操作',()=>read(row),{disabled:busy,variant:'ghost'})))));
 }
 
 export function SourceOverview({ctx}){
@@ -398,6 +433,7 @@ export function SourceOverview({ctx}){
         h('p',{style:muted},'模型與推理強度會用於新對話和新任務。既有任務依卡片上的紀錄執行。')),
       sources.model_selection&&!current&&h('p',{style:muted},'請先在 Hermes 選用官方 OpenAI API 或 ChatGPT／Codex 訂閱來源。'),
       value.ledger&&ledgerView(value.ledger),
+      value.broker_routing?.enabled&&h(BrokerReceiptReview,{key:scope.key,ctx,scope}),
       h('strong',null,'來源接點'),
       h('p',null,`Hermes 預設：${sources.hermes_default.provider??'未讀到來源'} / ${sources.hermes_default.model??'未讀到模型'}`),
       h('p',{style:muted},'這是 profile 預設設定；個別聊天可另選模型。開發任務以批准卡上的來源為準。'),
@@ -407,7 +443,8 @@ export function SourceOverview({ctx}){
       h('p',{style:muted},'此檢查不啟動程序；核心隔離政策尚未由此檢查實測，執行驗收仍須通過原有隔離。'),
       h('ul',null,...sources.development_sources.map(source=>h('li',{key:source.id},`${source.label}：開發接點已實作`))),
       h('p',null,'要交給 agy 的工作，可在對話中請 Wisp 整理成目標文件，再由你下載並交給 agy。'),
-      h('p',null,'API Quota Broker 開發接點尚未接通。'),
+      value.broker_routing?.enabled?h('p',null,'此 profile 的日常對話已啟用本機 Broker 路由。開發任務依原卡的已核准來源。'):
+        h('p',null,'API Quota Broker 開發接點尚未接通。'),
       h('strong',null,'這個對話的開發用量'),
       h('p',null,`${usage.task_count} 個任務 · 已用 ${usage.requests_used} 次請求名額 · ${usage.dispatch_committed} 次已進入派送階段`),
       h('p',null,`已回應 ${usage.request_states.completed} · 失敗 ${usage.request_states.failed} · 請求未知 ${usage.request_states.unknown} · 處理中 ${usage.request_states.inflight}`),
@@ -1753,9 +1790,9 @@ function WorkspaceEntry({ctx,openWorkspace}={}){
     {variant:'ghost',style:{minWidth:'auto',paddingInline:'8px'}});
 }
 
-function Workflow({ctx,taskId,sessionId,openWorkspace}){
+function Workflow({ctx,taskId,sessionId,openWorkspace,forceDocked=false}){
   const scope=useScope();
-  const compact=useCompactLayout();
+  const compact=useCompactLayout()&&!forceDocked;
   const key=JSON.stringify([scope.key,taskId,sessionId]);
   const [data,setData]=useState(null),[fetchError,setFetchError]=useState(null),[actionError,setActionError]=useState(null),
     [operation,setOperation]=useState(null),[notice,setNotice]=useState(null);
@@ -2154,6 +2191,11 @@ function caseErrorMessage(error){
   if(code.includes('CASE_ADVOCACY_ITEM_REQUIRED'))return '請指明這些事實對應的品項。';
   if(code.includes('CASE_DRAFT_NEEDS_DETAILS'))return '請先修改草稿，把待補的資料填寫完整。';
   if(code.includes('CASE_SESSION_ALREADY_BOUND'))return '這個對話已有客服案件，可從輸入框上方查看。';
+  if(/ATTACHMENT_(FILE|TOTAL|COUNT|MAIL)_LIMIT/.test(code))return '最多可加入 4 張圖片，單檔 4 MiB、合計 5 MiB。';
+  if(code.includes('ATTACHMENTS_REQUIRE_NATIVE'))return '寄送圖片需要先完成 Wisp 的 Gmail 授權。';
+  if(/ATTACHMENT_(CONTENT_MISMATCH|NOT_FOUND)/.test(code))return '無法讀取保存的圖片。請重新檢閱或更換附件。';
+  if(code.includes('ATTACHMENT_DUPLICATE_FILENAME'))return '請先移除同名附件，或重新命名圖片。';
+  if(code.includes('ATTACHMENT_'))return '請選擇檔名有效且可讀取的 JPEG 或 PNG 圖片。';
   if(/AUTH|OAUTH|GMAIL_NOT_READY|TOKEN|MISSING_CLIENT/i.test(code))return '請先在 Wisp Gmail 完成信箱授權。';
   if(/VERSION|STALE|CONFLICT/i.test(code))return '案件已有更新。請核對目前的草稿版本。';
   if(/UNKNOWN/i.test(code))return '寄送結果待確認。請先核對 Gmail 寄件收據。';
@@ -2162,7 +2204,7 @@ function caseErrorMessage(error){
 
 function caseReceiptMessage(receipt){
   if(receipt?.status==='VERIFIED'&&receipt.source==='gmail-oauth'&&Number.isInteger(receipt.draft_version))
-    return `Gmail 已核對第 ${receipt.draft_version} 版寄件收據。`;
+    return `Gmail 已核對第 ${receipt.draft_version} 版寄件收據${receipt.checks?.approved_attachments?'與圖片附件':''}。`;
   if(receipt?.status==='PENDING')return 'Gmail 寄送結果仍待確認。';
   if(receipt?.status==='MISMATCH')return 'Gmail 寄件證據與核定草稿不符，請核對原信串。';
   if(receipt?.status==='NO_NATIVE_RECEIPT')return '尚無可核對的原生 Gmail 寄件收據。';
@@ -2190,14 +2232,115 @@ function advocacyFields(facts,change,busy){
     field('fee_limit_twd','可接受的維修費上限（新臺幣，僅供比對）',{type:'number',min:0,max:100000000,step:1}));
 }
 
-function CaseWorkflow({ctx,taskId,sessionId,canStart=false,banner=false,inTask=false}){
+const caseImageTypes={'image/jpeg':/\.jpe?g$/i,'image/png':/\.png$/i};
+const caseImageMiB=1024*1024;
+
+function readCaseImage(file){
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onerror=reader.onabort=()=>reject(new Error('CASE_ATTACHMENT_IMAGE_INVALID'));
+    reader.onload=()=>resolve(String(reader.result).split(',',2)[1]);
+    reader.readAsDataURL(file);
+  });
+}
+
+async function caseImageUpload(image){
+  if(!image.file)return {retain:image.retain};
+  return {filename:image.filename,mime_type:image.mime_type,data:await readCaseImage(image.file)};
+}
+
+// Keep the changed block and one line of adjacent context from each version.
+export function caseDraftChanges(before,after){
+  const oldLines=before.split(/\r?\n/),newLines=after.split(/\r?\n/);
+  let start=0,end=0;
+  while(start<Math.min(oldLines.length,newLines.length)&&oldLines[start]===newLines[start])start++;
+  if(start===oldLines.length&&start===newLines.length)return null;
+  while(end<Math.min(oldLines.length,newLines.length)-start&&
+    oldLines[oldLines.length-end-1]===newLines[newLines.length-end-1])end++;
+  return {lead:start?oldLines[start-1]:null,removed:oldLines.slice(start,oldLines.length-end),
+    added:newLines.slice(start,newLines.length-end),tail:end?oldLines[oldLines.length-end]:null};
+}
+
+function ConstraintCheck({check}){
+  if(!check||check.status==='no_constraints')return null;
+  const unresolved=check.items.filter(item=>item.status!=='preserved');
+  const preserved=check.items.filter(item=>item.status==='preserved');
+  const labels={missing:'草稿缺少',conflict:'措辭衝突',uncertain:'需核對',preserved:'草稿已反映'};
+  const rows=items=>h('ul',null,...items.map((item,index)=>h('li',{key:index},
+    h('div',null,h('strong',null,item.label),h('span',{'data-status':item.status},labels[item.status])),
+    h('blockquote',null,item.source))));
+  return h('section',{'aria-label':'約束比對',className:'wisp-desk-constraints','data-review':check.status==='review_required'},
+    h('h3',null,'約束比對'),
+    check.status==='review_required'&&h('p',{role:'status'},
+      unresolved.length?unresolved.length+' 項須核對':'請核對原始要求'),
+    check.partial_history&&h('p',{className:'wisp-desk-muted'},'只比對了最近一段對話。早先提出的限制請一併檢閱。'),
+    unresolved.length>0&&rows(unresolved),
+    preserved.length>0&&h('details',null,
+      h('summary',null,'草稿已反映 '+preserved.length+' 項'),rows(preserved)));
+}
+
+function caseReviewContent(current,draft,snapshot){
+  const questions=Array.isArray(current.questions)?current.questions.filter(question=>typeof question==='string'):[];
+  const decision=draft?.advocacy?.decision;
+  const gapNames={evidence:'原始憑據',terms:'書面條款',scope:'適用範圍',cost:'金額與費用明細',
+    authority:'有權核准的窗口',deadline:'期限',receipt:'收據',connection:'連線狀態',schedule:'排程',compatibility:'相容性'};
+  const gaps=Array.isArray(decision?.gaps)?decision.gaps.map(gap=>gapNames[gap]).filter(Boolean):[];
+  const lines=draft?.body?.split(/\r?\n/)??[];
+  const checklist=[...new Set([...gaps,...questions])].map(text=>{
+    const quotedAt=questions.includes(text)?lines.indexOf('> '+text):-1;
+    const answer=quotedAt>=0?lines[quotedAt+1]?.trim():'';
+    return {text,filled:Boolean(answer&&!answer.startsWith('>')&&!/〔請補充〕|【請填/.test(answer))};
+  });
+  const outstanding=checklist.filter(item=>!item.filled).length;
+  const incoming=current.latest_inbound;
+  const evidence=snapshot?.evidence??[];
+  return h('div',{className:'wisp-desk-review-context'},
+    h(ConstraintCheck,{check:snapshot?.constraint_check}),
+    h('section',{'aria-label':'待補資料'},
+      h('h3',null,'待補資料',checklist.length>0&&h('span',null,outstanding)),
+      checklist.length?h('ul',{className:'wisp-desk-checklist'},...checklist.map(({text,filled})=>h('li',{key:text},
+        h('i',{'aria-hidden':true,'data-filled':filled},filled?'✓':undefined),h('span',null,text),
+        filled&&h('small',null,'已填草稿')))):
+      h('p',{className:'wisp-desk-muted'},'目前沒有列出的待補項目。')),
+    h('section',{'aria-label':'證據引用'},
+      h('h3',null,'證據引用'),
+      evidence.length?h('ul',{className:'wisp-desk-citations'},...evidence.map((source,index)=>h('li',{key:source.id+'-'+index},
+        h('p',{className:'wisp-desk-citation-title'},source.subject),
+        h('blockquote',null,source.excerpt),caseTime('來信',source.received_at)))):
+      incoming?h('div',{className:'wisp-desk-citations'},h('p',{className:'wisp-desk-citation-title'},incoming.subject),
+        h('blockquote',null,incoming.body.slice(0,240)+(incoming.body.length>240?'…':'')),caseTime('最近來信',incoming.received_at)):
+        h('p',{className:'wisp-desk-muted'},'尚無原信串來信可引用。')),
+  );
+}
+
+function caseReviewDiff(draft,previous){
+  if(!previous)return h('p',{className:'wisp-desk-muted'},draft.version===1?'第一版草稿，尚無前版。':'目前沒有可比較的前版文字。');
+  const lines=caseDraftChanges(previous.body,draft.body);
+  if(!lines)return h('p',{className:'wisp-desk-muted'},'文字與上一版相同。');
+  const group=(content,kind,title)=>content.length>0&&h('div',{className:'wisp-desk-diff-'+kind},
+    h('span',null,title),h('pre',null,content.join('\n')));
+  return h('div',{className:'wisp-desk-diff','aria-label':'草稿版本變更'},
+    lines.lead!==null&&h('pre',null,lines.lead),
+    group(lines.removed,'removed','第 '+previous.version+' 版刪除'),
+    group(lines.added,'added','第 '+draft.version+' 版新增'),
+    lines.tail!==null&&h('pre',null,lines.tail));
+}
+
+function CaseTimeline({ctx,taskId,sessionId}){
+  const scope=useScope();
+  if(!sameScope(scope)||(sessionId&&sessionId!==scope.session))return null;
+  return h(CaseWorkflow,{ctx,taskId,sessionId,timeline:true});
+}
+
+function CaseWorkflow({ctx,taskId,sessionId,canStart=false,banner=false,inTask=false,workbench=false,timeline=false,returnToChat}){
   const scope=useScope();
   const key=JSON.stringify([scope.key,taskId,sessionId]);
   const enabled=sameScope(scope)&&(!sessionId||sessionId===scope.session);
   const [record,setRecord]=useState(null),[feedback,setFeedback]=useState(null),[pending,setPending]=useState(null);
   const [intent,setIntent]=useState(null),[expanded,setExpanded]=useState(null);
   const [receipt,setReceipt]=useState(null);
-  const version=useRef(0),request=useRef(null);
+  const [preview,setPreview]=useState(null),[review,setReview]=useState(null);
+  const version=useRef(0),request=useRef(null),draftContent=useRef(null);
   const valid=value=>value===null||(value?.session_id===scope.session&&
     caseTaskId.test(value.task_id??'')&&(!taskId||value.task_id===taskId));
   useEffect(()=>{
@@ -2224,25 +2367,45 @@ function CaseWorkflow({ctx,taskId,sessionId,canStart=false,banner=false,inTask=f
     const timer=setInterval(refresh,8000);
     return()=>{alive=false;clearInterval(timer);};
   },[ctx,key,enabled,taskId]);
-  if(!enabled)return null;
   const loaded=record?.key===key,current=loaded?record.value:null;
   const message=feedback?.key===key?feedback:null;
   const busy=pending?.key===key;
   const draft=current?.draft;
+  const reviewKey=JSON.stringify([key,current?.task_id,draft?.id,draft?.version]);
+  const loadReview=async()=>{
+    const params=new URLSearchParams({session_id:scope.session,draft_id:draft.id,version:draft.version});
+    try{
+      const response=await ctx.rest('/cases/'+current.task_id+'/review?'+params);
+      return {key:reviewKey,data:response?.review};
+    }catch{
+      return {key:reviewKey,error:true};
+    }
+  };
+  useEffect(()=>{
+    if(!enabled||!workbench||!current||!draft||!canEditMail(draft))return;
+    let alive=true;
+    void loadReview().then(snapshot=>{if(alive&&sameScope(scope))setReview(snapshot);});
+    return()=>{alive=false;};
+  },[ctx,enabled,workbench,reviewKey,draft?.status]);
+  if(!enabled)return null;
   const operation=intent?.key===key&&intent.draftId===draft?.id&&intent.version===draft?.version?intent:null;
   const choose=(kind,extra={})=>setIntent({key,kind,draftId:draft?.id,version:draft?.version,...extra});
-  const act=async(action,body={})=>{
+  const act=async(action,body={},images)=>{
     const target=current?.task_id??taskId;
     if(!target||request.current?.key===key||!sameScope(scope))return;
     const token={key,action};
     request.current=token;version.current++;setPending(token);setFeedback(null);
     try{
+      if(images)body={...body,attachments:await Promise.all(images.map(caseImageUpload))};
+      if(!sameScope(scope)||request.current!==token)return;
       const response=await ctx.rest('/cases/'+target+'/'+action,{method:'POST',body:{session_id:scope.session,...body}});
       const latest=response?.case;
       if(!latest||!valid(latest))throw new Error('CASE_SCOPE_CHANGED');
       if(sameScope(scope)&&request.current===token){
         setRecord({key,value:latest});
         setIntent(null);
+        setPreview(null);
+        if(workbench)document.dispatchEvent(new Event('wisp:case-updated'));
         if(action==='check'&&!latest.last_check_error){
           const checked=latest.last_check_attempt_at!==current.last_check_attempt_at;
           const reconciled=latest.next_action!==current.next_action;
@@ -2258,9 +2421,76 @@ function CaseWorkflow({ctx,taskId,sessionId,canStart=false,banner=false,inTask=f
       if(request.current===token){request.current=null;setPending(null);}
     }
   };
+  const savedImages=(draft?.attachments??[]).map((image,retain)=>({...image,retain}));
+  const previewKey=JSON.stringify([key,draft?.id,draft?.version]);
+  const showImage=async image=>{
+    if(!sameScope(scope))return;
+    const identity=image.file??image.retain;
+    if(preview?.key===previewKey&&preview.identity===identity){setPreview(null);return;}
+    const token={key:previewKey,identity};
+    setPreview(token);
+    try{
+      let data;
+      if(image.file)data=await readCaseImage(image.file);
+      else{
+        const query=new URLSearchParams({session_id:scope.session,draft_id:draft.id,
+          version:draft.version,position:image.retain});
+        const saved=await ctx.rest('/cases/'+current.task_id+'/draft-image?'+query);
+        if(saved?.mime_type!==image.mime_type)throw new Error('CASE_ATTACHMENT_CONTENT_MISMATCH');
+        data=saved.data;
+      }
+      if(!sameScope(scope)||typeof data!=='string'||!Object.hasOwn(caseImageTypes,image.mime_type))return;
+      setPreview(previous=>previous===token?{...token,src:`data:${image.mime_type};base64,${data}`}:previous);
+    }catch(error){
+      if(sameScope(scope))setPreview(previous=>previous===token?{...token,error:caseErrorMessage(error)}:previous);
+    }
+  };
+  const imagePanel=(images,form)=>{
+    if(!form&&!images.length)return null;
+    const update=(next,error=null)=>{
+      setPreview(null);
+      setIntent(previous=>previous===form?{...previous,images:next,imageError:error}:previous);
+    };
+    const add=e=>{
+      const files=Array.from(e.target.files??[]);
+      e.target.value='';
+      if(!files.length)return;
+      const added=files.map(file=>({file,filename:file.name.normalize('NFC'),
+        mime_type:file.type||Object.keys(caseImageTypes).find(type=>caseImageTypes[type].test(file.name)),size:file.size}));
+      const next=[...images,...added];
+      if(added.some(image=>!Object.hasOwn(caseImageTypes,image.mime_type)||!caseImageTypes[image.mime_type].test(image.filename)||!image.size))
+        return update(form.images,caseErrorMessage('CASE_ATTACHMENT_TYPE_INVALID'));
+      if(next.length>4||next.some(image=>image.size>4*caseImageMiB)||next.reduce((sum,image)=>sum+image.size,0)>5*caseImageMiB)
+        return update(form.images,caseErrorMessage('CASE_ATTACHMENT_TOTAL_LIMIT'));
+      if(new Set(next.map(image=>image.filename.toLowerCase())).size!==next.length)
+        return update(form.images,caseErrorMessage('CASE_ATTACHMENT_DUPLICATE_FILENAME'));
+      update(next);
+    };
+    return h('section',{'aria-label':'圖片附件',style:{marginTop:'12px',...wrap}},
+      images.length>0&&h('ul',{style:{paddingInlineStart:'20px',marginBlock:'6px'}},...images.map((image,index)=>{
+        const shown=preview?.key===previewKey&&preview.identity===(image.file??image.retain);
+        const size=image.size>=caseImageMiB?`${(image.size/caseImageMiB).toFixed(1)} MiB`:
+          image.size>=1024?`${(image.size/1024).toFixed(1)} KiB`:`${image.size} B`;
+        return h('li',{key:image.filename},h('span',null,image.filename),' ',h('small',{style:muted},size),
+          h('div',{style:{...actionsRow,marginTop:0}},
+            control(shown?'關閉預覽':'預覽',()=>void showImage(image),{variant:'ghost',disabled:!!busy,
+              'aria-label':`${shown?'關閉預覽':'預覽'} ${image.filename}`,'aria-expanded':shown}),
+            form&&control('移除',()=>update(images.filter((_,i)=>i!==index)),{variant:'ghost',disabled:!!busy,
+              'aria-label':`移除 ${image.filename}`})),
+          shown&&(preview.error?h('p',{role:'alert'},preview.error):preview.src?
+            h('img',{src:preview.src,alt:image.filename,style:{display:'block',maxWidth:'100%',maxHeight:'14rem',objectFit:'contain'},
+              onError:()=>setPreview(previous=>previous===preview?{...previous,error:'圖片無法顯示。請檢查原檔或選擇另一張圖片。'}:previous)}):
+            h('p',{role:'status'},'正在載入圖片…')));
+      })),
+      form&&caseField('加入圖片附件',h('input',{type:'file',accept:'.jpg,.jpeg,.png,image/jpeg,image/png',multiple:true,
+        disabled:!!busy,onChange:add,style:{maxWidth:'100%',font:'inherit'}})),
+      form&&h('p',{style:{...muted,margin:'4px 0'}},'JPEG 或 PNG，最多 4 張。單檔 4 MiB，合計 5 MiB。'),
+      form?.imageError&&h('p',{role:'alert'},form.imageError));
+  };
   if(!current){
-    if(!loaded)return !banner&&!canStart&&message?h('p',{role:'alert',style:muted},message.text):null;
-    if(!canStart)return null;
+    if(!loaded)return !banner&&!canStart&&message?h('p',{role:'alert',style:muted},message.text):
+      workbench?h('p',{role:'status',className:'wisp-desk-guide'},'正在讀取原案…'):null;
+    if(!canStart)return workbench?h('p',{className:'wisp-desk-guide'},'此對話尚未建立客服案件。'):null;
     const form=operation?.kind==='initial'?operation:null;
     const update=(field,value)=>setIntent({...form,[field]:value});
     if(!form)return control('加入客服信件追蹤',()=>choose('initial',{recipient:'',subject:'',body:''}));
@@ -2271,12 +2501,13 @@ function CaseWorkflow({ctx,taskId,sessionId,canStart=false,banner=false,inTask=f
         onChange:e=>update('subject',e.target.value)})),
       caseField('郵件正文',h(Textarea,{value:form.body,maxLength:mailBodyLimit,rows:6,disabled:!!busy,
         onChange:e=>update('body',e.target.value),style:{width:'100%',fontSize:'inherit'}})),
+      imagePanel(form.images??[],form),
       message&&h('p',{role:'alert'},message.text),
       h('div',{style:actionsRow},
         control(busy?'正在保存…':'保存案件草稿',()=>act('draft',{recipient:form.recipient.trim(),
-          subject:form.subject.trim(),body:form.body}),{primary:true,disabled:!!busy||
+          subject:form.subject.trim(),body:form.body},form.images),{primary:true,disabled:!!busy||
           !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.recipient.trim())||!form.subject.trim()||!form.body.trim()}),
-        control('取消',()=>setIntent(null),{disabled:!!busy})));
+        control('取消',()=>{setIntent(null);setPreview(null);},{disabled:!!busy})));
   }
   const checkingReceipt=current.next_action==='CHECK_SEND_RECEIPT';
   const receiptKey=JSON.stringify([key,current.sent_message_id,
@@ -2300,6 +2531,11 @@ function CaseWorkflow({ctx,taskId,sessionId,canStart=false,banner=false,inTask=f
   const status=checkingReceipt?'寄送結果待確認':waitingLabel||(caseStates[current.lifecycle_state]??'案件現況待確認');
   const next=caseActions[current.next_action]??'請核對案件紀錄。';
   const open=expanded===key;
+  if(timeline)return h('section',{className:'wisp-desk-chat-case','aria-label':'原案件現況'},
+    h('header',null,h('strong',{role:'status'},status),caseTime('最近更新',current.updated_at)),
+    current.latest_inbound&&h('details',null,h('summary',null,'最近來信'),
+      h('p',{style:caseMailText},current.latest_inbound.body)),
+    control('開啟決策檢查台',()=>document.dispatchEvent(new Event('wisp:reveal-decision')),{variant:'ghost'}));
   if(banner&&!open)return h('section',{'aria-label':'案件現況',style:{...workflowStyle,...wrap,
     display:'flex',alignItems:'center',justifyContent:'space-between',flexWrap:'wrap',gap:'4px 12px',paddingInline:'4px'}},
     h('div',{style:{flex:'1 1 14rem',fontSize:'13px',minWidth:0}},
@@ -2309,43 +2545,113 @@ function CaseWorkflow({ctx,taskId,sessionId,canStart=false,banner=false,inTask=f
     control('查看案件現況',()=>setExpanded(key),{variant:'ghost','aria-expanded':false}));
   const draftIdentity=draft&&{draft_id:draft.id,version:draft.version};
   const canEdit=current.lifecycle_state==='ACTION_REQUIRED_USER'&&draft&&canEditMail(draft);
+  const reviewSnapshot=review?.key===reviewKey?review:null;
+  const waitingForReview=workbench&&canEdit&&!reviewSnapshot;
   const needsDetails=canEdit&&/〔請補充〕|【(?:使用情境|請填[^】\r\n]*)】/.test(draft.body);
   const editing=canEdit&&operation?.kind==='edit';
   const revising=canEdit&&operation?.kind==='advocacy';
   const confirming=draft?.status==='DRAFT'&&operation?.kind==='send'&&!needsDetails;
   const canResolve=current.lifecycle_state!=='ACTION_REQUIRED_ASSISTANT'&&Number.isInteger(current.version);
   const resolving=operation?.kind==='resolve'&&operation.caseVersion===current.version;
+  const returning=canEdit&&operation?.kind==='return';
+  const awaitingDecision=canEdit&&!editing&&!confirming&&!revising&&!returning;
+  const beginSend=async()=>{
+    if(!workbench){
+      choose('send');
+      return;
+    }
+    if(request.current?.key===key||!sameScope(scope))return;
+    const token={key,action:'compare-constraints'};
+    request.current=token;
+    setPending(token);
+    try{
+      const snapshot=await loadReview();
+      if(request.current!==token||!sameScope(scope))return;
+      setReview(snapshot);
+      choose('send');
+      requestAnimationFrame(()=>draftContent.current?.scrollIntoView({block:'start'}));
+    }finally{
+      if(request.current===token){request.current=null;setPending(null);}
+    }
+  };
+  const beginEdit=()=>choose('edit',{body:draft.body});
+  const sendFeedback=async()=>{
+    if(!returning||!operation.text.trim()||!sameScope(scope)||request.current?.key===key)return;
+    const token={key,action:'return'};
+    request.current=token;
+    setPending(token);
+    const draftText='請根據以下意見修訂目前客服案件的回覆草稿，保留需要使用者確認的條件。\n'+operation.text.trim();
+    try{
+      const inserted=await host.composer?.insertText(scope.session,draftText,{mode:'block'});
+      if(!sameScope(scope))return;
+      if(!inserted)throw new Error('CASE_COMPOSER_UNAVAILABLE');
+      setIntent(null);
+      setFeedback({key,kind:'success',text:'修改意見已帶回原對話輸入框。'});
+      returnToChat?.();
+      requestAnimationFrame(()=>{if(sameScope(scope))host.composer?.focus(scope.session);});
+    }catch{
+      if(sameScope(scope))setFeedback({key,kind:'action',text:'無法寫入原對話輸入框，可以改用手動修改。'});
+    }finally{
+      if(request.current===token){request.current=null;setPending(null);}
+    }
+  };
+  const signature=confirming?h('div',{className:workbench?'wisp-desk-signature':undefined,
+    style:workbench?undefined:{marginTop:'12px'}},
+    h('p',{role:'status',style:{margin:0}},savedImages.length?
+      `確認後會寄出目前顯示的草稿及 ${savedImages.length} 張圖片。`:'確認後會寄出目前顯示的草稿。'),
+    workbench&&reviewSnapshot?.data?.constraint_check?.status==='review_required'&&
+      h('p',{className:'wisp-desk-send-warning'},'草稿有約束待核對。請先確認內容符合你原先的要求。'),
+    workbench&&reviewSnapshot?.error&&
+      h('p',{className:'wisp-desk-send-warning'},'暫時無法比對原始要求，請依原對話核對草稿。'),
+    h('div',{style:actionsRow},
+      control(pending?.action==='send'?'正在寄出…':'確認寄出',()=>act('send',draftIdentity),{primary:true,disabled:!!busy}),
+      control('取消寄送',()=>setIntent(null),{disabled:!!busy,autoFocus:true}))):null;
   const checkError=current.last_check_error;
   const questions=Array.isArray(current.questions)?current.questions.filter(q=>typeof q==='string'):[];
   const incoming=current.latest_inbound?.body;
   const panel={...inlineGoalStyle,...(inTask?{marginTop:0,padding:'0 0 12px',border:0,
     borderBottom:'1px solid var(--ui-stroke-secondary)',borderRadius:0}:{}),
     ...(banner?{marginBlock:0,maxWidth:'100%',maxHeight:'45vh',overflowY:'auto'}:{})};
-  return h('section',{'aria-label':'客服案件',style:panel,'aria-busy':!!busy},
+  return h('section',{'aria-label':'客服案件',className:workbench?'wisp-desk-case':undefined,
+    style:workbench?undefined:panel,'aria-busy':!!busy},
     h('header',null,
       h('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',gap:'8px'}},
         h('strong',{role:'status',style:{fontSize:'15px'}},status),
         banner&&control('收合案件現況',()=>setExpanded(null),{variant:'ghost','aria-expanded':true})),
       current.subject&&h('h3',{style:{margin:'2px 0 6px',fontSize:'16px'}},current.subject),
       h('p',{style:{margin:'4px 0 8px'}},next),
+      workbench?h('div',{className:'wisp-desk-timestamps'},
+        caseTime('最後更新',current.updated_at),
+        Boolean(current.last_checked_at||current.last_relay_check_at||current.next_check_at)&&h('details',null,
+          h('summary',null,'查信紀錄'),
+          caseTime('本機上次查信',current.last_checked_at),
+          caseTime('外部 Gmail 上次核對',current.last_relay_check_at),
+          caseTime(current.next_check_at*1000<=Date.now()?'排程已到，待查信':'下次排程查信',current.next_check_at))):
       h('div',{style:{...muted,display:'flex',gap:'4px 16px',flexWrap:'wrap'}},
         caseTime('最後更新',current.updated_at),caseTime('本機上次查信',current.last_checked_at),
         caseTime('外部 Gmail 上次核對',current.last_relay_check_at),
         caseTime(current.next_check_at*1000<=Date.now()?'排程已到，待查信':'下次排程查信',current.next_check_at))),
     checkError&&h('p',{role:'status',style:muted},'Wisp 本機暫時無法查信。 ',caseErrorMessage(checkError)),
+    current.model_advice?.case_version===current.version&&typeof current.model_advice?.text==='string'&&
+      h('p',{style:muted},'本機模型建議　',current.model_advice.text),
     message&&h('p',{role:message.kind==='success'?'status':'alert'},message.text),
-    questions.length>0&&h('div',{style:{marginTop:'12px'}},h('strong',null,'對方詢問'),
+    workbench&&caseReviewContent(current,draft,reviewSnapshot?.data),
+    !workbench&&questions.length>0&&h('div',{style:{marginTop:'12px'}},h('strong',null,'對方詢問'),
       h('ul',{style:{paddingInlineStart:'20px',marginBlock:'4px 0'}},...questions.map((question,index)=>h('li',{key:index},question)))),
     incoming&&details('查看最近來信',h('p',{style:caseMailText},incoming)),
-    draft&&h('section',{'aria-label':'案件草稿',style:{marginTop:'12px',padding:'12px',borderRadius:'8px',
-      background:'var(--ui-bg-secondary)'}},
-      h('strong',null,current.thread_id?'回覆草稿':'寄件草稿'),
+    draft&&h('section',{'aria-label':'案件草稿',className:workbench?'wisp-desk-draft':undefined,ref:draftContent,
+      style:workbench?undefined:{marginTop:'12px',padding:'12px',borderRadius:'8px',background:'var(--ui-bg-secondary)'}},
+      h('strong',null,current.thread_id?'回覆草稿':'寄件草稿',workbench&&' · 第 '+draft.version+' 版'),
+      workbench&&canEdit&&details('草稿版本變更',review?.key!==reviewKey?h('p',{role:'status'},'正在讀取草稿版本…'):
+        review.error?h('p',{role:'status'},'暫時無法讀取草稿版本。'):caseReviewDiff(draft,review.data?.previous),
+        Boolean(review?.key===reviewKey&&review.data?.previous)),
       draft.advocacy?.summary&&h('p',{style:{marginBlock:'6px'}},draft.advocacy.summary),
       draft.recipient&&h('p',{style:{...muted,margin:'3px 0 8px'}},'收件人 ',draft.recipient),
       draft.subject&&h('p',{style:{...muted,margin:'3px 0 8px'}},'主旨 ',draft.subject),
       editing?caseField('郵件正文',h(Textarea,{value:operation.body,maxLength:mailBodyLimit,rows:8,disabled:!!busy,autoFocus:true,
         onChange:e=>setIntent({...operation,body:e.target.value}),style:{width:'100%',fontSize:'inherit'}})):
         h('p',{style:{...caseMailText,margin:'8px 0 0'}},draft.body),
+      imagePanel(editing?(operation.images??savedImages):savedImages,editing?operation:null),
       draft.status==='SEND_REJECTED'&&h('p',{role:'alert'},'上次寄送未完成。修改並保存草稿後可重新檢閱。'),
       revising&&advocacyFields(operation.facts,(field,value)=>
         setIntent({...operation,facts:{...operation.facts,[field]:value}}),!!busy),
@@ -2358,19 +2664,21 @@ function CaseWorkflow({ctx,taskId,sessionId,canStart=false,banner=false,inTask=f
         },{primary:true,disabled:!!busy}),
         control('取消',()=>setIntent(null),{disabled:!!busy})),
       editing&&h('div',{style:actionsRow},
-        control(busy?'正在保存…':'保存草稿',()=>act('edit',{...draftIdentity,body:operation.body}),
-          {primary:true,disabled:!!busy||!operation.body.trim()||operation.body===draft.body}),
-        control('取消修改',()=>setIntent(null),{disabled:!!busy})),
-      confirming&&h('div',{style:{marginTop:'12px'}},
-        h('p',{role:'status',style:{margin:0}},'確認後會寄出目前顯示的草稿。'),
+        control(busy?'正在保存…':'保存草稿',()=>act('edit',{...draftIdentity,body:operation.body},operation.images),
+          {primary:true,disabled:!!busy||!operation.body.trim()||(operation.body===draft.body&&!operation.images)}),
+        control('取消修改',()=>{setIntent(null);setPreview(null);},{disabled:!!busy})),
+      !workbench&&signature,
+      returning&&h('div',{className:'wisp-desk-return'},
+        caseField('退回修改意見',h(Textarea,{rows:3,value:operation.text,maxLength:4000,autoFocus:true,disabled:!!busy,
+          onChange:event=>setIntent({...operation,text:event.target.value})})),
         h('div',{style:actionsRow},
-          control(pending?.action==='send'?'正在寄出…':'確認寄出',()=>act('send',draftIdentity),{primary:true,disabled:!!busy}),
-          control('取消寄送',()=>setIntent(null),{disabled:!!busy,autoFocus:true}))),
-      canEdit&&!editing&&!confirming&&!revising&&h('div',{style:actionsRow},
+          control('帶回原對話',sendFeedback,{primary:true,disabled:!!busy||!operation.text.trim()}),
+          control('取消',()=>setIntent(null),{disabled:!!busy}))),
+      awaitingDecision&&h('div',{style:actionsRow},
         needsDetails&&h('p',{style:{flexBasis:'100%',margin:0}},draft.alternate_body?
           '請先補齊草稿中的資料，或選擇先確認收到。':'請先補齊草稿中的資料。'),
-        draft.status==='DRAFT'&&control('檢閱並寄出',()=>choose('send'),{primary:!needsDetails,disabled:!!busy||needsDetails}),
-        control('修改草稿',()=>choose('edit',{body:draft.body}),{primary:needsDetails,disabled:!!busy}),
+        !workbench&&draft.status==='DRAFT'&&control('檢閱並寄出',beginSend,{primary:!needsDetails,disabled:!!busy||needsDetails}),
+        !workbench&&control('修改草稿',beginEdit,{primary:needsDetails,disabled:!!busy}),
         incoming&&control('補充已確認的事實',()=>choose('advocacy',{
           facts:current.advocacy_evidence&&(current.advocacy_evidence.message_id===current.latest_inbound.id||draft.advocacy?.uses_confirmed_facts)?
             {...current.advocacy_evidence.facts}:{}}),{variant:'ghost',disabled:!!busy}),
@@ -2385,7 +2693,13 @@ function CaseWorkflow({ctx,taskId,sessionId,canStart=false,banner=false,inTask=f
       !resolving&&canResolve&&
         control('結案',()=>choose('resolve',{caseVersion:current.version}),{variant:'ghost',disabled:!!busy}),
       resolving&&control('確認結案',()=>act('resolve',{version:operation.caseVersion}),{disabled:!!busy}),
-      resolving&&control('取消結案',()=>setIntent(null),{disabled:!!busy})));
+      resolving&&control('取消結案',()=>setIntent(null),{disabled:!!busy})),
+    workbench&&(awaitingDecision||confirming)&&h('div',{className:'wisp-desk-decision-actions','aria-label':'草稿操作'},
+      confirming?signature:h('div',null,
+        draft.status==='DRAFT'&&control(waitingForReview?'正在比對草稿…':'檢閱並寄出',beginSend,
+          {primary:!needsDetails,disabled:!!busy||needsDetails||waitingForReview}),
+        typeof host.composer?.insertText==='function'&&control('退回修改',()=>choose('return',{text:''}),{disabled:!!busy}),
+        control('修改草稿',beginEdit,{primary:needsDetails,disabled:!!busy}))));
 }
 
 function gmailConfiguration(status,error,recheck){
@@ -2672,11 +2986,283 @@ function MemoryManager({ctx}){
           control('刪除',()=>{setConfirm({key:scope.key,id:row.id});setEditing(null);},{disabled:busy})))));
 }
 
+function dedicatedWorkbench(){
+  if(!globalThis.document||globalThis.window?.top!==globalThis.window)return false;
+  return Boolean(document.querySelector('meta[name="wisp-workbench"]')&&
+    (!globalThis.wispDesktop||!globalThis.location?.search));
+}
+
+const decisionStatuses=new Set(['PROPOSED','REVIEW','WAITING_APPROVAL','WAITING_CHECKPOINT','WAITING_SCOPE_APPROVAL','TERMINATION_UNKNOWN']);
+const settledStatuses=new Set(['APPLIED','ROLLED_BACK','REJECTED','FAILED','PROCESS_TERMINATED']);
+
+function workbenchGroup(task){
+  if(task.archived||task.lifecycleState==='RESOLVED'||(!task.lifecycleState&&settledStatuses.has(task.status)))return 'history';
+  if(task.lifecycleState==='ACTION_REQUIRED_USER'||(!task.lifecycleState&&decisionStatuses.has(task.status)))return 'decision';
+  return 'active';
+}
+
+function deskButton(label,handler,props={}){
+  return h('button',{type:'button',onClick:handler,...props},label);
+}
+
+function useWorkbenchCatalogue(ctx,profileScope){
+  const [catalogue,setCatalogue]=useState(null);
+  useEffect(()=>{
+    let active=true,reading=false;
+    const load=async()=>{
+      if(reading||caseNoticeScope()!==profileScope||document.hidden)return;
+      reading=true;
+      try{
+        const data=await ctx.rest('/workbench/tasks');
+        if(!Array.isArray(data?.tasks))throw new Error('WORKBENCH_TASKS_UNAVAILABLE');
+        if(active&&caseNoticeScope()===profileScope)setCatalogue({scope:profileScope,tasks:data.tasks});
+      }catch{
+        if(active&&caseNoticeScope()===profileScope)setCatalogue(previous=>({
+          scope:profileScope,tasks:previous?.scope===profileScope?previous.tasks:null,error:true
+        }));
+      }finally{reading=false;}
+    };
+    void load();
+    const timer=setInterval(load,8000);
+    document.addEventListener('visibilitychange',load);
+    document.addEventListener('wisp:case-updated',load);
+    return()=>{
+      active=false;clearInterval(timer);
+      document.removeEventListener('visibilitychange',load);
+      document.removeEventListener('wisp:case-updated',load);
+    };
+  },[ctx,profileScope]);
+  return catalogue?.scope===profileScope?catalogue:{tasks:null,error:false};
+}
+
+function SecretaryReview({review,check}){
+  const list=(id,label,items)=>items?.length>0&&h('div',null,
+    h('h3',{id},label),
+    h('ul',{'aria-labelledby':id},...items.map((item,index)=>h('li',{key:index},item))));
+  return h('section',{'aria-label':'本機模型分析'},
+    h(ConstraintCheck,{check}),
+    h('section',{className:'wisp-desk-summary','aria-labelledby':'wisp-secretary-draft'},
+      h('h3',{id:'wisp-secretary-draft'},'建議草稿'),
+      h('p',{className:'wisp-desk-text'},review.draft)),
+    h('div',{className:'wisp-desk-secretary-notes'},
+      list('wisp-secretary-gaps','待確認資料',review.gaps),
+      list('wisp-secretary-protections','應保留的限制',review.protections),
+      review.basis&&h('section',{'aria-labelledby':'wisp-secretary-basis'},
+        h('h3',{id:'wisp-secretary-basis'},'判斷依據'),
+        h('p',{className:'wisp-desk-muted'},review.basis))));
+}
+
+function LocalSecretary({ctx}){
+  const scope=useScope();
+  const [catalogue,setCatalogue]=useState(null),[request,setRequest]=useState(null);
+  const [engineId,setEngineId]=useState('local-secretary-v1');
+  const engines=catalogue?.filter(engine=>engine.status==='configured')??[];
+  const engine=engines.find(option=>option.id===engineId)??engines[0];
+  const [input,setInput]=useState(''),[result,setResult]=useState(null);
+  const requestRef=useRef(null);
+  useEffect(()=>{
+    let mounted=true;
+    ctx.rest('/secretary/engines').then(
+      data=>{if(mounted)setCatalogue((data?.engines??[]).filter(option=>
+        option?.id==='local-secretary-v1'||option?.id==='local-secretary-v2'));},
+      ()=>{if(mounted)setCatalogue([]);}
+    );
+    return()=>{mounted=false;requestRef.current=null;};
+  },[ctx,scope.key]);
+  const submit=async event=>{
+    event.preventDefault();
+    const text=input.trim();
+    if(!text||!engine||requestRef.current||currentScope().key!==scope.key)return;
+    const token={key:scope.key};requestRef.current=token;setRequest(token);setResult(null);
+    try{
+      // Let the engine return its own bounded timeout (480 s on CPU, 120 s on CUDA).
+      const timeoutMs=engine.device==='cpu'?490_000:130_000;
+      const response=await ctx.rest('/secretary/review',{method:'POST',timeoutMs,body:{engine:engine.id,
+        messages:[{role:'user',content:text}]}});
+      if(currentScope().key===scope.key&&requestRef.current===token){
+        if(!response?.review||typeof response.review.draft!=='string')throw new Error('SECRETARY_REVIEW_INVALID');
+        setResult({key:scope.key,review:response.review,check:response.constraint_check});
+      }
+    }catch{
+      if(currentScope().key===scope.key&&requestRef.current===token)
+        setResult({key:scope.key,error:'本機秘書暫時無法完成分析，請稍後再試。'});
+    }finally{
+      if(requestRef.current===token){requestRef.current=null;setRequest(null);}
+    }
+  };
+  const outcome=result?.key===scope.key?result:null;
+  const busy=request?.key===scope.key;
+  return h('div',{className:'wisp-desk-secretary'},
+    h('form',{onSubmit:submit},
+      h('label',null,'要分析的內容',h('textarea',{value:input,required:true,maxLength:8000,rows:6,
+        disabled:busy,onChange:event=>setInput(event.target.value)})),
+      h('p',{className:'wisp-desk-muted'},'使用本機模型產出建議草稿，供你核對後使用。'),
+      engines.length>1&&h('label',{className:'wisp-desk-engine'},'草稿引擎',
+        h('select',{value:engine?.id,disabled:busy,onChange:event=>setEngineId(event.target.value)},
+          ...engines.map(option=>h('option',{key:option.id,value:option.id},
+            option.id==='local-secretary-v1'?'Secretary v1':'Secretary v2')))),
+      !engine&&h('p',{role:'status'},catalogue?'本機秘書目前無法使用。':'正在檢查本機引擎…'),
+      h('button',{type:'submit',className:'wisp-desk-primary',disabled:busy||!input.trim()||!engine},
+        busy?'分析中…':'產出草稿')),
+    outcome?.error&&h('p',{role:'alert'},outcome.error),
+    outcome?.review&&h(SecretaryReview,{review:outcome.review,check:outcome.check}));
+}
+
+function Workbench({ctx,openWorkspace}){
+  const scope=useScope();
+  const profileScope=caseNoticeScope();
+  const {tasks,error}=useWorkbenchCatalogue(ctx,profileScope);
+  const [view,setView]=useState(()=>globalThis.matchMedia?.('(max-width: 700px)').matches?'inbox':'conversation');
+  const [right,setRight]=useState('case');
+  const [nativeNavigation,setNativeNavigation]=useState(false);
+  const [opening,setOpening]=useState(null),[problem,setProblem]=useState('');
+  const groups={decision:[],active:[],history:[]};
+  for(const task of tasks??[])groups[workbenchGroup(task)].push(task);
+  const matching=(tasks??[]).filter(task=>task.session&&task.session===scope.session);
+  const selected=matching.find(task=>task.lifecycleState)??matching[0];
+  const panel=useRef(null),nav=useRef(null),trigger=useRef(null);
+  const workspace=useWorkspacePicker(ctx,scope,sameScope(scope));
+  const compact=()=>globalThis.matchMedia?.('(max-width: 1050px)').matches===true;
+  const openPanel=(destination,kind='case',focus=true)=>{
+    setView(destination);setRight(kind);
+    if(focus&&compact())requestAnimationFrame(()=>{
+      if(destination==='review')panel.current?.focus();
+      if(destination==='inbox')nav.current?.focus();
+      if(destination==='conversation')trigger.current?.focus();
+    });
+  };
+  useEffect(()=>{
+    document.dispatchEvent(new Event('wisp:workbench-ready'));
+    const reveal=()=>openPanel('review');
+    document.addEventListener('wisp:reveal-decision',reveal);
+    return()=>{document.removeEventListener('wisp:reveal-decision',reveal);};
+  },[]);
+  useEffect(()=>{
+    if(view==='conversation')return;
+    const close=event=>{
+      if(!compact()||event.defaultPrevented)return;
+      const drawer=view==='inbox'?nav.current:panel.current;
+      if(!drawer||!drawer.getClientRects().length)return;
+      if(event.key==='Escape'){
+        event.preventDefault();openPanel('conversation');return;
+      }
+      if(event.key==='Tab'){
+        const focusable=[...drawer.querySelectorAll('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), summary, a[href]')]
+          .filter(element=>element.getClientRects().length);
+        const first=focusable[0],last=focusable.at(-1);
+        const outside=!drawer.contains(document.activeElement)||document.activeElement===drawer;
+        if(outside||event.shiftKey&&document.activeElement===first||!event.shiftKey&&document.activeElement===last){
+          event.preventDefault();(event.shiftKey?last:first)?.focus();
+        }
+      }
+    };
+    document.addEventListener('keydown',close);
+    return()=>document.removeEventListener('keydown',close);
+  },[view]);
+  const choose=async task=>{
+    if(opening||!task.session||caseNoticeScope()!==profileScope)return;
+    setOpening(task.id);setProblem('');
+    try{
+      if(task.session!==scope.session||!sameScope(scope))
+        await host.openSession(task.session,{profile:scope.profile||undefined});
+      setNativeNavigation(false);openPanel('conversation','case',false);
+    }catch{setProblem('無法開啟原對話，請再試一次。');}
+    finally{setOpening(null);}
+  };
+  const newConversation=()=>{
+    if(typeof host.newChat==='function'){
+      host.newChat(scope.profile??undefined);
+      openPanel('conversation','case',false);
+    }
+  };
+  const openTools=()=>{
+    if(!openWorkspace){
+      host.revealPane?.('wisp-core:workflow');
+      openPanel('conversation','case',false);
+      return;
+    }
+    if(openWorkspace('workflow','工作區',close=>h(WorkspaceTools,{ctx,openWorkspace,close}),workspace.reload))
+      openPanel('conversation','case',false);
+  };
+  const taskRow=task=>{
+    const title=task.title||'未命名任務';
+    const text=task.lifecycleState?caseStates[task.lifecycleState]:task.status==='APPLIED'?'已套用':labels[task.status];
+    const content=h('span',{className:'wisp-desk-row-content'},
+      h('span',{className:'wisp-desk-row-title',title},title),
+      h('small',{className:'wisp-desk-row-status'},text||'任務狀態待確認'),
+      !task.session&&h('small',{className:'wisp-desk-muted'},'沒有連結的對話'));
+    return h('li',{key:task.id},task.session?h('button',{type:'button',onClick:()=>void choose(task),
+      disabled:Boolean(opening),'aria-current':task.session===scope.session?'true':undefined,
+      className:'wisp-desk-task', 'data-state':task.lifecycleState??task.status},content):
+      h('details',null,h('summary',{className:'wisp-desk-task'},content),
+        h('p',{className:'wisp-desk-muted wisp-desk-text'},task.objective||title)));
+  };
+  const group=(id,title,empty)=>h('section',{'aria-labelledby':'wisp-desk-'+id},
+    h('h2',{id:'wisp-desk-'+id},title,h('span',null,groups[id].length)),
+    groups[id].length?h('ul',null,...groups[id].map(taskRow)):
+      tasks&&h('p',{className:'wisp-desk-muted'},empty));
+  const conversationList=()=>{
+    if(nativeNavigation){setNativeNavigation(false);return;}
+    setNativeNavigation(true);
+    host.revealPane?.('sessions');
+    openPanel('conversation','case',false);
+  };
+  const roles=workspace.state?.selection;
+  return h('div',{className:'wisp-desk','data-wisp-desk':view,'data-wisp-native-nav':nativeNavigation,
+    'data-ui':'workbench',lang:'zh-Hant'},
+    h('div',{className:'wisp-desk-switches'},
+      h('button',{type:'button',ref:trigger,className:'wisp-desk-open-nav',onClick:()=>openPanel('inbox'),
+        'aria-controls':'wisp-desk-navigation','aria-expanded':view==='inbox'},'案件'),
+      deskButton('檢閱',()=>openPanel('review'),{className:'wisp-desk-open-review',
+        'aria-controls':'wisp-desk-inspector','aria-expanded':view==='review'}),
+      nativeNavigation&&deskButton('收合對話列表',conversationList)),
+    h('nav',{className:'wisp-desk-navigation',id:'wisp-desk-navigation',tabIndex:-1,ref:nav,'aria-label':'Wisp 案件導航'},
+      h('header',{className:'wisp-desk-brand'},
+        h('img',{src:globalThis.wispDesktop?'../assets/icon.png':'./assets/wisp-icon-192.png',alt:'',width:30,height:30}),
+        h('strong',null,'Wisp'),
+        deskButton('回到對話',()=>openPanel('conversation'),{className:'wisp-desk-close-nav'})),
+      h('div',{className:'wisp-desk-nav-scroll'},
+        h('div',{className:'wisp-desk-nav-heading'},
+          h('h1',null,'我的案件'),
+          typeof host.newChat==='function'&&deskButton('＋ 新對話',newConversation)),
+        !tasks&&!error&&h('p',{role:'status',className:'wisp-desk-muted'},'正在讀取案件…'),
+        error&&h('p',{role:'status',className:'wisp-desk-muted'},'案件清單更新中斷，正在重新連線。'),
+        problem&&h('p',{role:'alert'},problem),
+        group('decision','待我決策','目前沒有待確認的案件。'),
+        group('active','進行中案件','沒有進行中的案件。'),
+        h('section',{'aria-labelledby':'wisp-desk-workspaces'},
+          h('h2',{id:'wisp-desk-workspaces'},'工作區'),
+          deskButton(roles?.primary?roles.primary.split(/[\\/]/).filter(Boolean).at(-1)??roles.primary:
+            '日常事務',openTools,{className:'wisp-desk-workspace',title:roles?.primary??'開啟工作區設定'}),
+          roles?.references?.length>0&&h('p',{className:'wisp-desk-muted'},roles.references.length,' 個唯讀參考')),
+        groups.history.length>0&&h('details',{className:'wisp-desk-history'},
+          h('summary',null,'歷史與封存 ',groups.history.length),
+          h('ul',null,...groups.history.map(taskRow))),
+        deskButton(nativeNavigation?'收合對話列表':'所有對話',conversationList,{className:'wisp-desk-all-chats'}),
+        casePushWorker()&&h('details',{className:'wisp-desk-device-notices'},h('summary',null,'裝置通知'),
+          h(CasePushPreference,{key:profileScope,ctx,scope:profileScope})))),
+    h('aside',{className:'wisp-desk-inspector',id:'wisp-desk-inspector',tabIndex:-1,ref:panel,'aria-label':'決策檢查台'},
+      h('header',{className:'wisp-desk-inspector-header'},
+        h('h2',null,'決策檢查台'),
+        deskButton('回到對話',()=>openPanel('conversation'),{className:'wisp-desk-close-review'})),
+      h('div',{className:'wisp-desk-tabs','aria-label':'檢查台檢視'},
+        deskButton('案件檢閱',()=>setRight('case'),{'aria-pressed':right==='case'}),
+        deskButton('本機秘書',()=>setRight('secretary'),{'aria-pressed':right==='secretary'})),
+      h('div',{className:'wisp-desk-review-scroll'},
+        right==='secretary'?h(LocalSecretary,{key:scope.key,ctx}):
+        sameScope(scope)&&selected?.lifecycleState?h(CaseWorkflow,{key:scope.key,ctx,sessionId:scope.session,workbench:true,
+          returnToChat:()=>openPanel('conversation','case',false)}):
+        sameScope(scope)&&selected?h(Workflow,{key:scope.key,ctx,taskId:selected.id,sessionId:scope.session,openWorkspace,forceDocked:true}):
+        h('p',{className:'wisp-desk-guide'},'選擇一張案件，查看草稿變更、待補資料與郵件證據。'))));
+}
+
 export default {
   id:'wisp-core',name:'Wisp 開發流程',defaultEnabled:false,
   register(original){
     const ctx=Object.create(original,{rest:{value:gatewayReads(original)}});
     const openWorkspace=workspaceOpener(ctx);
+    if(dedicatedWorkbench()&&typeof host.openSession==='function')
+      ctx.register({id:'workbench',area:'titleBar.center',render:()=>h(Workbench,{ctx,openWorkspace})});
     if(!openWorkspace)ctx.register({id:'workflow',area:'panes',title:'Wisp 任務',data:{placement:'right',width:'380px'},render:()=>h(Workflow,{ctx})});
     ctx.register({id:'task-card',area:TRANSCRIPT_DIRECTIVE_AREA,data:{name:'wisp-task',render:({attrs,sessionId})=>
       /^[a-f0-9]{32}$/.test(attrs.id??'')?h(Workflow,{ctx,taskId:attrs.id,sessionId,openWorkspace}):null}});
@@ -2690,11 +3276,11 @@ export default {
       return /^[a-f0-9]{32}$/.test(attrs.id)?h(GmailWorkflow,{ctx,draftId:attrs.id,sessionId}):null;
     }}});
     ctx.register({id:'case-card',area:TRANSCRIPT_DIRECTIVE_AREA,data:{name:'wisp-case',render:({attrs,sessionId})=>
-      attrs.id===undefined||caseTaskId.test(attrs.id)?h(CaseWorkflow,{ctx,taskId:attrs.id,sessionId}):null}});
-    ctx.register({id:'case-status',area:'composer.top',render:()=>h(CaseWorkflow,{ctx,banner:true})});
+      attrs.id===undefined||caseTaskId.test(attrs.id)?h(dedicatedWorkbench()?CaseTimeline:CaseWorkflow,{ctx,taskId:attrs.id,sessionId}):null}});
+    ctx.register({id:'case-status',area:'composer.top',render:()=>dedicatedWorkbench()?null:h(CaseWorkflow,{ctx,banner:true})});
     ctx.register({id:'workspace-entry',area:openWorkspace?'composer.leading':'composer.actions',
       render:()=>h(WorkspaceEntry,{ctx,openWorkspace})});
-    if(Popover&&PopoverContent&&PopoverTrigger&&typeof host.openSession==='function')
+    if(!dedicatedWorkbench()&&Popover&&PopoverContent&&PopoverTrigger&&typeof host.openSession==='function')
       ctx.register({id:'case-notices',area:'titleBar.center',render:()=>h(CaseNotices,{ctx})});
   }
 };

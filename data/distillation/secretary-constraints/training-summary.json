@@ -1,0 +1,23 @@
+{
+  "cases": 360,
+  "independently_written_source_families": 60,
+  "by_domain": {
+    "consumer": 72,
+    "contract": 72,
+    "planning": 72,
+    "risk": 72,
+    "async": 72
+  },
+  "by_branch": {
+    "bundle_discounts": 60,
+    "terms_late_version": 60,
+    "narrow_scope_revision": 60,
+    "quote_reconciliation": 60,
+    "changed_cap_scope_stays": 60,
+    "confirmation_not_received": 60
+  },
+  "variants_per_family": 6,
+  "source_sha256": "b3d951cf4ca51394ada5d995253631f45252829b970ec22cd9e992be880dcb95",
+  "training_sha256": "581162839df2e1a8d1126e9273c8e6b53af3b16a5e497bb5e6d6424b03862193",
+  "origin_sha256": "c02c82e4a00c36cc62e40c5f3e0b66ff6331c56b69b920393a96f90a8eb32819"
+}

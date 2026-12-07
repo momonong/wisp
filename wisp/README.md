@@ -105,6 +105,8 @@ bash "$(cygpath -u "$LOCALAPPDATA")/Wisp/bin/wisp" doctor
 | `wisp webapp` | Linux：明確開啟瀏覽器介面；保留同一 profile |
 | `wisp status` | 查 gateway／Webapp 狀態；不啟動服務 |
 | `wisp doctor [--json]` | Linux 查 gateway 監聽位址與程序、前後端插件一致性、固定版 runtime、憑證檔權限與 SQLite 完整性 |
+| `wisp secretary --engines` | 列出本機秘書引擎及設定狀態 |
+| `wisp secretary --output <新檔>` | 從 stdin 提供任務，在私人檔接收待審建議 |
 | `wisp smoke --offline` | Linux／WSL：用隔離範例檢查 Diff、測試、套回及新程序讀回 |
 | `wisp migrate-profile [--dry-run] [--destination <path>]` | Linux／WSL：搬移目前 Wisp profile，保留時間戳備份 |
 | `wisp prepare` | 準備獨立依賴與官方 Webapp；Linux 每個長步驟最長 20 分鐘 |
@@ -113,9 +115,35 @@ bash "$(cygpath -u "$LOCALAPPDATA")/Wisp/bin/wisp" doctor
 
 離線 smoke 使用已安裝的 wisp-core、OpenCode 與 Bun。每次建立新的 `/tmp/wisp-smoke-*`，將範例、任務資料庫及 `receipt.json` 留在這個目錄。它以固定回應驅動 OpenCode，用 Linux 隔離執行測試，套回範例後由新程序核對同一個任務的 Diff、測試與套回紀錄。通過會輸出 `WISP_SMOKE_OK` 和 `model_requests=0`。
 
+### 本機秘書
+
+在 4090 的工作台開啟「本機秘書」，送出要整理的內容即可取得待審建議。這個入口和 `wisp secretary` 使用同一個 `local-secretary-v1` 引擎。建議包含草稿、證據、待補資訊、風險及決策，採用草稿後仍由既有的編輯、核對和寄送操作處理。
+
+在**要使用的 Wisp profile** 建立 `plugin-data/wisp-core/local-secretary.json`，檔案須由當前使用者持有，權限為 `0600`。三個路徑欄位使用本機既有的絕對路徑。
+
+```json
+{
+  "python": "/absolute/inference-environment/bin/python",
+  "base": "/absolute/model-cache/851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
+  "adapter": "/absolute/wisp-checkout/models/adapters/secretary-v1",
+  "device": "cpu"
+}
+```
+
+推論環境需要 Python 3.11 或相容新版、PyTorch、Transformers 與 PEFT。配置 `cpu` 使用 FP32，可和占用 GPU 的 Ollama 同時運作。配置 `cuda` 使用 BF16，需要支援 BF16 的 GPU 與至少 10 GiB 空閒顯存，省略 `device` 時沿用 `cuda`。模型使用 Qwen3.5-4B 的固定離線快照，adapter 須符合已驗收的 secretary-v1 權重指紋。[已驗證的套件版本](../data/distillation/secretary-v1/finetuning/requirements.txt)
+
+```bash
+wisp secretary --engines
+wisp secretary --output /absolute/private-directory/new-review.json < /absolute/private-directory/material.txt
+```
+
+如需多輪輸入，可加 `--input-json` 並以標準輸入提供 `{"messages":[{"role":"user","content":"請核對現行條款。"}]}`。訊息須從 user 開始並與 assistant 交替，以最後一則 user 訊息結束。引擎執行完整任務，最多產生 1024 tokens。CLI 只輸出生成狀態，完整建議寫入新建的 `0600` 結果檔。來源 checkout 可用 `python3 -B wisp/launcher.py secretary --profile /absolute/scratch-profile` 指向隔離資料。
+
+引擎列表的 `configured` 確認路徑及權限。推論另檢查權重指紋及可用顯存。缺顯存、已有進行中的推論或輸出格式錯誤均有獨立狀態，等待本機資源後可重新提交。
+
 ### Ubuntu 桌面入口
 
-在已設定桌面引擎的 4090，點選 Wisp 圖示或輸入 `wisp` 會開啟 Wisp 獨立桌面應用程式。首頁的「我的任務」讀取正式 profile 的任務卡，點選有聊天紀錄的卡片即可在同一視窗接續原對話。「進入對話」開啟本機對話介面，下方的「我的任務」可回首頁。Wisp 沿用 Hermes 的原生對話元件，另有自己的視窗身分與桌面偏好。`wisp webapp` 仍可明確開啟網頁入口。
+在已設定桌面引擎的 4090，點選 Wisp 圖示或輸入 `wisp` 會開啟 Wisp 獨立桌面應用程式。「我的案件」以待我決策、進行中、工作區及歷史分區。點選案件即在中間開啟原對話，右側可核對待補資料、原信引用和草稿版本變更。退回意見會先加入同一對話的輸入框，寄件仍須在檢查台核對當前版本並確認。「所有對話」可開啟 Hermes 原有對話清單，工作區、一般對話與開發功能仍由原引擎處理。Wisp Webapp 使用相同工作台，窄視窗的上方按鈕可在案件、對話與檢閱間切換。
 
 4090 本機服務使用獨立 profile 和回環介面。可用 `systemctl --user status wisp-gateway.service` 檢查服務，並用 `wisp doctor --json` 核對六項狀態。[4090 本機服務交接](../docs/handoffs/wisp-v7-daily-launch-4090.md#4090-正式版)
 

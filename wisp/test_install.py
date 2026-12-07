@@ -25,6 +25,7 @@ class InstallTests(unittest.TestCase):
                      'native_desktop.py','wisp-main.cjs','wisp-home.js','wisp-home.css']:
             shutil.copyfile(ROOT/name,self.source/name)
         shutil.copyfile(ROOT/'extensions/core/platform_support.py', self.source/'platform_support.py')
+        shutil.copyfile(ROOT/'extensions/core/gmail_oauth.py', self.source/'gmail_oauth.py')
         shutil.copyfile(ROOT/'pwa/wisp-icon-512.png', self.source/'wisp-icon-512.png')
         files={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in self.source.iterdir()}
         (self.source/'manifest.json').write_text(json.dumps({'version':'0.1.4','files':files}))

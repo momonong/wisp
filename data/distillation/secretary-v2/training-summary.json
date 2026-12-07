@@ -1,0 +1,52 @@
+{
+  "train_rows": 1173,
+  "reused_v1_rows": 408,
+  "synthetic_v2_rows": 765,
+  "new_scene_families": 85,
+  "new_branch_types": [
+    "all_written_gates_now_met",
+    "authority_is_only_missing_fact",
+    "capacity_confirmed_but_independent_offer_tied",
+    "expiry_is_only_missing_fact",
+    "known_receipt_with_latest_check_timeout",
+    "latest_reply_waiting_for_user_approval",
+    "new_renewal_terms_conflict_with_prior_terms",
+    "offer_swaps_prohibited_concession",
+    "prior_ready_offer_withdrawn",
+    "replace_one_sentence_keep_locked_scope",
+    "same_fee_diff_and_no_price_change_receipt",
+    "same_record_conflict_without_correction",
+    "sequence_feasible_route_and_fallback",
+    "unitemized_fee_and_combined_terms"
+  ],
+  "new_domains": {
+    "consumer": 153,
+    "contract": 153,
+    "planning": 153,
+    "risk": 153,
+    "async": 153
+  },
+  "new_intents": {
+    "negotiate": 85,
+    "audit_terms": 85,
+    "reconcile": 85,
+    "clarify": 85,
+    "conditional": 170,
+    "status": 85,
+    "revise_one": 85,
+    "plan": 85
+  },
+  "new_user_turn_counts": {
+    "4": 297,
+    "3": 468
+  },
+  "data_sha256": "80d5eb671c0826922ba1086dfefed7688153d9582e7bef619c64f4e45a494056",
+  "v1_sha256": "93b7ebb5c259e32c80471a4dd9860c910de5f54aabeccca209990cf3bffa525e",
+  "source_sha256": {
+    "async.tsv": "35a271fff1bdafa731dc2631a65074da39895ab94cb94a9f407a561c3db466f9",
+    "consumer.tsv": "834503c8f4348a1904aadcea4032ca7b0261fe497819730ef65e9ee2fb993a53",
+    "contract.tsv": "056aa40c035fb4563ad01e4070bd306b1688382b59da88bc18bf50ab939e5df9",
+    "planning.tsv": "eb5aa090e09d8a8952278712daa8a898274ccfeb725b8b5eaca5cba070617abc",
+    "risk.tsv": "3d115c6867fa106496d1092ee0e1fa356e07b4303bda1859940832a3123287b2"
+  }
+}

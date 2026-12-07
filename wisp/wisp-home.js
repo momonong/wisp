@@ -1,9 +1,11 @@
 (() => {
-  if (!window.wispDesktop || location.search || window.top !== window) return
+  if (window.top !== window) return
+  const native = Boolean(window.wispDesktop) && !location.search
+  if (!native && !document.querySelector('meta[name="wisp-push-worker"]')) return
   // The bundled Wisp workbench is opt-in in the generic engine. Give the
   // dedicated app its default before the engine reads the decision store.
   seedPluginChoice()
-  document.addEventListener('DOMContentLoaded', render, {once:true})
+  if (native) document.addEventListener('DOMContentLoaded', render, {once:true})
 })()
 
 function seedPluginChoice() {
@@ -21,6 +23,7 @@ function seedPluginChoice() {
 }
 
 function render() {
+  if (document.querySelector('[data-wisp-desk]')) return
   const workbench = document.getElementById('root')
   const controls = document.createElement('footer')
   controls.id = 'wisp-controls'
@@ -210,7 +213,15 @@ function render() {
       listing = false
     }
   }
-  window.setInterval(refresh, 15000)
+  const fallbackPoll = window.setInterval(refresh, 15000)
+  document.addEventListener('wisp:workbench-ready', () => {
+    ++generation
+    window.clearInterval(fallbackPoll)
+    workbench.inert = false
+    document.body.classList.remove('wisp-in-chat')
+    home.remove()
+    controls.remove()
+  }, {once: true})
   back.onclick = show
   launch.onclick = () => chat(null)
   show()

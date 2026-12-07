@@ -16,9 +16,10 @@ ASSETS = Path(__file__).with_name('pwa')
 RECEIPT = '.wisp-pwa.json'
 MANIFEST = 'wisp-manifest.webmanifest'
 WORKER = 'wisp-service-worker.js'
+WORKBENCH_ASSETS = tuple(Path(__file__).with_name(name) for name in ('wisp-home.css', 'wisp-home.js'))
 ASSET_NAMES = (MANIFEST, 'wisp-icon-180.png', 'wisp-icon-192.png', 'wisp-icon-512.png')
 APP_META = {'application-name', 'mobile-web-app-capable', 'apple-mobile-web-app-capable',
-            'apple-mobile-web-app-title', 'apple-mobile-web-app-status-bar-style', 'wisp-push-worker'}
+            'apple-mobile-web-app-title', 'apple-mobile-web-app-status-bar-style', 'wisp-push-worker', 'wisp-workbench'}
 APP_LINKS = {'manifest', 'icon', 'apple-touch-icon', 'apple-touch-icon-precomposed'}
 HEAD_CONTENT = '''    <meta name="application-name" content="Wisp" />
     <meta name="mobile-web-app-capable" content="yes" />
@@ -27,7 +28,10 @@ HEAD_CONTENT = '''    <meta name="application-name" content="Wisp" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <link rel="icon" type="image/png" sizes="192x192" href="./assets/wisp-icon-192.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="./assets/wisp-icon-180.png" />
+    <meta name="wisp-workbench" content="1" />
+    <link rel="stylesheet" href="./assets/wisp-home.css" />
     <meta name="wisp-push-worker" content="./wisp-service-worker.js" />
+    <script src="./assets/wisp-home.js"></script>
     <link rel="manifest" href="./assets/wisp-manifest.webmanifest" crossorigin="use-credentials" />\n'''
 
 
@@ -147,14 +151,15 @@ def build(source, output):
     files = inventory(source)
     if not files.get('index.html') or '.hermes-stale' in files:
         raise ValueError('請指定已建好且未標記過期的 Hermes Webapp renderer。')
-    reserved = {RECEIPT.casefold(), WORKER.casefold(), *('assets/' + name.casefold() for name in ASSET_NAMES)}
+    asset_sources = {name: ASSETS / name for name in ASSET_NAMES} | {path.name: path for path in WORKBENCH_ASSETS}
+    reserved = {RECEIPT.casefold(), WORKER.casefold(), *('assets/' + name.casefold() for name in asset_sources)}
     if reserved.intersection(name.casefold() for name in files):
         raise ValueError('來源包含 Wisp 發行檔名。請使用原始 Hermes renderer。')
 
     index = add_metadata((source / 'index.html').read_bytes().decode('utf-8')).encode('utf-8')
     expected = {**files, 'assets': None, 'index.html': hashlib.sha256(index).hexdigest(),
                 WORKER: file_hash(ASSETS / WORKER),
-                **{'assets/' + name: file_hash(ASSETS / name) for name in ASSET_NAMES}}
+                **{'assets/' + name: file_hash(path) for name, path in asset_sources.items()}}
     receipt = {'schema': 1, 'source_index_sha256': files['index.html'], 'files': expected}
     if output.exists():
         if output.is_dir():
@@ -174,8 +179,8 @@ def build(source, output):
             raise ValueError('Hermes renderer 在封裝期間改變。請重新執行。')
         (stage / 'index.html').write_bytes(index)
         (stage / 'assets').mkdir(exist_ok=True)
-        for name in ASSET_NAMES:
-            shutil.copyfile(ASSETS / name, stage / 'assets' / name)
+        for name, path in asset_sources.items():
+            shutil.copyfile(path, stage / 'assets' / name)
         shutil.copyfile(ASSETS / WORKER, stage / WORKER)
         if inventory(stage) != expected:
             raise ValueError('發行資產在封裝期間改變。請重新執行。')

@@ -16,6 +16,7 @@ import time
 from urllib.parse import urlencode
 from uuid import uuid4
 
+from .case_images import MAX_IMAGE_MAIL_RAW, image_descriptor
 from .gmail_oauth import GmailClient, GmailRequestError
 
 
@@ -99,15 +100,23 @@ def case_subject(value):
 
 class MailHTML(HTMLParser):
     BLOCK = {'br', 'div', 'hr', 'li', 'p', 'table', 'tr', 'blockquote', 'h1', 'h2', 'h3', 'pre'}
+    VOID = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'}
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.skip = set()
         self.text = []
+        self.quote_tags = []
 
     def handle_starttag(self, tag, attrs):
         if tag in {'script', 'style', 'head', 'template'}:
             self.skip.add(tag)
+        classes = (dict(attrs).get('class') or '').split()
+        starts_quote = tag == 'blockquote' or bool({'gmail_quote', 'gmail_quote_container'}.intersection(classes))
+        if not self.skip and (self.quote_tags or starts_quote) and tag not in self.VOID:
+            if not self.quote_tags:
+                self.text.append('\n')
+            self.quote_tags.append(tag)
         if not self.skip and tag in self.BLOCK:
             self.text.append('\n')
 
@@ -115,9 +124,21 @@ class MailHTML(HTMLParser):
         self.skip.discard(tag)
         if not self.skip and tag in self.BLOCK:
             self.text.append('\n')
+        if tag in self.quote_tags and not self.skip:
+            while self.quote_tags.pop() != tag:
+                pass
+            if not self.quote_tags:
+                self.text.append('\n')
 
     def handle_data(self, data):
-        if not self.skip:
+        if self.skip:
+            return
+        if self.quote_tags:
+            for line in data.splitlines(keepends=True):
+                if not self.text or self.text[-1].endswith('\n'):
+                    self.text.append('> ')
+                self.text.append(line)
+        else:
             self.text.append(data)
 
 
@@ -286,7 +307,7 @@ class GmailService:
             raise ValueError('GMAIL_THREAD_UNAVAILABLE')
         if len(raw_messages) > 200:
             raise ValueError('GMAIL_THREAD_TOO_LARGE')
-        messages, parents = [], {}
+        messages, parents, reviewable = [], {}, []
         size = 0
         for message in raw_messages:
             message_id = identifier(message.get('id'))
@@ -313,6 +334,8 @@ class GmailService:
                 parent = None
             if parent:
                 parents[message_id] = parent
+                if not set(message.get('labelIds', [])) & {'SPAM', 'TRASH'}:
+                    reviewable.append(messages[-1])
         subject = messages[0]['subject']
         view = {'id': thread_id, 'subject': subject, 'messages': messages,
                 'reply_message_id': next(reversed(parents), None)}
@@ -323,6 +346,13 @@ class GmailService:
         with self.transaction() as conn:
             conn.execute('INSERT INTO mail_threads VALUES (?,?,?) ON CONFLICT(session,thread) DO UPDATE '
                          'SET source=excluded.source', (session_id, thread_id, json.dumps(source)))
+        if reviewable and view['reply_message_id'] == reviewable[-1]['id']:
+            from .case_secretary import review
+            latest = reviewable[-1]
+            sender = addresses(latest['from'])
+            history = [row for row in reversed(reviewable[:-1]) if addresses(row['from']) == sender][:12]
+            if guidance := review(latest, history=history):
+                view['secretary_review'] = guidance
         return view
 
     @staticmethod
@@ -401,6 +431,9 @@ class GmailService:
         identifier(case_id)
         recipient = case_recipient(draft['recipient'])
         checked_body(draft['body'])
+        attachments = draft.get('attachments', [])
+        if attachments and not isinstance(self.client, GmailClient):
+            raise ValueError('GMAIL_CASE_ATTACHMENTS_REQUIRE_NATIVE')
         if thread_id:
             view = self.read_thread(session_id, thread_id, expected_account=account, with_metadata=True)
             mailbox = view['account']
@@ -427,6 +460,8 @@ class GmailService:
                    'recipient': recipient, 'subject': subject, 'version': version, 'status': 'DRAFT',
                    'thread_id': thread_id, 'message_id': parent_id, 'body': draft['body'], 'sent_message_id': None,
                    'outgoing_message_id': None, 'error': None}
+            if attachments:
+                row['attachments'] = attachments
             # The SQL columns retain the original send lock even after an initial
             # draft has acquired a provider thread id in the JSON receipt.
             existing = conn.execute('SELECT draft FROM mail_drafts WHERE id=?', (draft_id,)).fetchone()
@@ -435,7 +470,8 @@ class GmailService:
                 if current['account'] != mailbox:
                     raise ValueError('GMAIL_ACCOUNT_CHANGED')
                 if current['version'] >= version:
-                    if current['version'] != version or current['body'] != row['body']:
+                    if (current['version'] != version or current['body'] != row['body']
+                            or current.get('attachments', []) != attachments):
                         raise ValueError('GMAIL_DRAFT_VERSION_CONFLICT')
                     return
                 if current['status'] not in {'DRAFT', 'SEND_REJECTED'}:
@@ -491,7 +527,10 @@ class GmailService:
             return {**report, 'status': 'UNAVAILABLE'}
         except ValueError as error:
             return {**report, 'status': 'PENDING' if str(error) == RECEIPT_PENDING else 'MISMATCH'}
-        return {**report, 'status': 'VERIFIED', 'checks': dict.fromkeys(RECEIPT_CHECKS, True)}
+        checks = dict.fromkeys(RECEIPT_CHECKS, True)
+        if row.get('attachments'):
+            checks['approved_attachments'] = True
+        return {**report, 'status': 'VERIFIED', 'checks': checks}
 
     def _verify_native_case_send(self, row):
         outgoing_id = row['outgoing_message_id']
@@ -573,9 +612,31 @@ class GmailService:
         references = [str(value).split() for value in message.get_all('References', [])]
         if references != ([row['references']] if parent_id else []):
             raise ValueError(RECEIPT_MISMATCH)
-        if (message.get_content_type() != 'text/plain' or len(message.get_all('Content-Type', [])) != 1
-                or message.is_multipart() or message.get_filename() is not None or message.get_content_disposition()
-                or len(message.get_all('Content-Transfer-Encoding', [])) > 1):
+        approved = row.get('attachments', [])
+        body = message
+        if approved:
+            if (message.get_content_type() != 'multipart/mixed' or not message.is_multipart()
+                    or len(message.get_all('Content-Type', [])) != 1 or message.get_filename() is not None
+                    or 'Content-Disposition' in message or 'Content-Transfer-Encoding' in message
+                    or (message.preamble or '').strip() or (message.epilogue or '').strip()):
+                raise ValueError(RECEIPT_MISMATCH)
+            body, *parts = message.iter_parts()
+            if len(parts) != len(approved):
+                raise ValueError(RECEIPT_MISMATCH)
+            for part, expected in zip(parts, approved):
+                if (part.is_multipart() or len(part.get_all('Content-Type', [])) != 1
+                        or len(part.get_all('Content-Disposition', [])) != 1
+                        or part.get_content_disposition() != 'attachment'
+                        or len(part.get_all('Content-Transfer-Encoding', [])) > 1):
+                    raise ValueError(RECEIPT_MISMATCH)
+                data = part.get_payload(decode=True)
+                if (not isinstance(data, bytes) or part.defects
+                        or any(value.defects for _, value in part.items())
+                        or image_descriptor(part.get_filename(), part.get_content_type(), data) != expected):
+                    raise ValueError(RECEIPT_MISMATCH)
+        if (body.get_content_type() != 'text/plain' or len(body.get_all('Content-Type', [])) != 1
+                or body.is_multipart() or body.get_filename() is not None or 'Content-Disposition' in body
+                or len(body.get_all('Content-Transfer-Encoding', [])) > 1):
             raise ValueError(RECEIPT_MISMATCH)
         # SMTP serializes line endings as CRLF and appends a terminal line
         # ending when absent. No trimming, whitespace folding or HTML fallback.
@@ -583,10 +644,10 @@ class GmailService:
         if not expected.endswith('\n'):
             expected += '\n'
         try:
-            actual = message.get_content(errors='strict')
+            actual = body.get_content(errors='strict')
         except (LookupError, UnicodeError, TypeError):
             raise ValueError(RECEIPT_MISMATCH) from None
-        if message.defects or mail_line_endings(actual) != expected:
+        if message.defects or body.defects or mail_line_endings(actual) != expected:
             raise ValueError(RECEIPT_MISMATCH)
         return thread_id, mid
 
@@ -654,7 +715,7 @@ class GmailService:
             return self._public(draft)
 
     @staticmethod
-    def _encode(draft, outgoing_id):
+    def _encode(draft, outgoing_id, images):
         message = EmailMessage(policy=policy.SMTP)
         message['From'] = draft['account']
         message['To'] = draft['recipient']
@@ -665,23 +726,31 @@ class GmailService:
         message['Message-ID'] = outgoing_id
         message['Date'] = formatdate(usegmt=True)
         message.set_content(draft['body'])
-        encoded = {'raw': base64.urlsafe_b64encode(message.as_bytes()).decode('ascii')}
+        for image in images:
+            maintype, subtype = image.mime_type.split('/')
+            message.add_attachment(image.data, maintype=maintype, subtype=subtype, filename=image.filename)
+        raw = base64.urlsafe_b64encode(message.as_bytes()).decode('ascii')
+        if images and len(raw) > MAX_IMAGE_MAIL_RAW:
+            raise ValueError('GMAIL_CASE_ATTACHMENT_MAIL_LIMIT')
+        encoded = {'raw': raw}
         if draft['thread_id']:
             encoded['threadId'] = draft['thread_id']
         return encoded
 
-    def approve_send(self, session_id, draft_id, version, *, case_id=None):
+    def approve_send(self, session_id, draft_id, version, *, case_id=None, images=()):
         if type(version) is not int:
             raise ValueError('GMAIL_DRAFT_VERSION_CONFLICT')
         with self.transaction() as conn:
             draft = self._load(conn, session_id, draft_id, version, case_id=case_id)
             if draft['status'] != 'DRAFT':
                 raise ValueError('GMAIL_DRAFT_NOT_SENDABLE')
+        if [image.descriptor() for image in images] != draft.get('attachments', []):
+            raise ValueError('GMAIL_CASE_ATTACHMENT_CONTENT_MISMATCH')
         self.enter_session(session_id)
         if self._account() != draft['account']:
             raise ValueError('GMAIL_ACCOUNT_CHANGED')
         outgoing_id = f'<{uuid4().hex}@wisp.local>'
-        body = self._encode(draft, outgoing_id)
+        body = self._encode(draft, outgoing_id, images)
         with self.transaction() as conn:
             current = self._load(conn, session_id, draft_id, version, case_id=case_id)
             if current['status'] != 'DRAFT':

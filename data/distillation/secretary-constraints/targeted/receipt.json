@@ -1,0 +1,8 @@
+{
+  "prior_cases": 9,
+  "previously_scored_audit_terms": 8,
+  "v1_and_v2_draft_pairs": 18,
+  "scope": "Known historical model outputs with new independent draft-constraint adjudications. Keep separate from the novel holdout.",
+  "inputs_sha256": "2716409b84595c21bc4cdd91c38650db422029841d9794a63289c19024821c0b",
+  "gold_sha256": "d52bb5f2618d34800ed6c7438bd72d6daa6c33497043256ebe3f503fab925d53"
+}

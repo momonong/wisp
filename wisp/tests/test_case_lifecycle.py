@@ -314,6 +314,65 @@ class CaseLifecycleTests(unittest.TestCase):
         self.assertEqual(self.cases.get(TASK, SESSION), before)
         self.assertEqual(len(self.cases.messages(TASK, SESSION)), 1)
 
+    def test_review_prior_wording_is_tied_to_draft_version_and_session(self):
+        first = self.start()['draft']
+        review = case_lifecycle.CaseStore.read_review
+        self.assertEqual(review(self.tasks.db, TASK, SESSION, first['id'], 1),
+                         {'previous': None, 'evidence': []})
+        second = self.cases.edit_draft(TASK, SESSION, first['id'], 1, 'Second wording')['draft']
+        self.assertEqual(review(self.tasks.db, TASK, SESSION, second['id'], 2)['previous'],
+                         {'version': 1, 'body': first['body']})
+        with self.assertRaisesRegex(ValueError, 'CASE_DRAFT_VERSION_CONFLICT'):
+            review(self.tasks.db, TASK, SESSION, first['id'], 1)
+        with self.assertRaisesRegex(ValueError, 'CASE_NOT_FOUND'):
+            review(self.tasks.db, TASK, 'unrelated-session', second['id'], 2)
+
+    def test_review_compares_only_active_user_messages_in_the_bound_conversation(self):
+        from hermes_state import SessionDB
+
+        profile = Path(tempfile.mkdtemp(dir=self.tasks.root))
+        tasks = Store(profile / 'plugin-data/wisp-core')
+        tasks.create({'objective_id': TASK, 'session_id': SESSION, 'status': 'DRAFT'})
+        cases = case_lifecycle.CaseStore(tasks.db)
+        draft = cases.start(TASK, SESSION, VENDOR, '保固詢問', '我同意自動續約。')['draft']
+        with SessionDB(profile / 'state.db') as chats:
+            chats.create_session(SESSION, 'desktop')
+            chats.create_session('unrelated', 'desktop')
+            chats.append_message(SESSION, 'user', '請勿接受自動續約。')
+            chats.append_message(SESSION, 'assistant', '我不接受聯盟教材。')
+            chats.append_message('unrelated', 'user', '不要簽兩年合約。')
+        original = cases.get(TASK, SESSION)
+        check = case_lifecycle.CaseStore.read_review(tasks.db, TASK, SESSION, draft['id'], 1)['constraint_check']
+        self.assertEqual(check['status'], 'review_required')
+        self.assertEqual([(item['kind'], item['source'], item['status']) for item in check['items']],
+                         [('commitment', '請勿接受自動續約', 'conflict')])
+        self.assertEqual(cases.get(TASK, SESSION), original)
+
+    def test_review_keeps_case_send_approval_out_of_outbound_copy(self):
+        from hermes_state import SessionDB
+
+        profile = Path(tempfile.mkdtemp(dir=self.tasks.root))
+        tasks = Store(profile / 'plugin-data/wisp-core')
+        tasks.create({'objective_id': TASK, 'session_id': SESSION, 'status': 'DRAFT'})
+        cases = case_lifecycle.CaseStore(tasks.db)
+        draft = cases.start(TASK, SESSION, VENDOR, '報價詢問', '請提供書面依據。')['draft']
+        with SessionDB(profile / 'state.db') as chats:
+            chats.create_session(SESSION, 'desktop')
+            chats.append_message(SESSION, 'user', '不接受兩年綁約，預算上限 600 元。回覆我看過再寄。')
+            review = case_lifecycle.CaseStore.read_review
+            check = review(tasks.db, TASK, SESSION, draft['id'], 1)['constraint_check']
+            self.assertEqual([item['source'] for item in check['items']], ['不接受兩年綁約', '預算上限 600 元'])
+
+            chats.append_message(SESSION, 'user', '回覆我看過再寄給房東。回信要等法務簽核後再寄出。')
+            chats.append_message(SESSION, 'user', '回覆我看過再寄。這封回信等我確認後再寄出。')
+            check = review(tasks.db, TASK, SESSION, draft['id'], 1)['constraint_check']
+            self.assertEqual(check['status'], 'review_required')
+            self.assertEqual([(item['source'], item['status']) for item in check['items']], [
+                ('不接受兩年綁約', 'missing'), ('預算上限 600 元', 'missing'),
+                ('回覆我看過再寄給房東', 'missing'), ('回信要等法務簽核後再寄出', 'missing'),
+            ])
+        self.assertEqual(cases.get(TASK, SESSION)['draft'], draft)
+
     def test_alternate_reply_requires_edit_before_it_can_be_sent(self):
         self.bind()
         alternate = 'Thanks. I will confirm the date and get back to you.'

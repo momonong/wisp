@@ -1,0 +1,21 @@
+{
+  "cases": 40,
+  "cases_with_constraints": 32,
+  "warning_cases": 28,
+  "constraints": 79,
+  "by_kind": {
+    "budget": 17,
+    "commitment": 22,
+    "access": 22,
+    "terms": 18
+  },
+  "by_draft_status": {
+    "conflict": 22,
+    "preserved": 46,
+    "missing": 5,
+    "uncertain": 6
+  },
+  "source_sha256": "b5c5b18a7246ffe49d1f6105d7b0ea0326bf3ceda13bfa3fc6fd8f1008d04d35",
+  "input_sha256": "12a5818710ba3edd1cdc67ca8892a76a5440ffec184b1b2e7188e8a95f718482",
+  "gold_sha256": "1e4d076ad22d0dcb398bca6da59456276b3c43bcf884b1f9b3b476f59b929243"
+}

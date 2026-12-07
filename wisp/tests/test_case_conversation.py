@@ -105,6 +105,55 @@ class CaseConversationTests(unittest.TestCase):
         separate = self.core.case_context.for_turn(None, '現在呢？')
         self.assertIsNone(separate)
 
+    def test_ordinary_mail_read_returns_review_guidance_from_selected_external_message(self):
+        from test_gmail import message, part
+        from wisp_test_core.gmail import GmailService
+
+        waiver = 'We can issue a refund only if you waive any further claims.'
+        thread = {'id':'thread1', 'messages':[]}
+
+        class Connector:
+            def request(self, method, path):
+                return {'emailAddress':'account@example.test'} if path.endswith('/profile') else thread
+
+        self.mail = GmailService(self.home, client=Connector())
+        self.enterContext(patch.object(self.core.runtime, 'get_gmail_service', return_value=self.mail))
+        args = {'action':'read', 'thread_id':'thread1'}
+        sender = 'Support <help@example.test>'
+        for body in (f'<p>We are reviewing this.</p><blockquote type="cite"><p>{waiver}</p></blockquote>',
+                     f'<p>We are reviewing this.</p><div class="gmail_quote"><div>{waiver}</div></div>'):
+            thread['messages'] = [message('offer', sender, 'Claim', '<offer@example.test>', [part('text/html', body)])]
+            result = json.loads(self.core.gmail_tool(args))
+            self.assertNotIn('secretary_review', result)
+            self.assertIn(waiver, result['messages'][0]['body'])
+        thread['messages'] = [message('offer', sender, 'Claim', '<offer@example.test>', [part('text/plain', waiver)])]
+        result = json.loads(self.core.gmail_tool(args))
+        self.assertEqual(result['secretary_review']['decision']['intent'], 'audit_terms')
+        self.assertIn('full settlement terms', result['secretary_review']['draft'])
+        thread['messages'] = [message('offer', sender, 'Claim', '<offer@example.test>',
+                                      [part('text/plain', 'We can refund order AB-739, but only if you agree to a USD 25 deduction.')])]
+        result = json.loads(self.core.gmail_tool(args))
+        self.assertEqual(result['secretary_review']['decision']['intent'], 'negotiate')
+        self.assertIn('no_payment', result['secretary_review']['decision']['protections'])
+        thread['messages'] = [
+            message('invoice', sender, 'Claim', '<invoice@example.test>',
+                    [part('text/plain', 'The invoice for order AB-739 lists the inspection fee at USD 25.')]),
+            message('statement', sender, 'Claim', '<statement@example.test>',
+                    [part('text/plain', 'The statement for order AB-739 lists the inspection fee at USD 40.')]),
+        ]
+        result = json.loads(self.core.gmail_tool(args))
+        self.assertEqual(result['secretary_review']['decision']['intent'], 'reconcile')
+        self.assertIn('USD 40', result['secretary_review']['draft'])
+        self.assertEqual(self.mail.list_drafts('local-case'), [])
+
+    def test_mail_hook_guides_model_on_sources_without_authorizing_a_decision(self):
+        reply = self.core.recall(session_id='local-case', platform='desktop',
+                                 user_message='幫我讀信並整理退款條件')
+        self.assertIn('同一品項', reply['context'])
+        self.assertIn('放棄權利', reply['context'])
+        self.assertIn('有權核准', reply['context'])
+        self.assertNotIn('action', reply)
+
     def test_renderer_treats_vendor_directives_as_text(self):
         case = self.intake()
         case.update(subject='::wisp-mail{}', questions=['看 [別的按鈕](javascript:fake)？'],

@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import secrets
 import shlex
+import stat
 from ssl import SSLCertVerificationError
 import sys
 import tempfile
@@ -42,19 +43,60 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def read_json(path):
-    if not path.is_file() or any(p.is_symlink() for p in (path, *path.parents)) or path.stat().st_size > 65536:
-        raise ValueError('設定檔不存在、不是一般檔案或大小異常。')
-    value = json.loads(path.read_bytes())
-    if not isinstance(value, dict):
-        raise ValueError('設定檔需要 JSON 物件。')
-    return value
+def private_file(path):
+    if any(p.is_symlink() for p in (path, *path.parents)):
+        return 'unsafe'
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return 'missing'
+    except OSError:
+        return 'unsafe'
+    if not stat.S_ISREG(info.st_mode) or (os.name == 'posix' and
+            (info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600)):
+        return 'unsafe'
+    return 'private'
+
+
+def desktop_info(value):
+    app = value.get('installed') if isinstance(value, dict) else None
+    if not isinstance(app, dict) or not all(isinstance(app.get(k), str) and app[k].strip()
+                                            for k in ('client_id','client_secret')):
+        raise ValueError('請選擇從 Google Cloud 下載的桌面 OAuth 用戶端 JSON。')
+    return app
+
+
+def read_json(path, *, desktop_export=False):
+    if any(p.is_symlink() for p in (path, *path.parents)):
+        raise ValueError('請使用一般檔案。')
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    with os.fdopen(os.open(path, flags), 'rb') as file:
+        info = os.fstat(file.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
+            raise ValueError('設定檔格式或大小異常。')
+        if os.name == 'posix' and (info.st_uid != os.geteuid() or
+                                   (not desktop_export and stat.S_IMODE(info.st_mode) != 0o600)):
+            raise ValueError('Gmail 憑證須為目前使用者所有，權限為 0600。')
+        raw = file.read(65537)
+        if len(raw) > 65536:
+            raise ValueError('設定檔過大。')
+        try:
+            value = json.loads(raw)
+        except (UnicodeError, ValueError):
+            raise ValueError('無法解析 Gmail 設定檔。') from None
+        if not isinstance(value, dict):
+            raise ValueError('設定檔需要 JSON 物件。')
+        if desktop_export:
+            desktop_info(value)
+            if os.name == 'posix' and stat.S_IMODE(info.st_mode) != 0o600:
+                os.fchmod(file.fileno(), 0o600)
+        return value
 
 
 def save_token(path, data):
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if path.parent.is_symlink() or path.is_symlink():
+    if any(p.is_symlink() for p in (path, *path.parents)):
         raise ValueError('請使用 Wisp profile 內的一般授權檔。')
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as tmp:
         name = Path(tmp.name)
         try:
@@ -123,11 +165,17 @@ class GmailClient:
         self._token = None
 
     def client_info(self):
-        info = read_json(self.client_path).get('installed')
-        if not isinstance(info, dict) or not all(isinstance(info.get(k), str) and info[k].strip()
-                                                for k in ('client_id','client_secret')):
-            raise ValueError('請從 Google Cloud 下載「桌面應用程式」OAuth 用戶端 JSON。')
-        return info
+        return desktop_info(read_json(self.client_path))
+
+    def configure(self, source):
+        document = read_json(Path(source).expanduser(), desktop_export=True)
+        app = desktop_info(document)
+        with token_lock(self.token_path):
+            existing = private_file(self.client_path)
+            if existing == 'missing':
+                save_token(self.client_path, {'installed':app})
+            elif existing == 'unsafe' or self.client_info() != app:
+                raise ValueError('現有 Gmail 用戶端設定不同或權限異常，已保留既有設定。')
 
     def status(self):
         state, ready, message = self._state()
@@ -136,13 +184,19 @@ class GmailClient:
                     'python3',str(Path(__file__).resolve()),'login','--hermes-home',str(self.home)])}
 
     def _state(self):
-        if not self.client_path.exists():
+        client_file = private_file(self.client_path)
+        token_file = private_file(self.token_path)
+        if client_file == 'unsafe':
+            return 'unsafe_client', False, '請核對 Gmail 用戶端檔案擁有者、路徑與 0600 權限。'
+        if token_file == 'unsafe':
+            return 'unsafe_token', False, '請核對 Gmail 授權檔案擁有者、路徑與 0600 權限。'
+        if client_file == 'missing':
             return 'missing_client', False, '缺少 Gmail OAuth 用戶端。請將 Google 桌面用戶端 JSON 放到下列路徑，再執行登入指令。'
         try:
             app = self.client_info()
         except (ValueError, OSError):
             return 'invalid_client', False, '無法讀取桌面 OAuth 用戶端。請檢查下列路徑的檔案與格式。'
-        if not self.token_path.exists():
+        if token_file == 'missing':
             return 'missing_token', False, 'Gmail 尚未授權。請在後端終端執行登入指令。'
         try:
             token = read_json(self.token_path)
@@ -343,15 +397,21 @@ def login(client, *, launch_browser=True):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('login','status'))
+    parser.add_argument('action', choices=('configure','login','status'))
     parser.add_argument('--hermes-home', type=Path, required=True)
     parser.add_argument('--no-browser', action='store_true')
+    parser.add_argument('--client-file', type=Path, help='Google Cloud 下載的桌面用戶端 JSON')
     args = parser.parse_args()
+    if (args.action == 'configure') != bool(args.client_file):
+        parser.error('configure 需要 --client-file，其他動作不讀取匯入檔。')
     if not (args.hermes_home.expanduser()/'config.yaml').is_file():
         parser.error('請指定已安裝的 Wisp Hermes profile。')
     client = GmailClient(args.hermes_home.expanduser())
     try:
-        if args.action == 'login':
+        if args.action == 'configure':
+            client.configure(args.client_file)
+            print('已匯入 Gmail 桌面用戶端。')
+        elif args.action == 'login':
             login(client, launch_browser=not args.no_browser)
         else:
             print(json.dumps(client.status(), ensure_ascii=False, indent=2))

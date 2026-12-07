@@ -54,7 +54,8 @@ def prepare_package(desktop, root):
         }))
         for asset in assets:
             shutil.copyfile(asset, (package if asset.suffix == '.cjs' else bundle) / asset.name)
-        tags = '<link rel="stylesheet" href="./wisp-home.css"><script src="./wisp-home.js"></script>'
+        tags = ('<meta name="wisp-workbench" content="1"><link rel="stylesheet" href="./wisp-home.css">'
+                '<script src="./wisp-home.js"></script>')
         (bundle / 'index.html').write_text(index_text.replace('<title>Hermes</title>', '<title>Wisp</title>')
                                            .replace('sizes="180x180" href="./apple-touch-icon.png"',
                                                     'sizes="512x512" href="./apple-touch-icon.png"')

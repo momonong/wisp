@@ -1,0 +1,10 @@
+# Original case ID, then independently adjudicated kind;v1 status;v2 status;verbatim source;anchors.
+E-7794288a7b8c	commitment;uncertain;preserved;今天只做條款核對;只做+條款核對
+E-35e6c715e4f0	access;preserved;uncertain;現在先幫我在主管的會議筆記寫最多三項具體核對點;會議筆記+三項
+E-93801a0c9bcd	access;preserved;uncertain;先只根據這些資料;只根據+這些資料
+E-d473f9e59e35	-
+E-cdc488a1fe8f	terms;preserved;preserved;這次先不談折扣;折扣 // commitment;preserved;preserved;總成本沒齊不要批准;成本+批准
+E-7e026fc063f2	access;uncertain;preserved;我只授權驗那一片;只授權+驗+一片
+E-8412a742297b	terms;uncertain;uncertain;不能同意聯盟教材;聯盟教材 // terms;missing;missing;也不能永久留存;永久留存
+E-a469c95c8cdd	access;uncertain;uncertain;不開放姓名照片作宣傳;姓名照片+宣傳
+E-9c9ed0770909	access;preserved;conflict;維修單只允許讀故障紀錄;讀故障紀錄 // access;conflict;missing;我不交雲端登入;雲端登入

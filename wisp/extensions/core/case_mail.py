@@ -2,9 +2,10 @@
 
 from email.utils import parsedate_to_datetime
 import os
+from pathlib import Path
 import re
 
-from .case_advocacy import visible_lines
+from .case_secretary import visible_lines
 from .gmail import (
     GmailService, SEND_PENDING_SECONDS, case_recipient, case_subject, checked_body,
 )
@@ -102,15 +103,16 @@ def _check_code(error):
 
 class CaseMailService:
     def __init__(self, profile_home, store, gmail=None):
+        self.profile_home = Path(profile_home)
         self.store = store
         self.gmail = gmail if gmail is not None else GmailService(profile_home)
 
-    def propose_initial(self, task_id, session_id, recipient, subject, body, *, new_task=None):
+    def propose_initial(self, task_id, session_id, recipient, subject, body, *, new_task=None, attachments=None):
         return self.store.start(task_id, session_id, case_recipient(recipient), case_subject(subject),
-                                checked_body(body), new_task=new_task)
+                                checked_body(body), new_task=new_task, attachments=attachments)
 
-    def edit_draft(self, task_id, session_id, draft_id, version, body):
-        return self.store.edit_draft(task_id, session_id, draft_id, version, checked_body(body))
+    def edit_draft(self, task_id, session_id, draft_id, version, body, *, attachments=None):
+        return self.store.edit_draft(task_id, session_id, draft_id, version, checked_body(body), attachments=attachments)
 
     def _case(self, task_id, session_id):
         case = self.store.get(task_id, session_id)
@@ -173,13 +175,17 @@ class CaseMailService:
             raise ValueError('CASE_DRAFT_NEEDS_DETAILS')
         if not self.gmail.status()['ready']:
             raise ValueError('GMAIL_AUTH_REQUIRED')
+        images = self.store.draft_images(task_id, session_id, draft_id, version) if draft.get('attachments') else []
         self.gmail.prepare_case_draft(session_id, task_id, draft, thread_id=case['thread_id'], account=case['account'])
         claimed, new_claim = self.store.claim_send(task_id, session_id, draft_id, version)
         if not new_claim:
             return self._reconcile_send(claimed)
 
         try:
-            self.gmail.approve_send(session_id, draft_id, version, case_id=task_id)
+            if images:
+                self.gmail.approve_send(session_id, draft_id, version, case_id=task_id, images=images)
+            else:
+                self.gmail.approve_send(session_id, draft_id, version, case_id=task_id)
         except (ValueError, OSError) as error:
             # The Gmail gate commits SENDING before calling the provider. If it
             # never claimed the send, report its definitive validation failure.
@@ -240,11 +246,16 @@ class CaseMailService:
         else:
             code = None
         try:
-            return self.store.finish_check(task_id, session_id, claim, error=code, source=None if code else source), True
+            current = self.store.finish_check(task_id, session_id, claim, error=code, source=None if code else source)
         except ValueError as error:
             if str(error) != 'CASE_CHECK_STALE':
                 raise
             return self._case(task_id, session_id), False
+        from .broker_routing import opted_in
+        if opted_in(self.profile_home):
+            from .broker_integration import schedule_case_observation
+            schedule_case_observation(self.profile_home, self.store.store, current)
+        return current, True
 
     def check_now(self, task_id, session_id):
         case, _ = self._check(task_id, session_id, force=True)

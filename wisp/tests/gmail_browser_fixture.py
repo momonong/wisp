@@ -160,16 +160,19 @@ def load_api(source):
 
 def provision(profile):
     client_id = 'wisp-synthetic.apps.googleusercontent.com'
-    (profile/'google_client_secret.json').write_text(json.dumps({'installed': {
+    client_file=profile/'google_client_secret.json'
+    client_file.write_text(json.dumps({'installed': {
         'client_id': client_id, 'client_secret': secrets.token_urlsafe(25),
         'auth_uri': 'https://accounts.google.com/o/oauth2/auth', 'token_uri': 'https://oauth2.googleapis.com/token',
         'redirect_uris': ['http://localhost'],
     }}), encoding='utf8')
+    client_file.chmod(0o600)
     token = profile/'plugin-data/wisp-core/gmail/token.json'
     token.parent.mkdir(parents=True, exist_ok=True)
     token.write_text(json.dumps({'client_id': client_id, 'token': secrets.token_urlsafe(25),
                                  'refresh_token': secrets.token_urlsafe(25), 'scopes': SCOPES,
                                  'expiry': (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()}), encoding='utf8')
+    token.chmod(0o600)
 
 
 def make_app(api, profile, provider, receipt):

@@ -9,6 +9,7 @@ from .provider import CODEX_BASE_URL, HERMES_PROVIDERS, OPENAI_API_BASE_URL
 TOKEN_FIELDS = ('input_tokens', 'output_tokens', 'total_tokens')
 API = 'hermes-openai-api'
 SUBSCRIPTION = 'hermes-openai-codex'
+LOCAL = 'quota-local-only'
 
 
 def token_usage(value):
@@ -46,7 +47,7 @@ def response_terminal(result):
 
 
 def _counters():
-    return {'requests': 0, 'openai_api_requests': 0, 'subscription_requests': 0,
+    return {'requests': 0, 'openai_api_requests': 0, 'subscription_requests': 0, 'local_requests': 0,
             'worker_requests': 0, 'chat_requests': 0, 'legacy_unattributed_slots': 0,
             'requests_with_total_tokens': 0, 'tokens': dict.fromkeys(TOKEN_FIELDS)}
 
@@ -55,6 +56,7 @@ def _add(bucket, provider, usage, *, worker):
     bucket['requests'] += 1
     bucket['openai_api_requests'] += provider == API
     bucket['subscription_requests'] += provider == SUBSCRIPTION
+    bucket['local_requests'] += provider == LOCAL
     bucket['worker_requests' if worker else 'chat_requests'] += 1
     bucket['requests_with_total_tokens'] += usage is not None and 'total_tokens' in usage
     for field, value in (usage or {}).items():
@@ -138,6 +140,8 @@ def summary(store, session):
                            "json_extract(body,'$.requests_used'), json_extract(body,'$.requests') "
                            "FROM tasks ORDER BY rowid").fetchall()
         chat = db.execute('SELECT session, provider, committed_at, usage FROM chat_model_requests').fetchall()
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='wisp_model_routes'").fetchone():
+            chat.extend(db.execute("SELECT session,provider,started_at,usage FROM wisp_model_routes WHERE attempted=1"))
     for task_id, owner, provider, used, raw in cards:
         records = json.loads(raw or '[]')
         missing = max(0, (used or 0) - len(records))

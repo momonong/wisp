@@ -73,6 +73,10 @@ class PwaTests(unittest.TestCase):
         self.assertIn('rel="manifest" href="./assets/wisp-manifest.webmanifest"', html)
         self.assertIn('name="wisp-push-worker" content="./wisp-service-worker.js"', html)
         self.assertTrue((self.destination / 'wisp-service-worker.js').is_file())
+        for name in ('wisp-home.css', 'wisp-home.js'):
+            self.assertIn('./assets/' + name, html)
+            self.assertEqual((self.destination / 'assets' / name).read_bytes(),
+                             (BUILDER.parent / name).read_bytes())
         manifest = json.loads((self.destination / 'assets/wisp-manifest.webmanifest').read_text(encoding='utf-8'))
         self.assertEqual(manifest['name'], 'Wisp')
         self.assertEqual(manifest['display'], 'standalone')

@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from email import policy
 from email.parser import BytesParser
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib
 import json
@@ -27,11 +28,11 @@ VENDOR = 'support@sugi.example.invalid'
 THREAD = 'synthetic-sugi-thread'
 SENT = 'synthetic-sugi-sent'
 INBOUND = 'synthetic-sugi-inbound'
-SUBJECT = '杉丘鍵盤保固詢問'
-INITIAL_REQUEST = '幫我聯絡杉丘保固，詢問鍵盤接收器失聯怎麼處理。'
-INITIAL_DRAFT = '杉丘客服您好，我的鍵盤接收器無法穩定連線。想請問保固檢測的方式，謝謝。'
-REPLY = ('這個接收器已過保固，無法免費更換。' if os.environ.get('WISP_TEST_CASE_ADVOCACY') == '1'
-         else '您好，請問失聯發生在什麼時候？您是否試過更換 USB 插槽？謝謝。')
+SUBJECT = '杉丘線材保固詢問'
+INITIAL_REQUEST = '幫我聯絡杉丘保固，詢問線材接頭鬆脫怎麼處理。'
+INITIAL_DRAFT = '杉丘客服您好，線材接頭無法固定。想請問保固檢測的方式，謝謝。'
+REPLY = ('這條線材已過保固，無法免費更換。' if os.environ.get('WISP_TEST_CASE_ADVOCACY') == '1'
+         else '您好，請問線材接頭是在什麼情境下鬆脫？能否補充接頭近照？謝謝。')
 START = datetime(2026, 12, 2, 5, 30, tzinfo=timezone.utc).timestamp()
 
 
@@ -68,11 +69,19 @@ class FixtureMailbox:
         raw = outbound['raw']
         mail = BytesParser(policy=policy.default).parsebytes(urlsafe_b64decode(raw + '=' * (-len(raw) % 4)))
         assert str(mail['To']) == VENDOR
-        receipt = {'id': SENT, 'threadId': THREAD, 'message_id': str(mail['Message-ID']),
-                   'body': mail.get_body().get_content().strip(), 'raw': raw, 'at': self.clock()}
+        index = len(state['sent'])
+        assert outbound.get('threadId') == (THREAD if index else None)
+        if index:
+            assert str(mail['In-Reply-To']) == '<reply@sugi.example.invalid>'
+            assert str(mail['References']).split() == [state['sent'][0]['message_id'], '<reply@sugi.example.invalid>']
+        sent_id = f'{SENT}-{index + 1}' if index else SENT
+        images = [{'filename': part.get_filename(), 'sha256': sha256(part.get_payload(decode=True)).hexdigest()}
+                  for part in mail.iter_attachments()]
+        receipt = {'id': sent_id, 'threadId': THREAD, 'message_id': str(mail['Message-ID']), 'raw': raw,
+                   'attachments': images, 'body': mail.get_body().get_content(), 'at': self.clock()}
         state['sent'].append(receipt)
         self.save(state)
-        return {'id': SENT, 'threadId': THREAD}
+        return {'id': sent_id, 'threadId': THREAD}
 
     @staticmethod
     def message(ident, sender, target, text, timestamp, rfc_id, parent=None):
@@ -90,13 +99,15 @@ class FixtureMailbox:
         state = self.load()
         state['thread_reads'] += 1
         self.save(state)
-        assert len(state['sent']) == 1
+        assert state['sent']
         sent = state['sent'][0]
         messages = [self.message(SENT, SENDER, VENDOR, sent['body'], sent['at'], sent['message_id'])]
         received = state['receive_at']
         if received is not None and received <= state['clock']:
             messages.append(self.message(INBOUND, VENDOR, SENDER, REPLY, received,
                                          '<reply@sugi.example.invalid>', sent['message_id']))
+        for sent in state['sent'][1:]:
+            messages.append(self.message(sent['id'], SENDER, VENDOR, sent['body'], sent['at'], sent['message_id']))
         return {'id': THREAD, 'historyId': str(len(messages)), 'messages': messages}
 
 
@@ -221,7 +232,8 @@ def make_app(api, profile, origin, mailbox):
     def receipt():
         state = mailbox.load()
         return {'pid': os.getpid(), 'clock': state['clock'], 'send_count': len(state['sent']),
-                'thread_read_count': state['thread_reads'], 'session_id': SESSION}
+                'thread_read_count': state['thread_reads'], 'session_id': SESSION,
+                'attachments': state['sent'][-1]['attachments'] if state['sent'] else []}
 
     return app
 

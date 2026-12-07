@@ -7,6 +7,9 @@ evidence/*
 .cache/
 .env
 .env.*
+google_client_secret.json
+client_secret*.apps.googleusercontent.com.json
+**/plugin-data/wisp-core/gmail/token.json
 !*.example
 /spikes/.runtime-phase0-cli/
 /spikes/.runtime-wisp-hermes/

@@ -92,6 +92,57 @@ class NativeDoctorTests(unittest.TestCase):
             self.assertEqual(checks[name]['status'], 'ok')
         self.assertEqual(self.db.read_bytes(), before)
 
+    def oauth_files(self, *, expiry='2100-01-01T00:00:00+00:00', scopes=None):
+        client=self.home/'google_client_secret.json'
+        token=self.db.parent/'gmail/token.json'
+        token.parent.mkdir(exist_ok=True)
+        client.write_text(json.dumps({'installed':{'client_id':'fixture-id','client_secret':self.secret}}))
+        token.write_text(json.dumps({'client_id':'fixture-id','token':self.secret,'refresh_token':self.secret,
+            'expiry':expiry,'scopes':scopes if scopes is not None else [
+                'https://www.googleapis.com/auth/gmail.readonly','https://www.googleapis.com/auth/gmail.send']}))
+        client.chmod(0o600);token.chmod(0o600)
+        return client,token
+
+    def gmail_report(self, *args):
+        p=self.cli('doctor','--json',*args)
+        self.assertNotIn(self.secret,p.stdout+p.stderr)
+        value=json.loads(p.stdout)
+        self.assertEqual(len(value['checks']),6)
+        return p.returncode,value['capabilities']['gmail_oauth']
+
+    def test_missing_gmail_is_distinct_from_host_readiness(self):
+        code,gmail=self.gmail_report()
+        self.assertEqual(code,0)
+        self.assertEqual(gmail,{'state':'missing_client','ready':False,'network_checked':False})
+        self.assertNotEqual(self.gmail_report('--require-gmail')[0],0)
+
+    def test_doctor_distinguishes_client_installed_from_mailbox_authorized(self):
+        _,token=self.oauth_files();token.unlink()
+        code,gmail=self.gmail_report('--require-gmail')
+        self.assertEqual((code,gmail['state']),(1,'missing_token'))
+        self.assertIn('missing_token',self.cli('doctor').stdout)
+
+    def test_strict_doctor_accepts_owner_only_complete_grant_without_network(self):
+        _,token=self.oauth_files();before=token.stat().st_mtime_ns
+        self.assertEqual(self.gmail_report('--require-gmail'),
+                         (0,{'state':'ready','ready':True,'network_checked':False}))
+        self.assertEqual(token.stat().st_mtime_ns,before)
+
+    def test_refreshable_grant_is_identified_without_refreshing_it(self):
+        _,token=self.oauth_files(expiry='2000-01-01T00:00:00+00:00');before=token.read_bytes()
+        self.assertEqual(self.gmail_report('--require-gmail')[1]['state'],'expired_refreshable')
+        self.assertEqual(token.read_bytes(),before)
+
+    def test_missing_send_scope_fails_strict_mail_readiness(self):
+        self.oauth_files(scopes=['https://www.googleapis.com/auth/gmail.readonly'])
+        self.assertEqual(self.gmail_report('--require-gmail')[1]['state'],'missing_scope')
+        self.assertNotEqual(self.gmail_report('--require-gmail')[0],0)
+
+    def test_unsafe_mail_credential_fails_the_existing_permission_check(self):
+        client,_=self.oauth_files();client.chmod(0o644)
+        self.assertEqual(self.gmail_report(),(1,{'state':'unsafe_client','ready':False,'network_checked':False}))
+        self.assertEqual(self.report(False)['env_permissions']['status'],'fail')
+
     def test_permissive_env_drift_corruption_and_wrong_bun_are_distinct(self):
         self.envfile.chmod(0o640)
         self.mirror.write_text('stale')

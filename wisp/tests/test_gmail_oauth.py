@@ -45,13 +45,13 @@ class GmailOAuthTests(unittest.TestCase):
         self.client = oauth.GmailClient(self.home, opener=self.http)
 
     def client_file(self):
-        self.client.client_path.write_text(json.dumps({'installed':{'client_id':'fixture', 'client_secret':'synthetic'}}))
+        oauth.save_token(self.client.client_path, {'installed':{'client_id':'fixture', 'client_secret':'synthetic'}})
 
     def token(self, minutes):
         self.client.token_path.parent.mkdir(parents=True, exist_ok=True)
-        self.client.token_path.write_text(json.dumps({'client_id':'fixture','token':'old-fixture',
+        oauth.save_token(self.client.token_path, {'client_id':'fixture','token':'old-fixture',
             'refresh_token':'refresh-fixture', 'scopes':list(oauth.SCOPES),
-            'expiry':(datetime.now(timezone.utc)+timedelta(minutes=minutes)).isoformat()}))
+            'expiry':(datetime.now(timezone.utc)+timedelta(minutes=minutes)).isoformat()})
 
     def test_state_shows_exact_profile_paths_and_status_never_uses_network(self):
         missing = self.client.status()
