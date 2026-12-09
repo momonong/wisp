@@ -23,6 +23,23 @@ class PluginTests(unittest.TestCase):
 
     def tearDown(self): self.tmp.cleanup()
 
+    def test_status_gives_the_reader_the_real_result_before_the_raw_task(self):
+        import wisp_test_core as core
+        ident = self.task['objective_id']
+        with patch.object(core, 'get_service', return_value=self.service), \
+                patch.object(core, 'current_session', return_value='chat-a'):
+            pending = json.loads(core.status({'objective_id': ident}))
+            self.assertEqual(list(pending)[0], 'answer_brief')
+            self.assertEqual(pending['answer_brief'][0]['result'], '已提出方案，還沒開始修改。')
+            self.assertIn('批准開發', pending['answer_brief'][0]['next_step'])
+            self.assertEqual(pending['tasks']['objective_id'], ident)
+            self.service.store.update(ident, lambda row: row.update(
+                status='ACCEPTED', integration={'status':'APPLIED'}))
+            applied = json.loads(core.status({'objective_id': ident}))['answer_brief'][0]
+            self.assertEqual(applied['result'], '修改已套回本機專案。')
+            self.assertIn('尚未', applied['next_step'])
+            self.assertEqual(self.launched, [])
+
     def test_model_tools_exclude_development_approval_and_mail_dispatch(self):
         import wisp_test_core
         class Context:

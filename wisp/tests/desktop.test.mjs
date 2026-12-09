@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
 
-async function load({revealPane,initialSession='chat-a',request,openSession,openWorkspace,composerHost,document,streamdown,viewport={width:1400,height:900,narrow:false},touch=false}={}){
+async function load({revealPane,initialSession='chat-a',request,navigate,settings,localStorage,focusedUsage,openSession,openWorkspace,composerHost,document,streamdown,viewport={width:1400,height:900,narrow:false},touch=false}={}){
   let session=initialSession,profile='',epoch=1;
   let hookIndex=0,states,effects,pendingEffects;
   const timers=new Set();
@@ -21,11 +21,11 @@ async function load({revealPane,initialSession='chat-a',request,openSession,open
   };
   const useRef=initial=>useState({current:initial})[0];
   const atom=get=>({get});
-  const sdk={host:{revealPane,request,openSession,openWorkspace,composer:composerHost,state:{focusedStoredSessionId:atom(()=>session),profile:atom(()=>profile),focusedSessionProfile:atom(()=>profile),viewport:atom(()=>viewport)}},gatewayActivationEpoch:()=>epoch,
+  const sdk={host:{revealPane,request,navigate,settings,openSession,openWorkspace,composer:composerHost,state:{focusedStoredSessionId:atom(()=>session),profile:atom(()=>profile),focusedSessionProfile:atom(()=>profile),focusedUsage:atom(()=>focusedUsage),viewport:atom(()=>viewport)}},gatewayActivationEpoch:()=>epoch,
     useGatewayActivationEpoch:()=>epoch,useValue:a=>a.get(),Button:'button',Textarea:'textarea',TRANSCRIPT_DIRECTIVE_AREA:'transcript.directives',
     Popover:'popover-shell',PopoverContent:'popover-content',PopoverTrigger:'popover-trigger',Dialog:'dialog-shell',DialogContent:'dialog-content',DialogTitle:'dialog-title',DialogTrigger:'dialog-trigger',
     ...(streamdown?{Streamdown:streamdown}:{})};
-  const window={matchMedia:()=>({matches:touch})};
+  const window={matchMedia:()=>({matches:touch}),localStorage};
   const context=vm.createContext({console,crypto:webcrypto,window,document,setTimeout,clearTimeout,setInterval:fn=>{timers.add(fn);return fn;},clearInterval:fn=>timers.delete(fn),URLSearchParams});
   const jsx=(type,props,...children)=>({type,props:{...props,children:children.length?children:props?.children}});
   const modules={
@@ -72,6 +72,9 @@ async function load({revealPane,initialSession='chat-a',request,openSession,open
     const entry=contributions.find(c=>c.id==='case-notices');
     assert.equal(entry?.area,'titleBar.center');
     return mountElement(entry.render());
+  },mountProjects:ctx=>{
+    const contributions=[];module.namespace.default.register({...ctx,register:c=>contributions.push(c)});
+    return mountElement(contributions.find(c=>c.id==='conversation-projects').render());
   },mountOverview:ctx=>mountElement({type:module.namespace.SourceOverview,props:{ctx}}),
     mountCard:props=>mountElement({type:module.namespace.TaskCard,props}),
     mountGeneralGoal:props=>mountElement({type:module.namespace.GeneralGoalForm,props}),
@@ -84,6 +87,42 @@ function nodes(tree){
   return tree&&typeof tree==='object'?[tree,...(tree.props?.children??[]).flatMap(nodes)]:[];
 }
 function content(tree){return nodes(tree).flatMap(node=>(node.props?.children??[]).filter(child=>typeof child==='string')).join(' ');}
+
+test('Wisp raises the native chat text size once and respects later user changes',async()=>{
+  const saved=new Map(), writes=[];
+  let scale=110;
+  const {api}=await load({localStorage:{getItem:key=>saved.get(key)??null,setItem:(key,value)=>saved.set(key,value)},
+    settings:{get:key=>{assert.equal(key,'chatTextScale');return scale;},set:(key,value)=>{writes.push([key,value]);scale=value;}}});
+  api.default.register({register(){}});
+  assert.deepEqual(writes,[['chatTextScale',125]]);
+  scale=100;
+  api.default.register({register(){}});
+  assert.equal(scale,100);
+  assert.equal(writes.length,1);
+});
+
+test('Hermes Projects owns workspace grouping and a prior label still finds the original chat',async()=>{
+  const calls=[];const opened=[];
+  const tester=await load({request:async(method,params)=>{
+    calls.push(method);
+    assert.equal(method,'projects.tree');
+    return {projects:[{id:'native-project',label:'Hermes 研究',sessionIds:['chat-a']}]};
+  },openSession:async(id)=>opened.push(id)});
+  const entry={id:'chat-a',key:'chat-root',title:'原本的對話',project:'舊手動標籤',group:'舊手動標籤',source:'manual'};
+  const mounted=tester.mountProjects({rest:async()=>({items:[entry],focused:entry,next_offset:null})});
+  const dialog=mounted.render();
+  assert.equal(typeof dialog.props.onOpenChange,'function');
+  dialog.props.onOpenChange(true);
+  mounted.render();await mounted.flush();
+  let tree=mounted.render();
+  assert.deepEqual(calls,['projects.tree']);
+  assert.match(content(tree),/目前對話 · Hermes 研究/);
+  assert.match(content(tree),/舊手動標籤/);
+  nodes(tree).find(node=>node.props?.type==='search').props.onChange({target:{value:'舊手動標籤'}});
+  tree=mounted.render();
+  await findButton(tree,'原本的對話').props.onClick();
+  assert.deepEqual(opened,['chat-a']);
+});
 function card(tree){return nodes(tree).find(node=>node.props?.task)?.props;}
 
 const caseId='c'.repeat(32);
@@ -462,7 +501,7 @@ test('desktop registers development, Gmail and memory panes and scoped chat cont
   assert.equal(contributions[1].data.name,'wisp-task');
   assert.equal(typeof contributions[2].data.handler,'function');
   assert.equal(contributions[3].title,'Wisp Gmail');
-  assert.equal(contributions[4].title,'記憶管理');
+  assert.equal(contributions[4].title,'Goal 偏好');
   assert.equal(contributions[5].data.name,'wisp-mail');
   assert.equal(contributions[5].data.render({attrs:{id:'invalid'},sessionId:'chat-a'}),null);
   assert.equal(contributions[6].data.name,'wisp-case');
@@ -892,14 +931,17 @@ test('iPad portrait pane shows one task and can switch to another card in the sa
   assert.equal(card(tree).task.objective_id,second.objective_id);
 });
 
-test('iPad landscape transcript expands the same task in the SDK dialog and closes on focus change',async()=>{
-  const {mountDirective,switchSession}=await load({viewport:{width:1180,height:820,narrow:false},touch:true});
-  const task={...baseTask,objective_id:'d'.repeat(32)};
+for(const [width,touch] of [[1400,false],[1180,true],[390,true]])test(`project chat at ${width}px shows the decision before the technical card`,async()=>{
+  const {mountDirective,switchSession}=await load({viewport:{width,height:820,narrow:width<500},touch});
+  const task={...baseTask,status:'REVIEW',objective_id:'d'.repeat(32),objective:'斷線後保留原問題和新草稿'};
   const paths=[];
   const flow=mountDirective({rest:async path=>{paths.push(path);return task;}},task.objective_id);
   flow.render();await flow.flush();
   let tree=flow.render();
-  assert.ok(findButton(tree,'展開 Wisp 任務'));
+  assert.match(content(tree),/Wisp · 等你檢閱成果/);
+  assert.match(content(tree),/斷線後保留原問題和新草稿/);
+  assert.match(content(tree),/決定是否採用|哪些驗收項目/);
+  assert.ok(findButton(tree,'查看任務卡'));
   assert.equal(card(tree),undefined);
   nodes(tree).find(node=>node.type==='dialog-shell').props.onOpenChange(true);
   tree=flow.render();
@@ -1435,32 +1477,28 @@ test('a carried artifact is identified by its prior approved version',async()=>{
   assert.doesNotMatch(content(flow.render()),/沿用版本 1 的交付物/);
 });
 
-test('model setup applies the provider-bound profile selection and displays ledger coverage',async()=>{
-  const {mountOverview}=await load();
-  const selection={current:{provider:'hermes-openai-api',label:'OpenAI API',model:'gpt-6.2-sol',reasoning_effort:'high'},
-    models:['gpt-6.2-sol','gpt-6.2-astra'],reasoning_efforts:['low','medium','high','xhigh','max']};
+test('model settings open Hermes while native chat tokens and Wisp worker receipts stay separate',async()=>{
+  const routes=[];
+  const {mountOverview}=await load({navigate:route=>routes.push(route),focusedUsage:{input:12,output:3,total:15,calls:1}});
+  const selection={current:{provider:'hermes-openai-api',label:'OpenAI API',model:'gpt-6.2-sol',reasoning_effort:'high'}};
   const count={requests:2,chat_requests:1,worker_requests:1,openai_api_requests:2,subscription_requests:0,
     requests_with_total_tokens:1,legacy_unattributed_slots:0,tokens:{input_tokens:0,output_tokens:0,total_tokens:0}};
   const payload={...overviewFixture,sources:{...overviewFixture.sources,model_selection:selection},
     ledger:{totals:count,current_session:count,date_timezone:'UTC',
       by_date:[{date:'2026-11-29',...count}],by_task:[{task_id:'task-a',...count}]}};
   const calls=[];
-  const flow=mountOverview({rest:async(...args)=>{
-    calls.push(args);
-    return args[0]==='/model-selection'?{...selection,current:{...selection.current,...args[1].body}}:payload;
-  }});
-  await nodes(flow.render()).find(n=>n.type==='button').props.onClick();
-  let tree=flow.render();
+  const flow=mountOverview({rest:async(...args)=>{calls.push(args);return payload;}});
+  const modelSettings=findButton(flow.render(),'開啟 Hermes 模型設定');
+  assert.ok(modelSettings);
+  modelSettings.props.onClick();
+  assert.deepEqual(routes,['/settings?tab=config:model']);
+  await findButton(flow.render(),'讀取來源與用量').props.onClick();
+  const tree=flow.render();
   assert.match(content(tree),/OpenAI API.*gpt-6\.2-sol.*high/);
-  nodes(tree).find(n=>n.type==='select'&&n.props['aria-label']==='模型').props.onChange({target:{value:'gpt-6.2-astra'}});
-  tree=flow.render();
-  nodes(tree).find(n=>n.type==='select'&&n.props['aria-label']==='推理強度').props.onChange({target:{value:'xhigh'}});
-  await nodes(flow.render()).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
-  assert.deepEqual(JSON.parse(JSON.stringify(calls[1])),['/model-selection',{method:'PUT',
-    body:{provider:'hermes-openai-api',model:'gpt-6.2-astra',reasoning_effort:'xhigh'}}]);
-  const text=content(flow.render());
-  assert.match(text,/OpenAI API.*gpt-6\.2-astra.*xhigh/);
-  assert.match(text,/已儲存/);
+  assert.deepEqual(calls,[['/overview?session_id=chat-a']]);
+  assert.equal(nodes(tree).some(n=>n.type==='form'),false);
+  const text=content(tree);
+  assert.match(text,/Hermes 聊天用量.*輸入 12.*輸出 3/);
   assert.match(text,/0 tokens/);
   assert.match(text,/1 筆未回報/);
   assert.match(text,/2026-11-29/);
@@ -1580,9 +1618,58 @@ test('the composer provides a workspace entry even before the first chat message
   const entry=contributions.find(c=>c.id==='workspace-entry');
   assert.equal(entry?.area,'composer.actions');
   const button=entry.render().type();
-  assert.match(content(button),/工作區.*日常事務/);
+  assert.equal(content(button),'Wisp');
   button.props.onClick();
   assert.deepEqual(reveals,['wisp-core:workflow']);
+});
+
+test('mobile project dialog reclassifies a saved chat and opens it through its own profile',async()=>{
+  const opened=[],requests=[],entries=[];
+  const {api,mountElement}=await load({touch:true,viewport:{width:390,height:780,narrow:true},
+    openSession:async (...args)=>opened.push(args)});
+  const original={id:'chat-a',key:'chat-a',title:'對話一',project:'Wisp',group:'wisp',source:'workspace'};
+  const moved={...original,project:'實驗室',group:'實驗室',source:'manual'};
+  api.default.register({register:entry=>entries.push(entry),rest:async(path,options)=>{
+    requests.push({path,options});
+    return options?.method==='PUT'?moved:{items:[original],focused:original,next_offset:null};
+  }});
+  const view=mountElement(entries.find(entry=>entry.id==='conversation-projects').render());
+  view.render().props.onOpenChange(true);
+  view.render();await view.flush();
+  let tree=view.render();
+  assert.match(content(tree),/目前對話 · Wisp/);
+  assert.match(content(tree),/沿用原 Wisp 工作區分類/);
+  findButton(tree,'變更目前對話分類').props.onClick();
+  tree=view.render();
+  nodes(tree).find(node=>node.type==='input'&&node.props.value==='Wisp').props.onChange({target:{value:'實驗室'}});
+  nodes(view.render()).find(node=>node.type==='form').props.onSubmit({preventDefault(){}});
+  await view.flush();
+  tree=view.render();
+  assert.match(content(tree),/目前對話 · 實驗室/);
+  assert.equal(requests[1].path,'/conversation-projects');
+  assert.equal(JSON.stringify(requests[1].options.body),JSON.stringify({session_id:'chat-a',mode:'named',label:'實驗室'}));
+  await findButton(tree,'對話一').props.onClick();
+  assert.equal(opened[0][0],'chat-a');
+  assert.equal(view.render().props.open,false);
+});
+
+test('a late project catalogue response never appears after switching profile',async()=>{
+  const entries=[];
+  const {api,mountElement,switchProfile}=await load({openSession:async()=>{}});
+  let previous;
+  api.default.register({register:entry=>entries.push(entry),rest:async path=>{
+    if(path.includes('focused=chat-a')&&!previous)return new Promise(resolve=>{previous=resolve;});
+    return {items:[],focused:null,next_offset:null};
+  }});
+  const view=mountElement(entries.find(entry=>entry.id==='conversation-projects').render());
+  view.render().props.onOpenChange(true);
+  view.render();
+  switchProfile('other');
+  view.render();
+  previous({items:[{id:'old',key:'old',title:'Old profile title',group:null}],focused:null,next_offset:null});
+  await view.flush();
+  assert.doesNotMatch(content(view.render()),/Old profile title/);
+  assert.match(content(view.render()),/還沒有對話/);
 });
 
 test('an explicit blank session creates one durable chat without sending a prompt or inheriting cwd',async()=>{
@@ -1758,6 +1845,7 @@ test('the inline Goal saves a pending withdrawal before accepting a reviewed del
     return task;
   }};
   const {flow,tree}=await inlineContent(await load(),task,ctx);
+  assert.match(content(tree),/文件都已簽核。按「簽核並保存交付」/);
   assert.equal(findButton(tree,'簽核並保存交付').props.disabled,false);
   findControl(tree,'授權正式部署').props.onChange({target:{checked:false}});
   assert.equal(findButton(flow.render(),'簽核並保存交付').props.disabled,true);
@@ -1823,6 +1911,7 @@ test('a file opens as a main workspace with its own Diff, token-bound sign-off a
     return task;
   }};
   const {tree}=await inlineContent(loadResult,task,ctx);
+  assert.match(content(tree),/點文件名稱查看成果/);
   assert.match(content(tree),/沿用第 2 版簽核/);
   const openFile=findButton(tree,'客服信');
   assert.equal(openFile.props.variant,'link');
@@ -1832,6 +1921,7 @@ test('a file opens as a main workspace with its own Diff, token-bound sign-off a
   const view=loadResult.mountElement(opener.options.render());
   view.render();await view.flush();
   assert.match(content(view.render()),/文件內文/);
+  assert.ok(nodes(view.render()).some(node=>node.props?.['aria-label']==='這份文件的驗收條件'));
   findButton(view.render(),'Diff').props.onClick();
   const diffPreview=view.render();
   assert.match(content(diffPreview),/本文件差異/);
@@ -1981,10 +2071,11 @@ test('a current host has only an explicit attachment-adjacent workspace entry, w
   assert.equal(entry.area,'composer.leading');
   const button=loadResult.mountElement(entry.render()).render();
   assert.equal(opened.length,0);
-  findButton(button,'工作區').props.onClick();
+  findButton(button,'Wisp').props.onClick();
+  assert.equal(opened[0].options.title,'Wisp');
   const tools=loadResult.mountElement(opened[0].options.render()).render();
   assert.ok(findButton(tools,'Wisp Gmail'));
-  assert.ok(findButton(tools,'記憶管理'));
+  assert.ok(findButton(tools,'Goal 偏好'));
   const input={text:'/goal daily 整理說明'};
   const rewritten=await composer(loadResult.api)(input);
   assert.match(rewritten.text,/Wisp 日常 Goal 草稿/);

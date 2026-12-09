@@ -132,8 +132,9 @@ async function run(input) {
       ...(references.length ? {read_only_references: references} : {}),
       ...(artifactManifest.length ? {artifacts: artifactManifest} : {}),
       ...(Array.isArray(input.acceptance) && input.acceptance.length ? {acceptance: input.acceptance} : {})};
+    const readerHelp = ' Write in the intended reader’s language. Open with a short answer they can understand without knowing the implementation. Say what is ready to use, where to open it, and what still needs their attention, when those details apply. Distinguish tested output from installed or published output. Put technical names, IDs and raw logs in supporting evidence. Use short paragraphs or a concise table or ordered steps for comparisons and workflows. Follow the approved deliverable formats.';
     const artifactHelp = artifactManifest.length
-      ? ' Save approved text deliverables in their exact listed candidate paths. For approved detached PNG deliverables use publish_image with actual PNG bytes when creating or changing an image. Unchanged PNGs remain available from the previous round. Report any unavailable deliverable.'
+      ? ' Save approved text deliverables in their exact listed candidate paths. For approved detached PNG deliverables use publish_image with actual PNG bytes when creating or changing an image. Unchanged PNGs remain available from the previous round. Report any unavailable deliverable.'+readerHelp
       : '';
     const objective = input.stage
       ? 'Complete only the currently authorized stage. Stop after this stage and report its result for the human checkpoint. Use only the read, write and test scope supplied for this stage. Earlier messages are context.'
@@ -146,7 +147,7 @@ async function run(input) {
       : input.stage
         ? 'Complete only the authorized stage and report its result for human review. Use the files allowed for this stage.'
         : 'Complete the approved daily Goal and prepare its deliverables for human review.';
-    const dailyHelp = ' Use wisp_workspace to save each deliverable in its exact approved path. For HTML, use semantic text, lists, and tables. Omit scripts, styles, links, forms, event attributes, and all external resources. Use placeholders for missing personal or case details. Do not execute commands, access external services, send messages, or record reviews. Each deliverable is reviewed by the user. Stay within the remaining budget and report missing items.';
+    const dailyHelp = ' Use wisp_workspace to save each deliverable in its exact approved path. For HTML, use semantic text, lists, and tables. Omit scripts, styles, links, forms, event attributes, and all external resources. Use placeholders for missing personal or case details. Do not execute commands, access external services, send messages, or record reviews. Each deliverable is reviewed by the user. Stay within the remaining budget and report missing items.'+readerHelp;
     await host.sessions.prompt({sessionID:nativeSession,id:SessionMessage.ID.create(),text:general
       ? dailyInstruction+dailyHelp+referenceHelp+revisionInstruction+'\n'+JSON.stringify(brief)
       :

@@ -4,15 +4,22 @@ from pathlib import Path
 import re
 import sqlite3
 
-from . import case_context, collaboration, handoff, model_ledger, revision_scope, runtime, workspace_context
+from . import case_context, collaboration, handoff, revision_scope, runtime, workspace_context
 from .workspace_picker import WorkspacePicker
 
 from .runtime import get_service, current_session, current_development_route, current_project, snapshots, overview
 
-POLICY = '''Wisp 開發流程：日常對話與小型唯讀問題直接回答。使用者要求跨檔案開發時，先用 wisp_propose 提出精確檔案與驗收命令，並輸出工具回傳的 ::wisp-task 指令，讓人類在同一畫面批准。提案不代表已批准；不要改用 terminal 或其他工具代替尚未批准的 OpenCode 工作。OpenCode 接手完整開發目標，勿每個檔案重新派發。用 wisp_status 查實際進度／結果，project=true 可查當前專案已獲准的接續摘要；不得自行開啟跨對話分享。UNKNOWN 不能當成功，也不得重派。候選接受與原專案套回分開，套回與撤回都由任務卡明確批准，模型不可代按或繞過。完成摘要要附 objective_id／來源，新的工作只提出建議。'''
+POLICY = '''回覆寫給現在要用 Wisp 的人。使用對方的語言，繁體中文對話就用自然繁體中文。第一句直接回答對方的問題。問「可以用了嗎」時，先交代能用的是什麼、在哪裡能用；只在隔離環境測過，就明說正式入口還沒確認。要人操作時寫出入口或按鈕名稱。若沒有要人處理的事，直接收尾。
+短問題一到三句。較長的工作回報把結果、會影響使用的限制、需要人做的那一步分開；只顯示有內容的段落。用「等你批准」「可以看候選成果」「已套回本機」這類畫面語言。測試、安裝、正式上線是不同結果。只對已核對的環境下結論。任務 ID、commit、模型、原始日誌和 JSON 放在最後的查證資料，除非使用者問的是它們。回報任務狀態時先看 wisp_status 的 answer_brief；保留卡片與附件指令供介面正常顯示。
+例如，只有模擬器證據時，回「模擬器已能開啟 Wisp。你的手機還沒驗收。」有正式桌面驗收時，回「可以用。從原本的 Windows 入口開 Wisp，就能接續對話。」照實際證據選擇，勿照抄沒有驗證過的結果。
+
+Wisp 開發流程：日常對話與小型唯讀問題直接回答。使用者要求跨檔案開發時，先用 wisp_propose 提出精確檔案與驗收命令，並輸出工具回傳的 ::wisp-task 指令，讓人類在同一畫面批准。提案不代表已批准；不要改用 terminal 或其他工具代替尚未批准的 OpenCode 工作。OpenCode 接手完整開發目標，勿每個檔案重新派發。用 wisp_status 查實際進度／結果，project=true 可查當前專案已獲准的接續摘要；不得自行開啟跨對話分享。UNKNOWN 不能當成功，也不得重派。候選接受與原專案套回分開，套回與撤回都由任務卡明確批准，模型不可代按或繞過。需要追查時附任務 ID 或查證來源，新的工作只提出建議。'''
 POLICY += ' wisp_status 的 overview=true 可讀來源接點與本對話的 Wisp 工作者請求帳本；不是帳戶配額、費用或所有工具的總用量。設定存在不代表登入有效；未接入的來源不得宣稱可派發。'
 POLICY += ' 任務卡的決策／待辦由 GUI 或已授權操作者保存，附來源。只把有效紀錄當接續資料；已撤回決策不可當現行決策，待辦完成不等於程式驗收通過。紀錄及摘要不授權新工作；模型不可自行保存、勾選完成或改任務批准。'
 POLICY += ' notes_truncated 或 text_truncated 表示紀錄有省略，不能推論被省略的限制；需要依據時用 wisp_status 的 objective_id 讀原任務完整紀錄。'
+POLICY += '''
+Goal 結案時，先指出可從原卡打開的交付物、已用什麼方式驗證，以及使用者現在需要審閱或決定什麼。比較選項、流程或多步驟成果時，優先提議用一頁圖文呈現，附可編輯原稿，並在開工前列入交付範圍。已配置且核准時可使用 Answer Me With HTML 或適合的技能；若執行環境沒有該技能，沿用原卡的靜態 HTML 或 Markdown 文件預覽。簡單問題用短文即可。
+'''
 POLICY += '''
 對話定案時，先用原卡回述成果，再確認最影響範圍、設計或驗收的缺口。用 spec.questions 記錄待釐清事項，每項填 text 與 blocking。必要答案未確定時保留 blocking=true；可自行處理的細節不用追問。回答後用原卡的 objective_id 和最新 version 更新規格，明確移除已釐清的問題。保留既有已確認欄位。驗收要有能重現的操作與預期結果，以及和風險相稱的失敗或回歸情境。把架構取捨、測試依據、既有可沿用設計與必要擴充留在本張草稿。預填偏好和來源供使用者核對。任何私人預覽、合併、推送、正式部署的計畫或以往偏好皆不授權操作；只有使用者在本張卡確認目標才記錄本次授權。
 '''
@@ -223,6 +230,37 @@ def planning_status(args):
         return {'project': primary, 'entries': entries[:64], 'truncated': listing['truncated'] or len(entries) > 64}
 
 
+def task_answer_brief(service, task):
+    progress = service.progress(task)
+    state = progress['status']
+    result = {
+        'DRAFT': '草稿已保存，還沒開工。',
+        'PROPOSED': '已提出方案，還沒開始修改。',
+        'RUNNING': '工作已開始，成果還沒交付。',
+        'WAITING_APPROVAL': '正在等你決定是否執行驗收指令。',
+        'WAITING_SCOPE_APPROVAL': '需要你決定是否擴大工作範圍。',
+        'WAITING_CHECKPOINT': '這一階段已停下，等你確認。',
+        'VERIFYING': '正在離線檢查候選成果。',
+        'REVIEW': '候選成果已可查看，還需要驗收。',
+        'ACCEPTED': '候選成果已接受，還沒套回原專案。',
+        'FAILED': '這次工作沒有通過。',
+        'TERMINATION_UNKNOWN': '目前無法確認工作結果。',
+        'CANCEL_REQUESTED': '已要求停止，還在確認結果。',
+        'PROCESS_TERMINATED': '工作已停止，保留現有成果。',
+        'REJECTED': '方案已拒絕，沒有開始修改。',
+    }.get(state, '請從原任務卡查看目前狀態。')
+    integration = progress['integration_status']
+    if integration == 'APPLIED':
+        result = '修改已套回本機專案。'
+    elif integration == 'ROLLED_BACK':
+        result = '本次套用已撤回。'
+    elif integration in ('APPLYING', 'ROLLING_BACK', 'RECOVERY_REQUIRED'):
+        result = '還在確認原專案的套用或回復結果。'
+    elif state == 'ACCEPTED' and (task.get('completion') or {}).get('source_apply_required') is False:
+        result = '文件已驗收，可以從原任務卡開啟。'
+    return {'goal': progress['objective'][:160], 'result': result, 'next_step': progress['next_step']}
+
+
 def status(args, **kwargs):
     try:
         if 'primary_inspect' in args or 'project_query' in args or args.get('project_files') is True:
@@ -236,7 +274,8 @@ def status(args, **kwargs):
         cards = [model_card(card) for card in result] if isinstance(result, list) else model_card(result)
         from .case_lifecycle import CaseStore
         case = CaseStore.read_session(service.store.db, session)
-        payload = {'tasks':cards}
+        rows = result[:3] if isinstance(result, list) else [result]
+        payload = {'answer_brief':[task_answer_brief(service, task) for task in rows], 'tasks':cards}
         if case and args.get('objective_id') in (None, case['task_id']):
             payload.update(case=case, card=case_context.directive(case))
         return json.dumps(payload, ensure_ascii=False)
@@ -406,9 +445,6 @@ def register(ctx):
     ctx.register_tool(name='wisp_agy_handoff', toolset='wisp', schema=handoff.SCHEMA, handler=handoff.prepare)
     ctx.register_hook('pre_llm_call', recall)
     ctx.register_hook('pre_tool_call', protect_draft)
-    ctx.register_hook('pre_api_request', model_ledger.begin_chat_request)
-    ctx.register_hook('post_api_request', model_ledger.finish_chat_request)
-    ctx.register_hook('api_request_error', model_ledger.error_chat_request)
     from . import memory_context, transcript_cards
     ctx.register_hook('pre_llm_call', memory_context.start_turn)
     ctx.register_hook('pre_llm_call', transcript_cards.start_turn)

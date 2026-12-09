@@ -13,8 +13,5 @@ provides_hooks:
   - post_tool_call
   - transform_llm_output
   - on_session_end
-  - pre_api_request
-  - post_api_request
-  - api_request_error
 requires_auth:
   - openai-codex

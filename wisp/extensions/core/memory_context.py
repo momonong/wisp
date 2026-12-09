@@ -15,6 +15,7 @@ _turns = OrderedDict()
 _turn_lock = Lock()
 _LOCAL_SURFACES = {'desktop', 'tui', 'cli'}
 _DAILY_DRAFT = 'Wisp 日常 Goal 草稿（尚未開工）'
+_PROJECT_DRAFT = 'Wisp Goal 草稿（尚未開工）'
 
 
 def _turn_key(session_id, turn_id):
@@ -26,10 +27,11 @@ def start_turn(session_id='', turn_id='', platform='', parent_session_id='', use
     if platform not in _LOCAL_SURFACES or parent_session_id or not session_id or not turn_id:
         return
     # The first explicit daily-Goal turn might precede creation of its draft.
-    general = isinstance(user_message, str) and user_message.partition('\n')[0].strip() == _DAILY_DRAFT
+    header = user_message.partition('\n')[0].strip() if isinstance(user_message, str) else ''
+    kind = 'daily' if header == _DAILY_DRAFT else 'project' if header == _PROJECT_DRAFT else ''
     key = _turn_key(session_id, turn_id)
     with _turn_lock:
-        _turns[key] = general
+        _turns[key] = kind
         if len(_turns) > 512:
             _turns.popitem(last=False)
 
@@ -73,12 +75,15 @@ def planning_request(request, session_id='', turn_id='', platform='', **kwargs):
         return
     key = _turn_key(session_id, turn_id)
     with _turn_lock:
-        general = _turns.get(key)
-    if general is None:
+        kind = _turns.get(key)
+    if kind is None:
         return
+    general = kind == 'daily'
     try:
         store = runtime.get_service().store
         draft = store.open_draft(session_id)
+        if not draft and not kind:
+            return
         aligned = None
         if draft:
             task = store.load(draft, session_id)
