@@ -113,7 +113,7 @@ function New-WslDesktopStartInfo([string]$Executable, [string]$Source, [string]$
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     foreach ($name in @($start.EnvironmentVariables.Keys)) {
-        if ($name -match '^(HERMES_DESKTOP_.*|HERMES_HOME|HERMES_PROFILE(_NAME)?|HERMES_CONFIG|HERMES_ENV|HERMES_RUNTIME_DIR|HERMES_DATA_DIR_SUFFIX|HERMES_WEB(APP)?_DIST|ELECTRON_RUN_AS_NODE)$') {
+        if ($name -match '^(HERMES_DESKTOP_.*|HERMES_HOME|HERMES_PROFILE(_NAME)?|HERMES_CONFIG|HERMES_ENV|HERMES_RUNTIME_DIR|HERMES_DATA_DIR_SUFFIX|HERMES_WEB(APP)?_DIST|ELECTRON_RUN_AS_NODE|WISP_WSL_CATALOGUE|WISP_WINDOWS_RELAUNCH)$') {
             $start.EnvironmentVariables.Remove($name)
         }
     }
@@ -132,8 +132,11 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 
 $root = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Wisp'
 $source = Join-Path $root 'engine-source'
-$executable = Join-Path $source 'apps\desktop\release\win-unpacked\Hermes.exe'
 $client = Join-Path $root 'desktop-wsl-client'
+$native = Join-Path $client 'wisp-native'
+$useNative = Test-Path -LiteralPath $native -PathType Container
+$executable = if ($useNative) { Join-Path $native 'Wisp.exe' }
+              else { Join-Path $source 'apps\desktop\release\win-unpacked\Hermes.exe' }
 if (!(Test-Path -LiteralPath $executable -PathType Leaf)) {
     throw '找不到 Windows 原生 Wisp 應用程式。'
 }
@@ -166,6 +169,20 @@ try {
 
 $connection = Resolve-WslDesktopConnection $lines $client
 $start = New-WslDesktopStartInfo $executable $source $client $connection
+if ($useNative) {
+    $start.EnvironmentVariables['HERMES_DESKTOP_APP_NAME'] = 'Wisp'
+    $start.EnvironmentVariables['HERMES_DESKTOP_SKIP_PROTOCOL_REGISTRATION'] = '1'
+    $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $start.EnvironmentVariables['WISP_WINDOWS_RELAUNCH'] = ('"{0}" -NoLogo -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{1}"' -f $shell,$PSCommandPath)
+    if ($connection.Origin -ceq 'http://127.0.0.1:18769') {
+        $catalogue = Join-Path $native 'resources\app\wisp-main.cjs'
+        $wslPath = & $wsl -d Ubuntu --exec /usr/bin/wslpath -a $catalogue
+        if ($LASTEXITCODE -ne 0 -or $wslPath -notmatch '^/mnt/[^\r\n]+/wisp-main\.cjs$') {
+            throw '無法定位 WSL 的 Wisp 任務目錄讀取器。'
+        }
+        $start.EnvironmentVariables['WISP_WSL_CATALOGUE'] = $wslPath
+    }
+}
 try {
     $process = [Diagnostics.Process]::Start($start)
     $process.Dispose()

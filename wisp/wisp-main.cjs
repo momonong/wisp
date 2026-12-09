@@ -1,21 +1,14 @@
 // Wisp owns the native application identity, task catalogue and profile. The
 // installed desktop engine supplies the local chat renderer and native IPC.
-const {app, ipcMain} = require('electron')
 const {DatabaseSync} = require('node:sqlite')
-const {existsSync} = require('node:fs')
+const {existsSync, readFileSync} = require('node:fs')
 const path = require('node:path')
 const {pathToFileURL} = require('node:url')
+const {homedir} = require('node:os')
+const {execFile} = require('node:child_process')
+const {promisify} = require('node:util')
 
-app.setName('Wisp')
-app.setDesktopName('wisp.desktop')
-const entry = pathToFileURL(path.join(app.getAppPath(), 'dist/index.html')).href
-const home = process.env.HERMES_HOME
-
-function localMain(frame) {
-  return frame && !frame.parent && frame.url.split('#')[0] === entry
-}
-
-function cards() {
+function cards(home) {
   const dbPath = path.join(home, 'plugin-data/wisp-core/tasks.sqlite3')
   if (!existsSync(dbPath)) return []
   const tasks = new DatabaseSync(dbPath, {readOnly: true})
@@ -49,21 +42,65 @@ function cards() {
   }
 }
 
-ipcMain.handle('wisp:list-tasks', event => {
-  if (!localMain(event.senderFrame)) throw new Error('WISP_DESKTOP_FRAME')
-  return cards()
-})
+function wslCards() {
+  // The catalogue runs inside Ubuntu so SQLite retains native locking.
+  const config = JSON.parse(readFileSync(path.join(homedir(), '.config/wisp/config.json'), 'utf8'))
+  if (config.schema_version !== 1 || !path.isAbsolute(config.hermes_home)) throw new Error('WISP_PROFILE')
+  return cards(config.hermes_home)
+}
 
-app.on('browser-window-created', (_, win) => {
-  win.webContents.on('did-finish-load', () => {
-    if (localMain(win.webContents.mainFrame)) win.setTitle('Wisp')
-  })
-  win.on('page-title-updated', (event, title) => {
-    if (!localMain(win.webContents.mainFrame)) return
-    event.preventDefault()
-    win.setTitle(title === 'Hermes' || title === 'Wisp' ? 'Wisp' : 'Wisp · ' + title)
-  })
-})
+function desktop() {
+  const {app, ipcMain} = require('electron')
+  const windows = process.platform === 'win32'
+  const root = app.getAppPath()
+  const entry = pathToFileURL(path.join(root, 'dist/index.html')).href
+  const localMain = frame => frame && !frame.parent && frame.url.split('#')[0] === entry
+  const appId = 'org.momonong.wisp'
+  const icon = path.join(process.resourcesPath, 'icon.ico')
+  app.setName('Wisp')
+  if (!windows) app.setDesktopName('wisp.desktop')
+  if (windows) app.once('ready', () => app.setAppUserModelId(appId))
 
-import(pathToFileURL(path.join(app.getAppPath(), 'dist/electron-main.mjs')).href)
-  .catch(() => app.exit(1))
+  ipcMain.handle('wisp:list-tasks', async event => {
+    if (!localMain(event.senderFrame)) throw new Error('WISP_DESKTOP_FRAME')
+    if (!windows) return cards(process.env.HERMES_HOME)
+    const script = process.env.WISP_WSL_CATALOGUE
+    if (!script) return []
+    try {
+      const {stdout} = await promisify(execFile)(
+        path.join(process.env.SystemRoot, 'System32', 'wsl.exe'),
+        ['-d', 'Ubuntu', '--exec', '/usr/bin/node', script, '--wsl-catalogue'],
+        {encoding:'utf8', windowsHide:true, timeout:5000, maxBuffer:4 * 1024 * 1024}
+      )
+      return JSON.parse(stdout)
+    } catch {
+      throw new Error('WISP_CATALOGUE_UNAVAILABLE')
+    }
+  })
+
+  app.on('browser-window-created', (_, win) => {
+    if (windows) {
+      win.setIcon(icon)
+      win.setAppDetails({
+        appId, appIconPath: icon, relaunchDisplayName: 'Wisp',
+        relaunchCommand: process.env.WISP_WINDOWS_RELAUNCH,
+      })
+    }
+    win.webContents.on('did-finish-load', () => {
+      if (localMain(win.webContents.mainFrame)) win.setTitle('Wisp')
+    })
+    win.on('page-title-updated', (event, title) => {
+      if (!localMain(win.webContents.mainFrame)) return
+      event.preventDefault()
+      win.setTitle(title === 'Hermes' || title === 'Wisp' ? 'Wisp' : 'Wisp · ' + title)
+    })
+  })
+
+  import(pathToFileURL(path.join(root, 'dist/electron-main.mjs')).href)
+    .catch(error => { console.error(error); app.exit(1) })
+}
+
+if (process.versions.electron) desktop()
+else if (process.platform === 'linux' && process.argv[2] === '--wsl-catalogue') {
+  process.stdout.write(JSON.stringify(wslCards()))
+}

@@ -79,6 +79,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command '& (Join-Path $env:TE
 
 若 Windows 安裝目錄有使用者自行設定的 `git-bash-router.bash`，Git Bash 的 `wisp` 會將參數交給它。直接執行入口也會讀取此設定。路由腳本可再呼叫原入口，以處理沿用的命令。
 
+已有 5090 的 Windows／WSL2 路由時，可從現有 Hermes Desktop 建置獨立的 Wisp 視窗。在 Windows 原始碼目錄執行：
+
+```powershell
+python -B wisp/examples/windows-wsl/build-desktop.py --engine "$env:LOCALAPPDATA/Wisp/engine-source" --output "$env:LOCALAPPDATA/Wisp/desktop-wsl-client/wisp-native"
+```
+
+使用新版本的 `launch-wsl-desktop.ps1` 取代已備份的同名路由腳本。原本的 Git Bash `wisp` 會開啟 Wisp 的「我的任務」首頁。它仍連到同一個 WSL2 gateway，Windows 工作列使用 `org.momonong.wisp` 與 Wisp 圖示。這條入口的首頁從本機 WSL2 以唯讀方式取得任務，使用 WSL2 現有的 Node 22.19 以上版本。
+
 ### Windows 第一次使用與接續
 
 1. `wisp doctor` 應顯示實際安裝的 Wisp 版本、已設定的 Hermes 路徑與版本。

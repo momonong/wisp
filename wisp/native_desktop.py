@@ -7,10 +7,58 @@ import shutil
 import subprocess
 import tempfile
 
-if __package__:
-    from .app_mode import desktop_state_root, private_directory, user_data_home
-else:
-    from app_mode import desktop_state_root, private_directory, user_data_home
+if os.name != 'nt':
+    if __package__:
+        from .app_mode import desktop_state_root, private_directory, user_data_home
+    else:
+        from app_mode import desktop_state_root, private_directory, user_data_home
+
+
+def desktop_assets():
+    source = Path(__file__).resolve().parent
+    icon = source / 'wisp-icon-512.png'
+    if not icon.exists():
+        icon = source / 'pwa/wisp-icon-512.png'
+    return icon, [source / name for name in ('wisp-main.cjs', 'wisp-home.js', 'wisp-home.css')]
+
+
+def write_package(package, dist, version, *, copy_bundle=False):
+    icon, assets = desktop_assets()
+    index = (dist / 'index.html').read_text(encoding='utf-8')
+    if '</head>' not in index:
+        raise ValueError('Wisp 無法載入此桌面引擎的本機對話介面。')
+    bundle = package / 'dist'
+    bundle.mkdir(parents=True)
+    (package / 'assets').mkdir()
+    shutil.copyfile(icon, package / 'assets/icon.png')
+    shutil.copyfile(icon, bundle / 'apple-touch-icon.png')
+    for child in dist.iterdir():
+        if child.name in ('index.html', 'electron-preload.js', 'apple-touch-icon.png'):
+            continue
+        destination = bundle / child.name
+        if not copy_bundle:
+            destination.symlink_to(child)
+        elif child.is_dir():
+            shutil.copytree(child, destination)
+        else:
+            shutil.copy2(child, destination)
+    (package / 'package.json').write_text(json.dumps({
+        'name': 'wisp', 'productName': 'Wisp', 'version': version, 'main': 'wisp-main.cjs'
+    }))
+    for asset in assets:
+        shutil.copyfile(asset, (package if asset.suffix == '.cjs' else bundle) / asset.name)
+    tags = '<link rel="stylesheet" href="./wisp-home.css"><script src="./wisp-home.js"></script>'
+    (bundle / 'index.html').write_text(index.replace('<title>Hermes</title>', '<title>Wisp</title>')
+                                      .replace('sizes="180x180" href="./apple-touch-icon.png"',
+                                               'sizes="512x512" href="./apple-touch-icon.png"')
+                                      .replace('</head>', tags + '</head>', 1), encoding='utf-8')
+    bridge = b"""
+;(() => {
+      const {contextBridge, ipcRenderer} = require('electron');
+      contextBridge.exposeInMainWorld('wispDesktop', {tasks: () => ipcRenderer.invoke('wisp:list-tasks')});
+    })();
+"""
+    (bundle / 'electron-preload.js').write_bytes((dist / 'electron-preload.js').read_bytes() + bridge)
 
 
 def prepare_package(desktop, root):
@@ -20,11 +68,7 @@ def prepare_package(desktop, root):
     preload = dist / 'electron-preload.js'
     if not all(p.is_file() for p in (index, preload, dist / 'electron-main.mjs', dist / 'preview-guest-preload.js')):
         raise ValueError('Wisp 的本機桌面引擎不完整。')
-    source = Path(__file__).resolve().parent
-    icon = source / 'wisp-icon-512.png'
-    if not icon.exists():
-        icon = source / 'pwa/wisp-icon-512.png'
-    assets = [source / name for name in ('wisp-main.cjs', 'wisp-home.js', 'wisp-home.css')]
+    icon, assets = desktop_assets()
     index_text = index.read_text(encoding='utf-8')
     if '</head>' not in index_text:
         raise ValueError('Wisp 無法載入此桌面引擎的本機對話介面。')
@@ -40,30 +84,7 @@ def prepare_package(desktop, root):
         return target
     with tempfile.TemporaryDirectory(dir=packages) as staging:
         package = Path(staging) / 'Wisp'
-        bundle = package / 'dist'
-        bundle.mkdir(parents=True)
-        (package / 'assets').mkdir()
-        shutil.copyfile(icon, package / 'assets/icon.png')
-        # The engine uses this filename for its native window icon and favicon.
-        shutil.copyfile(icon, bundle / 'apple-touch-icon.png')
-        for child in dist.iterdir():
-            if child.name not in ('index.html', 'electron-preload.js', 'apple-touch-icon.png'):
-                (bundle / child.name).symlink_to(child)
-        (package / 'package.json').write_text(json.dumps({
-            'name': 'wisp', 'productName': 'Wisp', 'version': desktop['version'], 'main': 'wisp-main.cjs'
-        }))
-        for asset in assets:
-            shutil.copyfile(asset, (package if asset.suffix == '.cjs' else bundle) / asset.name)
-        tags = '<link rel="stylesheet" href="./wisp-home.css"><script src="./wisp-home.js"></script>'
-        (bundle / 'index.html').write_text(index_text.replace('<title>Hermes</title>', '<title>Wisp</title>')
-                                           .replace('sizes="180x180" href="./apple-touch-icon.png"',
-                                                    'sizes="512x512" href="./apple-touch-icon.png"')
-                                           .replace('</head>', tags + '</head>', 1), encoding='utf-8')
-        bridge = b"""\n;(() => {
-          const {contextBridge, ipcRenderer} = require('electron');
-          contextBridge.exposeInMainWorld('wispDesktop', {tasks: () => ipcRenderer.invoke('wisp:list-tasks')});
-        })();\n"""
-        (bundle / 'electron-preload.js').write_bytes(preload_data + bridge)
+        write_package(package, dist, desktop['version'])
         try:
             package.rename(target)
         except OSError:
