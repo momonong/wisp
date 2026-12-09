@@ -35,6 +35,7 @@ case_push_api = importlib.import_module(name + '.case_push_api')
 router = APIRouter(dependencies=[Depends(private_response)], lifespan=case_push_api.lifespan(root))
 memory_api.mount(router, lambda: get_service())
 workspace_picker_api.mount(router, lambda: get_service())
+importlib.import_module(name + '.conversation_projects').mount(router, lambda: get_service().store)
 importlib.import_module(name + '.case_api').mount(router, lambda: get_service())
 case_push_api.mount(router, lambda: get_service().store, plugin_root=root)
 
@@ -46,24 +47,6 @@ def overview(session_id: str = Query(min_length=1,max_length=256)):
         return {**runtime.overview(service, session_id), 'ledger': model_ledger.summary(service.store, session_id)}
     except (ValueError,OSError) as error:
         raise HTTPException(status_code=409,detail=str(error)) from None
-
-
-class ModelSelection(BaseModel):
-    model_config = ConfigDict(extra='forbid', strict=True)
-    provider: Literal['hermes-openai-api', 'hermes-openai-codex']
-    model: Literal['gpt-6.2-sol', 'gpt-6.2-astra']
-    reasoning_effort: Literal['low', 'medium', 'high', 'xhigh', 'max']
-
-
-@router.put('/model-selection')
-def set_model_selection(body: ModelSelection):
-    try:
-        return runtime.save_model_selection(body.provider, body.model, body.reasoning_effort)
-    except ValueError as error:
-        code = str(error)
-        safe = ('MODEL_SOURCE_CHANGED', 'MODEL_SELECTION_INVALID', 'MODEL_CONFIG_INVALID',
-                'MODEL_CONFIG_WRITE_FAILED', 'MODEL_SELECTION_NOT_EFFECTIVE', 'OFFICIAL_MODEL_ENDPOINT_REQUIRED')
-        raise HTTPException(status_code=409, detail=code if code in safe else 'MODEL_CONFIG_UNAVAILABLE') from None
 
 
 class ScopeCommand(BaseModel):

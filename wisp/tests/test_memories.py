@@ -131,7 +131,7 @@ print(json.dumps(memories.list_all(service.store)))
              patch.object(core.runtime, 'current_workspace', return_value={'primary':str(self.repo), 'references':[]}):
             for turn in turns:
                 hook = next(h for h in hooks['pre_llm_call'] if h is not core.recall)
-                self.assertIsNone(hook(**turn, user_message='幫我規劃交付', is_first_turn=True))
+                self.assertIsNone(hook(**turn, user_message='Wisp Goal 草稿（尚未開工）\n幫我規劃交付', is_first_turn=True))
                 result = middleware['llm_request'](request=request, **turn)['request']
                 self.assertIn(SAFE_FORMAT, json.dumps(result, ensure_ascii=False))
                 self.assertEqual(result['instructions'], request['instructions'])
@@ -161,13 +161,14 @@ print(json.dumps(memories.list_all(service.store)))
                 result = memory_context.planning_request(request, **scope)
                 return json.dumps(result, ensure_ascii=False)
 
-            self.assertIn(PROJECT_DECISION, context('repo-turn', '規劃開發'))
+            self.assertNotIn(SAFE_FORMAT, context('ordinary-chat', '規劃開發'))
+            self.assertIn(PROJECT_DECISION, context('repo-turn', 'Wisp Goal 草稿（尚未開工）\n規劃開發'))
             daily = context('daily-turn', 'Wisp 日常 Goal 草稿（尚未開工）\n規劃維修')
             self.assertIn(SAFE_FORMAT, daily)
             self.assertNotIn(PROJECT_DECISION, daily)
             self.assertNotIn(SAFE_FORMAT, context('bot-turn', '規劃', platform='slack'))
             selected = None
-            self.assertNotIn(PROJECT_DECISION, context('no-local-workspace', '規劃'))
+            self.assertNotIn(PROJECT_DECISION, context('no-local-workspace', 'Wisp Goal 草稿（尚未開工）\n規劃'))
 
         card = memory_context.for_card(self.service.store, {**self.task, 'workspace_mode':'general', 'repo':None})
         self.assertEqual([row['content'] for row in card['user_preferences']], [SAFE_FORMAT])

@@ -2,8 +2,6 @@
 from .provider import CODEX_BASE_URL, HERMES_PROVIDERS, OPENAI_API_BASE_URL, TRANSPORTS, direct_api_base_allowed
 
 MODELS = ('gpt-6.2-sol', 'gpt-6.2-astra')
-# The pinned Hermes Responses contract for both GPT-6.2 SKUs.
-EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')
 
 
 def source(config):
@@ -46,46 +44,12 @@ def selection(config):
         slug = require_selection_route(config)
         _, configured = source(config)
     except ValueError:
-        return {'current': None, 'models': [], 'reasoning_efforts': []}
+        return {'current': None}
     provider = HERMES_PROVIDERS[slug]
     model = configured.get('default') or configured.get('name') or ''
-    # This endpoint reflects only the two public SKU identifiers it manages.
+    # Reflect the models Wisp can describe in its task overview.
     model = model if model in MODELS else None
     return {
         'current': {'provider': provider, 'label': TRANSPORTS[provider].label,
                     'model': model, 'reasoning_effort': resolve_effort(config, slug, model) if model else None},
-        'models': list(MODELS), 'reasoning_efforts': list(EFFORTS),
     }
-
-
-def save(provider, model, effort):
-    if model not in MODELS or effort not in EFFORTS:
-        raise ValueError('MODEL_SELECTION_INVALID')
-    from hermes_cli import config as profile
-    from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, ConfigWriteError
-
-    try:
-        # Hermes uses these locks for dashboard saves. Read the raw document to
-        # preserve unrelated settings and unexpanded environment references.
-        with CONFIG_MUTATION_LOCK, profile._CONFIG_LOCK:
-            config = profile.load_config_readonly() or {}
-            if provider != HERMES_PROVIDERS[require_selection_route(config)]:
-                raise ValueError('MODEL_SOURCE_CHANGED')
-            raw = profile.require_readable_config_before_write()
-            raw_model = raw.get('model')
-            raw_agent = raw.get('agent')
-            overrides = raw_agent.get('reasoning_overrides') if isinstance(raw_agent, dict) else None
-            if not isinstance(raw_model, dict) or (raw_agent is not None and not isinstance(raw_agent, dict)):
-                raise ValueError('MODEL_CONFIG_INVALID')
-            if overrides is not None and not isinstance(overrides, dict):
-                raise ValueError('MODEL_CONFIG_INVALID')
-            updated = {**raw, 'model': {**raw_model, 'default': model},
-                       'agent': {**(raw_agent or {}), 'reasoning_overrides': {**(overrides or {}), model: effort}}}
-            profile.save_config(updated)
-            result = selection(profile.load_config_readonly() or {})
-            current = result['current'] or {}
-            if (current.get('provider'), current.get('model'), current.get('reasoning_effort')) != (provider, model, effort):
-                raise ValueError('MODEL_SELECTION_NOT_EFFECTIVE')
-            return result
-    except (ConfigWriteError, OSError):
-        raise ValueError('MODEL_CONFIG_WRITE_FAILED') from None

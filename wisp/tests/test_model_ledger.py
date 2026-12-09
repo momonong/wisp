@@ -50,9 +50,13 @@ class ModelLedgerTests(unittest.TestCase):
             card = self.create_task('chat-a', initial)
             ident = card['objective_id']
             self.service.approve('chat-a', ident, 1)
-            selected = runtime.save_model_selection('hermes-openai-api', 'gpt-6.2-astra', 'xhigh')
-            self.assertEqual(selected['current']['model'], 'gpt-6.2-astra')
-            self.assertEqual(selected['current']['reasoning_effort'], 'xhigh')
+            raw = config.require_readable_config_before_write()
+            raw['model']['default'] = 'gpt-6.2-astra'
+            raw['agent']['reasoning_effort'] = 'xhigh'
+            config.save_config(raw)
+            selected = runtime.source_status()['model_selection']['current']
+            self.assertEqual(selected['model'], 'gpt-6.2-astra')
+            self.assertEqual(selected['reasoning_effort'], 'xhigh')
             model = config.load_config_readonly()['model']
             self.assertEqual((model['provider'], model['default']), ('openai-api', 'gpt-6.2-astra'))
             route = runtime.current_development_route()
@@ -63,11 +67,6 @@ class ModelLedgerTests(unittest.TestCase):
             self.assertIn('unrelated-model: medium', options.read_text())
             self.assertIn('PRIVATE_CONFIG', options.read_text())
             self.assertNotIn('PRIVATE_CONFIG', json.dumps(selected))
-            for bad in [('hermes-openai-api', 'bad-model', 'high'),
-                        ('hermes-openai-api', 'gpt-6.2-sol', 'ultra'),
-                        ('hermes-openai-codex', 'gpt-6.2-sol', 'high')]:
-                with self.assertRaises(ValueError):
-                    runtime.save_model_selection(*bad)
             self.assertEqual(runtime.current_development_route(), route)
             with self.assertRaisesRegex(ValueError, 'MODEL_SELECTION_INVALID'):
                 runtime.current_development_route('different-model')
@@ -75,8 +74,8 @@ class ModelLedgerTests(unittest.TestCase):
             raw['model']['base_url'] = 'https://foreign.invalid/v1'
             config.save_config(raw)
             before = options.read_bytes()
-            with self.assertRaisesRegex(ValueError, 'OFFICIAL_MODEL_ENDPOINT_REQUIRED'):
-                runtime.save_model_selection('hermes-openai-api', 'gpt-6.2-sol', 'high')
+            with self.assertRaisesRegex(ValueError, 'OPENAI_API_BASE_URL_REFUSED'):
+                runtime.current_development_route()
             self.assertEqual(options.read_bytes(), before)
 
     def test_unapproved_api_card_switches_to_current_subscription_before_approval(self):
@@ -114,26 +113,11 @@ class ModelLedgerTests(unittest.TestCase):
             self.service.select_subscription('chat-b', earlier['objective_id'], 1, desired)
         self.assertEqual(self.service.store.load(earlier['objective_id'])['provider'],'hermes-openai-api')
 
-    def test_selection_write_route_binds_to_existing_protected_router_and_rejects_extra_fields(self):
-        from fastapi import HTTPException
-        from pydantic import ValidationError
-
+    def test_wisp_no_longer_owns_the_profile_model_write_route(self):
         spec = importlib.util.spec_from_file_location('wisp_model_selection_api', CORE_PATH/'dashboard/plugin_api.py')
         api = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(api)
-        route = next(route for route in api.router.routes if route.path == '/model-selection')
-        self.assertEqual(route.methods, {'PUT'})
-        self.assertIn(api.private_response, [dependency.dependency for dependency in route.dependencies])
-        values = {'provider': 'hermes-openai-codex', 'model': 'gpt-6.2-sol', 'reasoning_effort': 'low'}
-        with self.assertRaises(ValidationError):
-            api.ModelSelection(**values, profile='other')
-        with patch.object(api.runtime, 'save_model_selection') as save:
-            route.endpoint(api.ModelSelection(**values))
-            save.assert_called_once_with('hermes-openai-codex', 'gpt-6.2-sol', 'low')
-            save.side_effect = ValueError('PRIVATE_CONFIGURATION_ERROR')
-            with self.assertRaises(HTTPException) as exc:
-                route.endpoint(api.ModelSelection(**values))
-            self.assertEqual((exc.exception.status_code, exc.exception.detail), (409, 'MODEL_CONFIG_UNAVAILABLE'))
+        self.assertNotIn('/model-selection', [route.path for route in api.router.routes])
 
     def test_ledger_counts_only_committed_worker_requests_and_preserves_unknown_usage(self):
         from wisp_test_core import model_ledger
@@ -178,33 +162,27 @@ class ModelLedgerTests(unittest.TestCase):
             self.assertNotIn(secret, summary)
         self.assertNotIn('PRIVATE_RESPONSE', json.dumps(reopened.store.load(ident)))
 
-    def test_chat_hooks_record_attempt_retries_without_retaining_payloads(self):
-        from wisp_test_core import model_ledger, runtime
-        inputs = {'api_request_id': 'turn:api:1', 'session_id': 'chat-a',
-                  'provider': 'openai-api', 'base_url': 'https://api.openai.com/v1',
-                  'started_at': 1795910399.0, 'request': {'prompt': 'PRIVATE_CHAT'},
-                  'error': {'message': 'PRIVATE_ERROR'}}
-        with patch.object(runtime, 'get_service', return_value=self.service):
-            model_ledger.begin_chat_request(**inputs)
-            model_ledger.begin_chat_request(**inputs)
-            model_ledger.error_chat_request(**inputs, status_code=429)
-            model_ledger.begin_chat_request(**inputs)
-            model_ledger.finish_chat_request(**inputs, usage={
-                'prompt_tokens': 9, 'output_tokens': 1, 'total_tokens': 10})
-            model_ledger.finish_chat_request(**inputs, usage={
-                'prompt_tokens': 99, 'output_tokens': 99, 'total_tokens': 198})
-            model_ledger.begin_chat_request(**{**inputs, 'base_url': 'https://api.openai.com.example/v1'})
+    def test_legacy_chat_usage_is_retained_without_mixing_into_worker_totals(self):
+        import wisp_test_core as core
+        from types import SimpleNamespace
+        from wisp_test_core import model_ledger
+
+        hooks = []
+        core.register(SimpleNamespace(register_tool=lambda **kwargs: None,
+                                     register_system_prompt_section=lambda *args: None,
+                                     register_hook=lambda name, callback: hooks.append(name),
+                                     register_middleware=lambda *args: None))
+        self.assertFalse(set(hooks) & {'pre_api_request', 'post_api_request', 'api_request_error'})
+        with self.service.store.connection() as conn:
+            conn.execute("INSERT INTO chat_model_requests(request_key,session,provider,committed_at,status,usage) "
+                         "VALUES(?,?,?,?,?,?)", ('prior', 'chat-a', 'hermes-openai-api', 1795910399,
+                                                 'completed', '{"total_tokens":10}'))
         reopened = CORE(self.root / 'state')
         result = model_ledger.summary(reopened.store, 'chat-a')
-        self.assertEqual(result['current_session']['openai_api_requests'], 2)
-        self.assertEqual(result['current_session']['chat_requests'], 2)
-        self.assertEqual(result['current_session']['requests_with_total_tokens'], 1)
-        self.assertEqual(result['current_session']['tokens'], {'input_tokens': 9, 'output_tokens': 1, 'total_tokens': 10})
-        self.assertEqual(result['by_task'], [])
+        self.assertEqual(result['current_session']['requests'], 0)
         with reopened.store.connection() as conn:
-            dump = ' '.join(conn.iterdump())
-        for private in ('PRIVATE_CHAT', 'PRIVATE_ERROR', 'turn:api:1', 'api.openai.com'):
-            self.assertNotIn(private, dump)
+            self.assertEqual(conn.execute('SELECT usage FROM chat_model_requests').fetchall(),
+                             [('{"total_tokens":10}',)])
 
     def test_response_usage_comes_from_terminal_envelope(self):
         from wisp_test_core import model_ledger

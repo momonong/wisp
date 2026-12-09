@@ -18,7 +18,7 @@ const goalFields={
   focused_goal:{boundary:'問題邊界',scope:'改動範圍',approach:'實作方式'},
   full_goal:{audience:'目標對象',deliverable:'成品樣貌',architecture:'技術架構',interface:'介面契約',milestones:'分階段驗收',stop_conditions:'停止條件'}
 };
-const box={padding:'14px',borderBottom:'1px solid var(--ui-stroke-secondary)',fontSize:'13px',lineHeight:1.6,minWidth:0};
+const box={padding:'14px',borderBottom:'1px solid var(--ui-stroke-secondary)',fontSize:'15px',lineHeight:1.65,minWidth:0};
 const muted={color:'var(--ui-text-secondary)'};
 const wrap={overflowWrap:'anywhere'};
 const actionsRow={display:'flex',gap:'8px',marginTop:'12px',flexWrap:'wrap'};
@@ -314,11 +314,11 @@ function ledgerCounts(row){
 }
 
 function ledgerView(ledger){
-  return h('section',{'aria-label':'請求帳本',style:{marginTop:'16px'}},
-    h('strong',null,'請求帳本'),
-    h('p',null,`Profile 累計 · ${ledgerCounts(ledger.totals)}`),
+  return h('section',{'aria-label':'開發請求帳本',style:{marginTop:'16px'}},
+    h('strong',null,'開發請求帳本'),
+    h('p',null,`Profile 任務累計 · ${ledgerCounts(ledger.totals)}`),
     h('p',null,`這個對話 · ${ledgerCounts(ledger.current_session)}`),
-    h('p',{style:muted},`這個對話有 ${ledger.current_session.chat_requests} 次聊天嘗試及 ${ledger.current_session.worker_requests} 次任務派送。`),
+    h('p',{style:muted},`這個對話有 ${ledger.current_session.worker_requests} 次任務派送。`),
     ledger.totals.legacy_unattributed_slots>0&&h('p',{style:muted},
       `${ledger.totals.legacy_unattributed_slots} 筆舊名額缺少逐筆紀錄，派送狀態未知。`),
     details(`依日期 · ${ledger.date_timezone}`, ledger.by_date.length?
@@ -333,69 +333,39 @@ function ledgerView(ledger){
 }
 
 export function SourceOverview({ctx}){
-  useValue(host.state.focusedStoredSessionId);useValue(host.state.profile);useValue(host.state.focusedSessionProfile);useGatewayActivationEpoch();
-  const scope=currentScope();
+  const scope=useScope();
+  const chatUsage=host.state.focusedUsage?useValue(host.state.focusedUsage):null;
   const [data,setData]=useState(null),[pending,setPending]=useState(null),[error,setError]=useState(null);
-  const [edit,setEdit]=useState(null),[notice,setNotice]=useState(null);
   const busy=pending?.key===scope.key;
   const read=async()=>{
     if(!sameScope(scope)||busy)return;
-    const operation={key:scope.key};setPending(operation);setError(null);setNotice(null);
+    const operation={key:scope.key};setPending(operation);setError(null);
     try{
       const value=await ctx.rest(`/overview?session_id=${encodeURIComponent(scope.session)}`);
       if(sameScope(scope)){
         setData({key:scope.key,value,at:new Date().toLocaleTimeString()});
-        setEdit(null);
       }
     }catch(e){if(sameScope(scope))setError({key:scope.key,message:String(e.message??e).slice(0,1000)});}
     finally{setPending(current=>current===operation?null:current);}
   };
   const value=data?.key===scope.key?data.value:null;
   const sources=value?.sources,usage=value?.usage;
-  const selection=sources?.model_selection,current=selection?.current;
-  const fields=edit?.key===scope.key?edit:{key:scope.key,model:current?.model??'',effort:current?.reasoning_effort??''};
-  const saveable=selection?.models.includes(fields.model)&&selection?.reasoning_efforts.includes(fields.effort)&&
-    (fields.model!==current.model||fields.effort!==current.reasoning_effort);
-  const save=async event=>{
-    event.preventDefault();
-    if(!sameScope(scope)||busy||!saveable)return;
-    const operation={key:scope.key};setPending(operation);setError(null);setNotice(null);
-    try{
-      const updated=await ctx.rest('/model-selection',{method:'PUT',body:{
-        provider:current.provider,model:fields.model,reasoning_effort:fields.effort}});
-      if(sameScope(scope)){
-        setData(previous=>({...previous,value:{...previous.value,sources:{...previous.value.sources,
-          model_selection:updated,hermes_default:{...previous.value.sources.hermes_default,model:updated.current.model}}}}));
-        setEdit(null);
-        setNotice({key:scope.key,text:'已儲存模型設定。'});
-      }
-    }catch(e){
-      if(sameScope(scope))setError({key:scope.key,message:'無法確認模型設定。請重新整理來源與用量後再試'});
-    }finally{setPending(previous=>previous===operation?null:previous);}
-  };
+  const current=sources?.model_selection?.current;
   if(!sameScope(scope))return h('p',{style:muted},'請先開啟已儲存的對話，再查看來源與用量。');
   return h('section',{'aria-label':'模型來源與用量',style:{...wrap,paddingTop:'8px'}},
-    h('p',{style:muted},'設定新對話與任務使用的模型，並查看本機請求紀錄。'),
+    h('p',{style:muted},'模型與聊天用量由 Hermes 提供。Wisp 保存每張任務的派送紀錄。'),
+    typeof host.navigate==='function'&&control('開啟 Hermes 模型設定',()=>{
+      if(sameScope(scope))host.navigate('/settings?tab=config:model');
+    },{variant:'ghost'}),
+    h('p',{style:muted},chatUsage&&(Number.isFinite(chatUsage.input)||Number.isFinite(chatUsage.output))
+      ?`Hermes 聊天用量 · 輸入 ${chatUsage.input??'未回報'} · 輸出 ${chatUsage.output??'未回報'} tokens`
+      :'Hermes 聊天用量 · 尚未回報'),
     control(busy?'讀取中…':value?'重新整理來源與用量':'讀取來源與用量',read,{disabled:busy}),
     error?.key===scope.key&&h('p',{role:'alert'},`無法更新：${error.message}。若已有數值，仍是上次讀取結果。`),
     value&&h('div',null,
       h('p',{style:muted},`讀取時間：${data.at}`),
-      current&&h('section',{'aria-label':'模型設定'},
-        h('strong',null,`${current.label} · ${current.model??sources.hermes_default.model??'未選擇模型'} · ${current.reasoning_effort??'預設推理強度'}`),
-        h('form',{onSubmit:save},
-          h('label',{style:{display:'block',marginTop:'8px'}},'模型',
-            h('select',{'aria-label':'模型',value:fields.model,style:{...selectStyle,minHeight:'44px'},disabled:busy,
-              onChange:e=>setEdit({...fields,model:e.target.value})},
-              h('option',{value:'',disabled:true},'選擇模型'),
-              ...selection.models.map(option=>h('option',{key:option,value:option},option)))),
-          h('label',{style:{display:'block',marginTop:'8px'}},'推理強度',
-            h('select',{'aria-label':'推理強度',value:fields.effort,style:{...selectStyle,minHeight:'44px'},disabled:busy,
-              onChange:e=>setEdit({...fields,effort:e.target.value})},
-              h('option',{value:'',disabled:true},'選擇推理強度'),
-              ...selection.reasoning_efforts.map(option=>h('option',{key:option,value:option},option)))),
-          h('div',{style:actionsRow},control('儲存模型設定',undefined,{disabled:busy||!saveable,type:'submit'}))),
-        notice?.key===scope.key&&h('p',{role:'status'},notice.text),
-        h('p',{style:muted},'模型與推理強度會用於新對話和新任務。既有任務依卡片上的紀錄執行。')),
+      current&&h('p',{'aria-label':'Hermes 模型預設'},
+        `${current.label} · ${current.model??sources.hermes_default.model??'未選擇模型'} · ${current.reasoning_effort??'預設推理強度'}`),
       sources.model_selection&&!current&&h('p',{style:muted},'請先在 Hermes 選用官方 OpenAI API 或 ChatGPT／Codex 訂閱來源。'),
       value.ledger&&ledgerView(value.ledger),
       h('strong',null,'來源接點'),
@@ -1058,8 +1028,9 @@ export function TaskCard({task,act,busy,copyPatch,loadArtifact,docked=false,befo
     draft&&discussionVersion===task.approval_version&&h('p',{role:'status'},'請在原對話輸入要補充或修改的規格。'),
     alignment.content,
     alignment.unsavedActions&&unsavedGoalActionsHint(),
-    h('p',{style:{...muted,margin:'4px 0'}},`OpenCode · ${task.model}${task.reasoning_effort?` · 推理 ${task.reasoning_effort}`:''} · 請求額度 ${task.requests_used} / ${task.limits.max_requests}（含已保留）`),
-    !checkpointWaiting&&executionTime(task),
+    details('執行細節',h('div',null,
+      h('p',{style:{...muted,margin:'4px 0'}},`OpenCode · ${task.model}${task.reasoning_effort?` · 推理 ${task.reasoning_effort}`:''} · 請求額度 ${task.requests_used} / ${task.limits.max_requests}（含已保留）`),
+      !checkpointWaiting&&executionTime(task))),
     !checkpointWaiting&&currentStage&&h('p',{style:wrap},`第 ${task.stage_index+1} / ${stages.length} 階段 · ${currentStage.title}`),
     checkpointWaiting&&h('section',{'aria-label':'階段檢查點暫停卡',style:{background:'var(--ui-bg-quaternary)',padding:'12px',marginTop:'12px'}},
       h('h3',{style:{margin:'0 0 6px',fontSize:'15px'}},'階段檢查點'),
@@ -1489,6 +1460,9 @@ function inlineGeneralGoal(task,{act,busy,adjust,showDocument,note,messages,rend
     h('small',{role:'status',style:muted},status),
     h('h3',{style:{fontSize:'16px',margin:'4px 0 8px'}},objectivePreview(task.objective)),messages,
     alignment.content,
+    review&&documents.length>0&&h('p',{style:{margin:'8px 0 4px'}},canAccept(task)?
+      '文件都已簽核。按「簽核並保存交付」即可從原對話再次開啟。':
+      '點文件名稱查看成果。請依文件內的驗收條件確認，或寫下要修改的地方。'),
     draft&&documents.length>0&&h('p',{style:{margin:'8px 0 4px',fontWeight:600}},`預計交付 ${documents.length} 份文件`),
     !running&&documents.length>0&&h('ul',{'aria-label':'交付物',style:documentListStyle},...documents.map((item,index)=>{
       const label=item.label??item.path;
@@ -1688,7 +1662,8 @@ function DocumentReview({ctx,target,close,inline=false,isOpen}){
           control('Diff',()=>setMode('diff'),{'aria-pressed':mode==='diff',variant:mode==='diff'?'secondary':'ghost'})),
         h('div',{style:{margin:'14px 0',minWidth:0,overflowX:'auto'}},
           diff&&mode==='diff'?documentDiff(diff):artifactContent(value,target.label)),
-        criterion?.expected&&h('p',{style:muted},criterion.expected),
+        criterion?.expected&&h('section',{'aria-label':'這份文件的驗收條件',style:box},
+          h('strong',null,'這份文件的驗收條件'),h('p',{style:{whiteSpace:'pre-wrap',margin:'6px 0 0'}},criterion.expected)),
         row?.evidence?.comment&&h('p',{style:{whiteSpace:'pre-wrap'}},row.evidence.comment),
         form&&h('div',null,h('label',null,'要修改的地方',
           h(Textarea,{rows:3,autoFocus:true,maxLength:2000,disabled:busy,value:feedback.text,
@@ -1732,7 +1707,7 @@ function workspaceOpener(ctx){
 
 function WorkspaceTools({ctx,openWorkspace,close}){
   const [view,setView]=useState('workspace');
-  const views={workspace:'工作區',gmail:'Wisp Gmail',memories:'記憶管理'};
+  const views={workspace:'工作區',gmail:'Wisp Gmail',memories:'Goal 偏好'};
   return h('div',{style:taskLayout},
     h('nav',{'aria-label':'Wisp 工具',style:{...box,...actionsRow,marginTop:0}},
       control('返回對話',close,plainButton),
@@ -1743,14 +1718,175 @@ function WorkspaceTools({ctx,openWorkspace,close}){
 }
 
 function WorkspaceEntry({ctx,openWorkspace}={}){
-  const session=useValue(host.state.focusedStoredSessionId);
   const open=()=>{
     if(!openWorkspace){host.revealPane?.('wisp-core:workflow');return;}
-    if(!openWorkspace('workflow','工作區',close=>h(WorkspaceTools,{ctx,openWorkspace,close})))
+    if(!openWorkspace('workflow','Wisp',close=>h(WorkspaceTools,{ctx,openWorkspace,close})))
       host.notify?.({kind:'error',message:'無法開啟 Wisp 工作區。請重試。'});
   };
-  return control(session||openWorkspace?'工作區':'工作區 · 日常事務',open,
-    {variant:'ghost',style:{minWidth:'auto',paddingInline:'8px'}});
+  return control('Wisp',open,{variant:'ghost',title:'查看這段對話的目標與任務',style:{paddingInline:'8px'}});
+}
+
+function withHermesProject(row, projects){
+  if(!row)return null;
+  const project=projects?.get(row.id)??projects?.get(row.key);
+  if(!project)return row;
+  return {...row,project:project.label,group:`hermes:${project.id}`,source:'hermes',
+    legacyLabel:row.source==='manual'?(row.project??'未分類'):null};
+}
+
+function conversationGroups(items, query){
+  const groups=new Map();
+  const search=query.trim().toLocaleLowerCase();
+  for(const row of items){
+    const title=row.title||'未命名對話';
+    const project=row.project||'未分類';
+    if(search&&!`${title}\n${project}\n${row.legacyLabel??''}`.toLocaleLowerCase().includes(search))continue;
+    if(!groups.has(row.group))groups.set(row.group,{id:row.group,project,rows:[]});
+    groups.get(row.group).rows.push({...row,title});
+  }
+  return [...groups.values()].sort((left,right)=>Number(left.id===null)-Number(right.id===null));
+}
+
+function ConversationProjects({ctx}){
+  const scope=useScope();
+  const [open,setOpen]=useState(false),[query,setQuery]=useState('');
+  const [data,setData]=useState(null),[operation,setOperation]=useState(null);
+  const [error,setError]=useState(null),[editing,setEditing]=useState(null);
+  const [reload,setReload]=useState(0),[collapsed,setCollapsed]=useState([]);
+  const frame=useDialogFrame(open);
+  const visible=data?.key===scope.key ? data : null;
+  const busy=operation?.key===scope.key;
+  const editor=editing?.key===scope.key ? editing : null;
+  const message=error?.key===scope.key ? error.text : '';
+  const focused=sameScope(scope) ? scope.session : '';
+  const isCurrent=()=>currentScope().key===scope.key;
+
+  function path(offset){
+    const params=new URLSearchParams({offset:String(offset)});
+    if(focused)params.set('focused',focused);
+    return `/conversation-projects?${params}`;
+  }
+
+  useEffect(()=>{
+    if(!open)return;
+    let alive=true;
+    const native=typeof host.request==='function'&&(!scope.session||sameScope(scope))
+      ? Promise.resolve().then(()=>host.request('projects.tree',{})).then(result=>{
+        const owners=new Map();
+        for(const project of result.projects){
+          if(project.isNoProject)continue;
+          for(const id of project.sessionIds??[])owners.set(id,project);
+        }
+        return owners;
+      }).catch(()=>null) : Promise.resolve(null);
+    Promise.all([ctx.rest(path(0)),native]).then(([result,owners])=>{
+      if(alive&&isCurrent())setData({key:scope.key,...result,owners});
+    }).catch(()=>{
+      if(alive&&isCurrent())setError({key:scope.key,text:'無法讀取專案對話，請重試。'});
+    });
+    return()=>{alive=false;};
+  },[open,scope.key,reload]);
+
+  function changeOpen(value){
+    setOpen(value);
+    setEditing(null);
+    setError(null);
+    if(value){setData(null);setQuery('');setCollapsed([]);}
+  }
+
+  async function act(run,failure){
+    if(busy||!isCurrent())return;
+    const pending={key:scope.key};
+    setOperation(pending);
+    setError(null);
+    try{await run();}
+    catch{if(isCurrent())setError({key:scope.key,text:failure});}
+    finally{setOperation(value=>value===pending?null:value);}
+  }
+
+  function loadMore(){
+    return act(async()=>{
+      const page=await ctx.rest(path(visible.next_offset));
+      if(!isCurrent())return;
+      const items=new Map(visible.items.map(row=>[row.key,row]));
+      for(const row of page.items)items.set(row.key,row);
+      setData({key:scope.key,...page,items:[...items.values()],owners:visible.owners});
+    },'無法載入更多對話，請重試。');
+  }
+
+  function save(mode){
+    return act(async()=>{
+      const body={session_id:editor.row.id,mode};
+      if(mode==='named')body.label=editor.label.trim();
+      const row=await ctx.rest('/conversation-projects',{method:'PUT',body});
+      if(!isCurrent())return;
+      setData(value=>value?.key!==scope.key ? value : {...value,
+        items:value.items.map(item=>item.key===row.key?row:item),
+        focused:value.focused?.key===row.key?row:value.focused});
+      setEditing(null);
+    },'無法儲存專案分類，請核對名稱後重試。');
+  }
+
+  function openConversation(row){
+    return act(async()=>{
+      await host.openSession(row.id,{profile:scope.profile||undefined});
+      const current=currentScope();
+      if(current.connection===scope.connection&&current.profile===scope.profile)changeOpen(false);
+    },'無法開啟對話，請重試。');
+  }
+
+  function edit(row){
+    setEditing({key:scope.key,row,label:row.source==='hermes'?row.legacyLabel??'':row.project||''});
+    setError(null);
+  }
+
+  const rows=(visible?.items??[]).map(row=>withHermesProject(row,visible.owners));
+  const activeProject=withHermesProject(visible?.focused,visible?.owners);
+  const groups=conversationGroups(rows,query);
+  const projects=conversationGroups(visible?.items||[],'').filter(group=>group.id!==null);
+  const inputStyle={...selectStyle,fontSize:'16px',borderRadius:'8px'};
+  const contents=h('div',{style:{...scrollArea,flex:'1 1 auto'}},
+    activeProject&&h('section',{style:box,'aria-label':'目前對話分類'},
+      h('strong',null,`目前對話 · ${activeProject.project||'未分類'}`),
+      activeProject.source==='hermes'&&h('small',{style:{...muted,display:'block'}},
+        activeProject.legacyLabel?`Hermes Projects · 舊標籤 ${activeProject.legacyLabel}`:'由 Hermes Projects 分組'),
+      activeProject.source==='workspace'&&h('small',{style:{...muted,display:'block'}},'沿用原 Wisp 工作區分類'),
+      control(activeProject.source==='hermes'?'編輯目前對話舊標籤':'變更目前對話分類',()=>edit(activeProject),{disabled:busy,variant:'ghost'})),
+    editor&&h('form',{style:box,onSubmit:event=>{event.preventDefault();if(!busy&&editor.label.trim())save('named');}},
+      h('strong',null,editor.row.title||'未命名對話'),
+      projects.length>0&&h('label',{style:{display:'block'}},'選擇已有專案',
+        h('select',{style:inputStyle,value:'',disabled:busy,onChange:event=>setEditing({...editor,label:event.target.value})},
+          h('option',{value:''},'選擇專案'),...projects.map(group=>h('option',{key:group.id,value:group.project},group.project)))),
+      h('label',{style:{display:'block'}},editor.row.source==='hermes'?'舊標籤':'專案名稱',
+        h('input',{style:inputStyle,value:editor.label,maxLength:80,disabled:busy,
+          onChange:event=>setEditing({...editor,label:event.target.value})})),
+      h('div',{style:actionsRow},control('儲存分類',undefined,{type:'submit',primary:true,disabled:busy||!editor.label.trim()}),
+        control(editor.row.source==='hermes'?'清除舊標籤':'依工作區分類',()=>save('workspace'),{disabled:busy}),
+        editor.row.source!=='hermes'&&control('移到未分類',()=>save('unfiled'),{disabled:busy}),
+        control('取消',()=>setEditing(null),{disabled:busy,variant:'ghost'}))),
+    message&&h('div',{role:'alert',style:box},message,
+      !visible&&control('重試',()=>{setError(null);setReload(value=>value+1);},{variant:'ghost'})),
+    !visible&&!message&&h('p',{role:'status',style:box},'正在載入專案對話…'),
+    visible&&!visible.owners&&h('p',{role:'status',style:box},'目前使用保存的 Wisp 分類。Hermes 專案清單暫時無法讀取。'),
+    visible&&h('div',{style:box},h('label',null,'搜尋已載入的對話或專案',
+      h('input',{type:'search',style:inputStyle,value:query,onChange:event=>setQuery(event.target.value)}))),
+    visible&&!groups.length&&h('p',{style:box},query?'找不到符合的已載入對話。':'這個 profile 還沒有對話。'),
+    ...groups.map(group=>{
+      const expanded=Boolean(query)||!collapsed.includes(group.id);
+      return h('section',{key:group.id===null?'unfiled':`project:${group.id}`,style:box},
+        h('h3',{style:{margin:0}},control(`${group.project} · ${group.rows.length}`,()=>setCollapsed(value=>
+          expanded?value.concat(group.id):value.filter(id=>id!==group.id)),{'aria-expanded':expanded,disabled:!!query,variant:'ghost'})),
+        expanded&&h('ul',{style:{listStyle:'none',padding:0,margin:0}},...group.rows.map(row=>
+          h('li',{key:row.key,style:{display:'flex',alignItems:'center',gap:'8px'}},
+            control(row.title,()=>openConversation(row),{disabled:busy,variant:'ghost','aria-current':row.key===visible.focused?.key?'true':undefined,
+              style:{...wrap,flex:'1 1 auto',justifyContent:'flex-start',textAlign:'left'}}),
+            row.legacyLabel&&h('small',{style:{...muted,...wrap}},`舊標籤 ${row.legacyLabel}`),
+            control(row.source==='hermes'?'舊標籤':'分類',()=>edit(row),{disabled:busy,variant:'ghost',
+              'aria-label':row.source==='hermes'?`編輯 ${row.title} 的舊標籤`:`變更 ${row.title} 的分類`})))));
+    }),
+    visible?.next_offset!=null&&h('div',{style:box},control('載入更多對話',loadMore,{disabled:busy})));
+  return compactDialog({title:'專案對話',closeLabel:'返回對話',open,onOpenChange:changeOpen,frame,content:contents,
+    trigger:h(DialogTrigger,{asChild:true},control('專案',undefined,{variant:'ghost',style:{paddingInline:'8px'}}))});
 }
 
 function Workflow({ctx,taskId,sessionId,openWorkspace}){
@@ -1771,7 +1907,7 @@ function Workflow({ctx,taskId,sessionId,openWorkspace}){
   const workspace=useWorkspacePicker(ctx,scope,permitted&&!taskId);
   const activeSelection=workspace.state?.selection;
   const daily=!!activeSelection&&!activeSelection.primary&&!workspace.state.selection_unavailable;
-  const dialogOpen=!!(compact&&taskId&&permitted&&expandedScope===key);
+  const dialogOpen=!!(taskId&&permitted&&expandedScope===key);
   const frame=useDialogFrame(dialogOpen);
   useEffect(()=>{setExpandedScope(null);},[key]);
   useEffect(()=>{
@@ -1934,6 +2070,21 @@ function Workflow({ctx,taskId,sessionId,openWorkspace}){
       casePanel:relatedCase(current),alignment});
   }
   if(taskId&&!current)return messages;
+  if(taskId){
+    const review=current.status==='REVIEW';
+    const state=review?'等你檢閱成果':labels[current.status]??current.status;
+    const next=review?(canAccept(current)?'請看這次的成果，決定是否採用或提出修改。':'打開任務卡，查看還有哪些驗收項目要完成。'):
+      current.status==='ACCEPTED'?integrationMessage(current):null;
+    const trigger=h('section',{'aria-label':'Wisp 目標進度',style:{...box,...wrap,fontSize:'1rem',lineHeight:1.65}},
+      h('strong',{style:{fontSize:'1.125rem'}},`Wisp · ${state}`),
+      h('p',{style:{margin:'6px 0'}},objectivePreview(current.objective)),
+      next&&h('p',{style:{...muted,margin:'6px 0'}},next),
+      !dialogOpen&&messages,
+      h(DialogTrigger,{asChild:true},control('查看任務卡',undefined)));
+    return compactDialog({title:'Wisp 任務',open:dialogOpen,frame,trigger,
+      onOpenChange:open=>setExpandedScope(open&&permitted&&sameScope(scope)?key:null),
+      content:dialogOpen?renderCard(current,true,messages):null});
+  }
   const header=h('header',{style:box},h('h2',{style:{margin:0,fontSize:'16px',fontWeight:600}},'Wisp 任務'),
     !taskId&&permitted&&workspacePicker(workspace,busy),
     !taskId&&!scope.session&&h('section',{'aria-label':'工作區',style:{marginTop:'12px'}},
@@ -1952,15 +2103,6 @@ function Workflow({ctx,taskId,sessionId,openWorkspace}){
         onChange:e=>setSelection({key,id:e.target.value})},
       ...tasks.map(task=>h('option',{key:task.objective_id,value:task.objective_id},
         `${labels[task.status]??task.status} · ${objectivePreview(task.objective)}`)))));
-  if(compact&&taskId){
-    const trigger=current?h('section',{style:box},
-        h('strong',null,objectivePreview(current.objective)),
-        h('p',{style:muted},labels[current.status]??current.status),
-        h(DialogTrigger,{asChild:true},control('展開 Wisp 任務',undefined))):messages;
-    return compactDialog({title:'Wisp 任務',open:dialogOpen,frame,trigger,
-      onOpenChange:open=>setExpandedScope(open&&permitted&&sameScope(scope)?key:null),
-      content:dialogOpen&&current?renderCard(current,true,messages):messages});
-  }
   if(compact&&current)return h('div',{style:{...taskLayout,...workflowStyle}},picker,
     h('div',{style:{...taskLayout,flex:'1 1 0'}},renderCard(current,true,h('div',null,header,messages))));
   return h('div',{style:{height:'100%',overflow:'auto',...workflowStyle}},header,messages,
@@ -2632,8 +2774,8 @@ function MemoryManager({ctx}){
   const projectTasks=projects?.key===scope.key?projects.tasks:null;
   return h('div',{style:{height:'100%',overflow:'auto',...workflowStyle}},
     h('header',{style:box},
-      h('h2',{style:{margin:0,fontSize:'16px'}},'記憶管理'),
-      h('p',{style:muted},'啟用的記憶會用於對話和 Goal 規劃。語言與交付格式也會用於已批准的工作。'),
+      h('h2',{style:{margin:0,fontSize:'16px'}},'Goal 偏好'),
+      h('p',{style:muted},'一般對話的記憶使用 Hermes。這些偏好只供 Wisp Goal 與已批准的交付工作採用。'),
       h('div',{style:actionsRow},control('新增記憶',()=>edit(blankMemory),{primary:true,disabled:busy||!rows}),
         control('重新整理',refresh,{disabled:busy}))),
     problem&&h('p',{role:'alert',style:box},problem),
@@ -2672,9 +2814,22 @@ function MemoryManager({ctx}){
           control('刪除',()=>{setConfirm({key:scope.key,id:row.id});setEditing(null);},{disabled:busy})))));
 }
 
+function setInitialChatTextSize(){
+  const key='wisp.chat-readability.v1';
+  if(!host.settings)return;
+  try{
+    const storage=window.localStorage;
+    if(!storage||storage.getItem(key)!==null)return;
+    const scale=host.settings.get('chatTextScale');
+    if(scale<125)host.settings.set('chatTextScale',125);
+    storage.setItem(key,'1');
+  }catch{/* Older desktops and blocked local storage keep their native appearance settings. */}
+}
+
 export default {
   id:'wisp-core',name:'Wisp 開發流程',defaultEnabled:false,
   register(original){
+    setInitialChatTextSize();
     const ctx=Object.create(original,{rest:{value:gatewayReads(original)}});
     const openWorkspace=workspaceOpener(ctx);
     if(!openWorkspace)ctx.register({id:'workflow',area:'panes',title:'Wisp 任務',data:{placement:'right',width:'380px'},render:()=>h(Workflow,{ctx})});
@@ -2683,7 +2838,7 @@ export default {
     ctx.register({id:'composer-draft',area:'composer.middleware',order:0,data:{handler:draft=>composerDraft(ctx,draft)}});
     if(!openWorkspace){
       ctx.register({id:'gmail',area:'panes',title:'Wisp Gmail',data:{placement:'right',width:'380px'},render:()=>h(GmailWorkflow,{ctx})});
-      ctx.register({id:'memories',area:'panes',title:'記憶管理',data:{placement:'right',width:'380px'},render:()=>h(MemoryManager,{ctx})});
+      ctx.register({id:'memories',area:'panes',title:'Goal 偏好',data:{placement:'right',width:'380px'},render:()=>h(MemoryManager,{ctx})});
     }
     ctx.register({id:'mail-card',area:TRANSCRIPT_DIRECTIVE_AREA,data:{name:'wisp-mail',render:({attrs,sessionId})=>{
       if(attrs.id===undefined)return h(GmailWorkflow,{ctx,sessionId,configurationOnly:true});
@@ -2694,6 +2849,8 @@ export default {
     ctx.register({id:'case-status',area:'composer.top',render:()=>h(CaseWorkflow,{ctx,banner:true})});
     ctx.register({id:'workspace-entry',area:openWorkspace?'composer.leading':'composer.actions',
       render:()=>h(WorkspaceEntry,{ctx,openWorkspace})});
+    if(Dialog&&DialogContent&&DialogTitle&&DialogTrigger&&typeof host.openSession==='function')
+      ctx.register({id:'conversation-projects',area:'composer.leading',render:()=>h(ConversationProjects,{ctx})});
     if(Popover&&PopoverContent&&PopoverTrigger&&typeof host.openSession==='function')
       ctx.register({id:'case-notices',area:'titleBar.center',render:()=>h(CaseNotices,{ctx})});
   }

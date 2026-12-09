@@ -30,6 +30,8 @@ class Store:
             raise ValueError('STATE_SYMLINK_REJECTED')
         with self.connection() as conn:
             conn.execute('CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, session TEXT NOT NULL, body TEXT NOT NULL)')
+            conn.execute('CREATE INDEX IF NOT EXISTS tasks_by_session ON tasks(session)')
+            conn.execute('CREATE TABLE IF NOT EXISTS conversation_projects (session TEXT PRIMARY KEY, label TEXT)')
             conn.execute('CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, task TEXT NOT NULL, at REAL NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL)')
             conn.execute('CREATE TABLE IF NOT EXISTS project_sharing (repo TEXT PRIMARY KEY, body TEXT NOT NULL)')
             conn.execute('CREATE TABLE IF NOT EXISTS task_notes (task TEXT NOT NULL, note_id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(task,note_id))')

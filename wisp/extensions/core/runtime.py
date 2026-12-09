@@ -123,9 +123,6 @@ def current_development_route(requested_model=None):
     return route, selected, effort
 
 
-save_model_selection = model_selection.save
-
-
 def current_workspace(session=None, *, service=None):
     from .workspace_picker import WorkspacePicker
     selected_service = service if service is not None else get_service()
