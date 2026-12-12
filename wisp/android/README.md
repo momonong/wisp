@@ -1,6 +1,6 @@
 # Wisp Android 預覽版
 
-安裝 `Wisp-Android.apk` 後，點「開啟 Wisp」並在瀏覽器完成既有登入。預設連線為 [Wisp 遠端入口](https://momonong.me/wisp/)。如果有自己的 HTTPS Wisp 入口，可以在「變更連線位置」設定完整網址。瀏覽器處理憑證、登入與連線 Cookie。App 只儲存入口網址。
+安裝 `Wisp-Android.apk` 後，點「開啟工作區」並在瀏覽器完成既有登入。預設連線為 [Wisp 遠端入口](https://momonong.me/wisp/)。如果有自己的 HTTPS Wisp 入口，可以在「連線位置」點「變更」設定完整網址。瀏覽器處理憑證、登入與連線 Cookie。App 只儲存入口網址。
 
 在手機和 iPad 開同一個 Wisp profile，會看到相同的對話與任務卡。服務端更新 Wisp Core 後，輸入區旁的「專案」會顯示專案對話，並可更改分類。iPad 可從 Safari 的「分享」選「加入主畫面」。
 

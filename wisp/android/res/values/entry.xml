@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="entry_paper">#F7F4EC</color>
+    <color name="entry_dark">#1C2925</color>
+    <color name="entry_ink">#1C2925</color>
+    <color name="entry_muted">#515F58</color>
+    <color name="entry_green">#275740</color>
+    <color name="entry_rule">#D3D7CD</color>
+
+    <style name="EntryBody">
+        <item name="android:layout_width">match_parent</item>
+    </style>
+    <style name="EntryLabel">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textColor">@color/entry_ink</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+    <style name="EntryDetail">
+        <item name="android:textColor">@color/entry_muted</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:lineSpacingExtra">2dp</item>
+    </style>
+    <style name="EntryAction" parent="@android:style/Widget.Material.Button.Borderless">
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textSize">17sp</item>
+        <item name="android:minHeight">54dp</item>
+        <item name="android:paddingStart">16dp</item>
+        <item name="android:paddingEnd">16dp</item>
+        <item name="android:stateListAnimator">@null</item>
+    </style>
+    <style name="EntryLink" parent="EntryAction">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:minWidth">48dp</item>
+        <item name="android:paddingStart">10dp</item>
+        <item name="android:paddingEnd">10dp</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textColor">@color/entry_link</item>
+        <item name="android:background">?android:attr/selectableItemBackground</item>
+    </style>
+</resources>

@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/entry_screen" android:layout_width="match_parent"
+    android:layout_height="match_parent" android:fillViewport="true"
+    android:background="@color/entry_paper">
+    <LinearLayout android:orientation="vertical" android:layout_width="match_parent"
+        android:layout_height="wrap_content">
+        <LinearLayout android:id="@+id/brand" android:orientation="vertical"
+            android:gravity="center" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:paddingTop="28dp"
+            android:paddingBottom="22dp" android:background="@color/entry_dark">
+            <ImageView android:layout_width="104dp" android:layout_height="104dp"
+                android:src="@drawable/wisp_icon" android:scaleType="fitCenter"
+                android:importantForAccessibility="no" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:layout_marginTop="8dp" android:text="Wisp" android:fontFamily="serif"
+                android:textSize="38sp" android:letterSpacing="-0.045" android:includeFontPadding="false"
+                android:textColor="@color/entry_paper" android:accessibilityHeading="true" />
+        </LinearLayout>
+        <LinearLayout style="@style/EntryBody" android:orientation="vertical"
+            android:layout_gravity="center_horizontal" android:layout_height="wrap_content"
+            android:paddingStart="24dp" android:paddingEnd="24dp"
+            android:paddingTop="28dp" android:paddingBottom="24dp">
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:text="你的工作區" android:textSize="28sp" android:textStyle="bold"
+                android:textColor="@color/entry_ink" android:accessibilityHeading="true" />
+            <TextView style="@style/EntryDetail" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:layout_marginTop="6dp"
+                android:text="接續對話、查看任務。瀏覽器要求登入時，請使用這個工作區的 Wisp 帳號。"/>
+            <Button android:id="@+id/open_workspace" style="@style/EntryAction"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="18dp" android:text="開啟工作區"
+                android:textColor="@color/entry_paper" android:background="@drawable/entry_action" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="24dp" android:gravity="center_vertical" android:orientation="horizontal">
+                <LinearLayout android:orientation="vertical" android:layout_width="0dp"
+                    android:layout_weight="1" android:layout_height="wrap_content" android:paddingEnd="8dp">
+                    <TextView style="@style/EntryLabel" android:text="連線位置" />
+                    <TextView android:id="@+id/endpoint" style="@style/EntryDetail"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:textIsSelectable="true" android:textDirection="ltr" />
+                </LinearLayout>
+                <Button android:id="@+id/edit_endpoint" style="@style/EntryLink" android:text="變更"
+                    android:contentDescription="變更連線位置" />
+            </LinearLayout>
+            <View android:layout_width="match_parent" android:layout_height="1dp"
+                android:layout_marginTop="10dp" android:layout_marginBottom="10dp"
+                android:background="@color/entry_rule" android:importantForAccessibility="no" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:gravity="center_vertical" android:orientation="horizontal">
+                <LinearLayout android:orientation="vertical" android:layout_width="0dp"
+                    android:layout_weight="1" android:layout_height="wrap_content" android:paddingEnd="8dp">
+                    <TextView style="@style/EntryLabel" android:text="應用程式版本" />
+                    <TextView android:id="@+id/update_status" style="@style/EntryDetail"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:accessibilityLiveRegion="polite" />
+                </LinearLayout>
+                <Button android:id="@+id/update_button" style="@style/EntryLink" android:text="檢查更新" />
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+</ScrollView>

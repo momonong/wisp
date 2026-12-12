@@ -6,23 +6,17 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.content.res.ColorStateList;
-import android.graphics.Color;
 import android.graphics.Insets;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.text.InputType;
-import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -32,10 +26,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
-    private static final int BACKGROUND = Color.rgb(17, 21, 28);
-    private static final int CARD = Color.rgb(27, 33, 44);
-    private static final int ACCENT = Color.rgb(176, 214, 255);
-    private static final int BODY_TEXT = Color.rgb(185, 198, 217);
     private static final String URL_KEY = "gateway_url";
     private static final int ALLOW_UPDATES = 12;
     private static final int CONFIRM_UPDATE = 13;
@@ -52,61 +42,36 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         settings = getSharedPreferences("wisp", MODE_PRIVATE);
 
-        ScrollView screen = new ScrollView(this);
-        screen.setFillViewport(true);
-        screen.setBackgroundColor(BACKGROUND);
+        setContentView(R.layout.entry);
+        ScrollView screen = findViewById(R.id.entry_screen);
+        LinearLayout brand = findViewById(R.id.brand);
+        int paper = getColor(R.color.entry_paper);
+        if (Build.VERSION.SDK_INT < 35) {
+            getWindow().setStatusBarColor(getColor(R.color.entry_dark));
+            getWindow().setNavigationBarColor(paper);
+        }
+        if (Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         if (Build.VERSION.SDK_INT >= 35) {
             screen.setOnApplyWindowInsetsListener((view, insets) -> {
                 Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+                view.setPadding(safe.left, 0, safe.right, safe.bottom);
+                brand.setPadding(0, dp(28) + safe.top, 0, dp(22));
                 return insets;
             });
         }
-        setContentView(screen);
-
-        FrameLayout center = new FrameLayout(this);
-        center.setPadding(dp(24), dp(24), dp(24), dp(24));
-        screen.addView(center);
-        LinearLayout panel = new LinearLayout(this) {
-            @Override protected void onMeasure(int width, int height) {
-                int cap = Math.min(View.MeasureSpec.getSize(width), dp(440));
-                super.onMeasure(View.MeasureSpec.makeMeasureSpec(cap, View.MeasureSpec.EXACTLY), height);
-            }
-        };
-        panel.setPadding(dp(22), dp(24), dp(22), dp(20));
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackground(rounded(CARD, 24));
-        center.addView(panel, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
-
-        ImageView icon = new ImageView(this);
-        icon.setImageResource(R.drawable.wisp_icon);
-        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        panel.addView(icon, new LinearLayout.LayoutParams(dp(56), dp(56)));
-
-        TextView title = text("Wisp", 34, Color.WHITE);
-        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
-        add(panel, title, 12);
-        add(panel, text("在手機接續專案對話、查看任務和處理審批。", 15, BODY_TEXT), 6);
-        Button open = button("開啟 Wisp", true);
-        open.setOnClickListener(view -> openWisp());
-        add(panel, open, 22);
-        endpoint = text(gateway(), 14, BODY_TEXT);
-        endpoint.setTextIsSelectable(true);
-        add(panel, endpoint, 18);
-        Button edit = button("變更連線位置", false);
-        edit.setOnClickListener(view -> editGateway());
-        add(panel, edit, 8);
+        findViewById(R.id.open_workspace).setOnClickListener(view -> openWisp());
+        endpoint = findViewById(R.id.endpoint);
+        endpoint.setText(gateway());
+        findViewById(R.id.edit_endpoint).setOnClickListener(view -> editGateway());
         updateClient = new UpdateClient(this);
-        updateButton = button("檢查更新", false);
+        updateStatus = findViewById(R.id.update_status);
+        updateStatus.setText(updateClient.installedVersion());
+        updateButton = findViewById(R.id.update_button);
         updateButton.setOnClickListener(view -> {
             if (readyToInstall) installUpdate();
             else checkUpdate();
         });
-        add(panel, updateButton, 8);
-        updateStatus = text("版本 " + updateClient.installedVersion(), 14, BODY_TEXT);
-        updateStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        add(panel, updateStatus, 4);
     }
 
     private void checkUpdate() {
@@ -217,7 +182,7 @@ public final class MainActivity extends Activity {
         // don't implement the extras still handle an ordinary HTTPS view intent.
         Bundle extras = new Bundle();
         extras.putBinder("android.support.customtabs.extra.SESSION", null);
-        extras.putInt("android.support.customtabs.extra.TOOLBAR_COLOR", BACKGROUND);
+        extras.putInt("android.support.customtabs.extra.TOOLBAR_COLOR", getColor(R.color.entry_dark));
         extras.putInt("android.support.customtabs.extra.TITLE_VISIBILITY", 1);
         open.putExtras(extras);
         try {
@@ -259,35 +224,4 @@ public final class MainActivity extends Activity {
         return Math.round(getResources().getDisplayMetrics().density * value);
     }
 
-    private TextView text(String value, int size, int color) {
-        TextView view = new TextView(this);
-        view.setText(value);
-        view.setTextSize(size);
-        view.setTextColor(color);
-        return view;
-    }
-
-    private Button button(String label, boolean primary) {
-        Button button = new Button(this);
-        button.setText(label);
-        button.setTextSize(16);
-        button.setAllCaps(false);
-        button.setMinHeight(dp(48));
-        button.setTextColor(primary ? BACKGROUND : ACCENT);
-        button.setBackgroundTintList(ColorStateList.valueOf(primary ? ACCENT : CARD));
-        return button;
-    }
-
-    private GradientDrawable rounded(int color, int radius) {
-        GradientDrawable result = new GradientDrawable();
-        result.setColor(color);
-        result.setCornerRadius(dp(radius));
-        return result;
-    }
-
-    private void add(LinearLayout panel, View view, int margin) {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.topMargin = dp(margin);
-        panel.addView(view, params);
-    }
 }
