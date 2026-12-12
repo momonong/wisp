@@ -1,17 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="me.momonong.wisp" android:versionCode="4" android:versionName="0.1.3">
+    package="me.momonong.wisp" android:versionCode="5" android:versionName="0.1.4">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <application android:label="Wisp" android:icon="@mipmap/wisp_launcher"
         android:roundIcon="@mipmap/wisp_launcher"
         android:allowBackup="false" android:usesCleartextTraffic="false"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:theme="@style/WispTheme">
         <provider android:name=".UpdateFileProvider" android:authorities="me.momonong.wisp.updates"
             android:exported="false" android:grantUriPermissions="true" />
+        <activity android:name=".SettingsActivity" android:exported="true"
+            android:label="Wisp 設定" android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="wisp" android:host="settings" android:path="/connection" />
+                <data android:path="/updates" />
+            </intent-filter>
+        </activity>
         <activity android:name=".MainActivity" android:exported="true"
             android:windowSoftInputMode="adjustResize">
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

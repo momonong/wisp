@@ -1,12 +1,12 @@
 # Wisp Android 預覽版
 
-安裝 `Wisp-Android.apk` 後，點「開啟工作區」並在瀏覽器完成既有登入。預設連線為 [Wisp 遠端入口](https://momonong.me/wisp/)。如果有自己的 HTTPS Wisp 入口，可以在「連線位置」點「變更」設定完整網址。瀏覽器處理憑證、登入與連線 Cookie。App 只儲存入口網址。
+點 Wisp 圖示會直接開啟上次的工作區，預設為[Wisp 遠端入口](https://momonong.me/wisp/)。瀏覽器沿用原有登入和 Cookie；App 只儲存入口網址。在已更新 Wisp Core 的 Android 工作區，開啟「設定 → Wisp 手機設定」即可變更 HTTPS 連線位置或查看應用程式更新。使用支援 Custom Tabs 的瀏覽器時，工作區右上方選單也有「Wisp 設定」。離線或工作區尚未登入時，可長按手機桌面的 Wisp 圖示選「Wisp 設定」。儲存新位置後會直接開啟該工作區。
 
 在手機和 iPad 開同一個 Wisp profile，會看到相同的對話與任務卡。服務端更新 Wisp Core 後，輸入區旁的「專案」會顯示專案對話，並可更改分類。iPad 可從 Safari 的「分享」選「加入主畫面」。
 
 ## App 內更新
 
-從 Android 0.1.2 起，可在 Wisp 首頁點「檢查更新」。有新版時點「下載更新」，首次使用請在 Android 設定允許 Wisp 安裝應用程式，再確認更新。App 會核對 APK 大小、SHA-256、套件名稱、版本及目前安裝的簽章。更新檔由 [固定的 HTTPS 版本清單](https://momonong.me/sites/wisp/android/latest.json) 提供，Wisp 的工作區仍使用原有登入。
+在 Wisp 手機設定的「應用程式更新」列點「檢查更新」。有新版時點「下載更新」，首次使用請在 Android 設定允許 Wisp 安裝應用程式，再確認更新。App 會核對 APK 大小、SHA-256、套件名稱、版本及目前安裝的簽章。更新檔由 [固定的 HTTPS 版本清單](https://momonong.me/sites/wisp/android/latest.json) 提供，Wisp 的工作區仍使用原有登入。
 
 ## 建置與驗證
 

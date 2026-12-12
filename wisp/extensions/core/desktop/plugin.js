@@ -2831,6 +2831,18 @@ export default {
   register(original){
     setInitialChatTextSize();
     const ctx=Object.create(original,{rest:{value:gatewayReads(original)}});
+    if(window.location?.protocol==='https:' && /Android/i.test(window.navigator?.userAgent??'')
+        && typeof ctx.registerSettingsPage==='function'){
+      const phoneLink=(path,label)=>h('a',{
+        href:`intent://settings/${path}#Intent;scheme=wisp;package=me.momonong.wisp;end`,
+        style:{...touchTarget,display:'flex',alignItems:'center',color:'inherit',textDecoration:'underline'}
+      },label);
+      ctx.registerSettingsPage({id:'android',title:'Wisp 手機設定',icon:'device-mobile',
+        render:()=>h('section',{style:box},
+          h('h2',null,'Wisp 手機設定'),
+          h('p',{style:muted},'在這台手機的 Wisp App 中管理。'),
+          phoneLink('connection','變更連線位置'),phoneLink('updates','應用程式更新'))});
+    }
     const openWorkspace=workspaceOpener(ctx);
     if(!openWorkspace)ctx.register({id:'workflow',area:'panes',title:'Wisp 任務',data:{placement:'right',width:'380px'},render:()=>h(Workflow,{ctx})});
     ctx.register({id:'task-card',area:TRANSCRIPT_DIRECTIVE_AREA,data:{name:'wisp-task',render:({attrs,sessionId})=>

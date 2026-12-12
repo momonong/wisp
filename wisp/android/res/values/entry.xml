@@ -1,12 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="entry_paper">#F7F4EC</color>
-    <color name="entry_dark">#1C2925</color>
-    <color name="entry_ink">#1C2925</color>
-    <color name="entry_muted">#515F58</color>
-    <color name="entry_green">#275740</color>
-    <color name="entry_rule">#D3D7CD</color>
+    <color name="entry_paper">#F5F3EE</color>
+    <color name="entry_dark">#201F1C</color>
+    <color name="entry_ink">#201F1C</color>
+    <color name="entry_muted">#605F59</color>
+    <color name="entry_green">#24612F</color>
+    <color name="entry_rule">#D6D3CB</color>
 
+    <string name="settings_title">Wisp 設定</string>
+    <style name="WispTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/entry_paper</item>
+        <item name="android:colorAccent">@color/entry_green</item>
+        <item name="android:statusBarColor">@color/entry_paper</item>
+        <item name="android:navigationBarColor">@color/entry_paper</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
     <style name="EntryBody">
         <item name="android:layout_width">match_parent</item>
     </style>
@@ -22,17 +31,10 @@
         <item name="android:textSize">15sp</item>
         <item name="android:lineSpacingExtra">2dp</item>
     </style>
-    <style name="EntryAction" parent="@android:style/Widget.Material.Button.Borderless">
-        <item name="android:textAllCaps">false</item>
-        <item name="android:textSize">17sp</item>
-        <item name="android:minHeight">54dp</item>
-        <item name="android:paddingStart">16dp</item>
-        <item name="android:paddingEnd">16dp</item>
-        <item name="android:stateListAnimator">@null</item>
-    </style>
-    <style name="EntryLink" parent="EntryAction">
+    <style name="EntryLink" parent="@android:style/Widget.Material.Button.Borderless">
         <item name="android:layout_width">wrap_content</item>
         <item name="android:layout_height">wrap_content</item>
+        <item name="android:textAllCaps">false</item>
         <item name="android:minHeight">48dp</item>
         <item name="android:minWidth">48dp</item>
         <item name="android:paddingStart">10dp</item>

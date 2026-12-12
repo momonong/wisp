@@ -1,36 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/entry_screen" android:layout_width="match_parent"
+    android:id="@+id/settings_screen" android:layout_width="match_parent"
     android:layout_height="match_parent" android:fillViewport="true"
     android:background="@color/entry_paper">
     <LinearLayout android:orientation="vertical" android:layout_width="match_parent"
         android:layout_height="wrap_content">
-        <LinearLayout android:id="@+id/brand" android:orientation="vertical"
-            android:gravity="center" android:layout_width="match_parent"
-            android:layout_height="wrap_content" android:paddingTop="28dp"
-            android:paddingBottom="22dp" android:background="@color/entry_dark">
-            <ImageView android:layout_width="104dp" android:layout_height="104dp"
-                android:src="@drawable/wisp_icon" android:scaleType="fitCenter"
-                android:importantForAccessibility="no" />
-            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:layout_marginTop="8dp" android:text="Wisp" android:fontFamily="serif"
-                android:textSize="38sp" android:letterSpacing="-0.045" android:includeFontPadding="false"
-                android:textColor="@color/entry_paper" android:accessibilityHeading="true" />
-        </LinearLayout>
         <LinearLayout style="@style/EntryBody" android:orientation="vertical"
             android:layout_gravity="center_horizontal" android:layout_height="wrap_content"
-            android:paddingStart="24dp" android:paddingEnd="24dp"
-            android:paddingTop="28dp" android:paddingBottom="24dp">
-            <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:text="你的工作區" android:textSize="28sp" android:textStyle="bold"
-                android:textColor="@color/entry_ink" android:accessibilityHeading="true" />
-            <TextView style="@style/EntryDetail" android:layout_width="match_parent"
-                android:layout_height="wrap_content" android:layout_marginTop="6dp"
-                android:text="接續對話、查看任務。瀏覽器要求登入時，請使用這個工作區的 Wisp 帳號。"/>
-            <Button android:id="@+id/open_workspace" style="@style/EntryAction"
-                android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:layout_marginTop="18dp" android:text="開啟工作區"
-                android:textColor="@color/entry_paper" android:background="@drawable/entry_action" />
+            android:paddingStart="24dp" android:paddingEnd="24dp" android:paddingBottom="24dp">
+            <Button android:id="@+id/back" style="@style/EntryLink" android:text="返回"
+                android:layout_marginTop="8dp" android:contentDescription="返回" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="8dp" android:paddingStart="18dp" android:paddingEnd="12dp"
+                android:paddingVertical="10dp" android:background="@drawable/monitor"
+                android:gravity="center_vertical" android:orientation="horizontal">
+                <TextView android:layout_width="0dp" android:layout_weight="1"
+                    android:layout_height="wrap_content" android:text="@string/settings_title"
+                    android:textColor="#FCF9EE" android:textSize="26sp" android:textStyle="bold"
+                    android:accessibilityHeading="true" />
+                <ImageView android:layout_width="72dp" android:layout_height="72dp"
+                    android:src="@drawable/wisp_icon" android:scaleType="fitCenter"
+                    android:importantForAccessibility="no" />
+            </LinearLayout>
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:layout_marginTop="24dp" android:gravity="center_vertical" android:orientation="horizontal">
                 <LinearLayout android:orientation="vertical" android:layout_width="0dp"
@@ -50,7 +41,7 @@
                 android:gravity="center_vertical" android:orientation="horizontal">
                 <LinearLayout android:orientation="vertical" android:layout_width="0dp"
                     android:layout_weight="1" android:layout_height="wrap_content" android:paddingEnd="8dp">
-                    <TextView style="@style/EntryLabel" android:text="應用程式版本" />
+                    <TextView style="@style/EntryLabel" android:text="應用程式更新" />
                     <TextView android:id="@+id/update_status" style="@style/EntryDetail"
                         android:layout_width="match_parent" android:layout_height="wrap_content"
                         android:accessibilityLiveRegion="polite" />

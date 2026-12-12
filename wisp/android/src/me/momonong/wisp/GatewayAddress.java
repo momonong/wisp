@@ -4,6 +4,8 @@ import java.net.URI;
 import java.net.URISyntaxException;
 
 final class GatewayAddress {
+    static final String PREFS = "wisp";
+    static final String URL_KEY = "gateway_url";
     static final String DEFAULT = "https://momonong.me/wisp/";
 
     private GatewayAddress() {}

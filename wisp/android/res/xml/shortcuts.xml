@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="settings" android:shortcutShortLabel="@string/settings_title"
+        android:icon="@mipmap/wisp_launcher">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="me.momonong.wisp"
+            android:targetClass="me.momonong.wisp.SettingsActivity" />
+    </shortcut>
+</shortcuts>

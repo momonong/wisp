@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
 
-async function load({revealPane,initialSession='chat-a',request,navigate,settings,localStorage,focusedUsage,openSession,openWorkspace,composerHost,document,streamdown,viewport={width:1400,height:900,narrow:false},touch=false}={}){
+async function load({revealPane,initialSession='chat-a',request,navigate,settings,localStorage,focusedUsage,openSession,openWorkspace,composerHost,document,streamdown,userAgent='',protocol='https:',viewport={width:1400,height:900,narrow:false},touch=false}={}){
   let session=initialSession,profile='',epoch=1;
   let hookIndex=0,states,effects,pendingEffects;
   const timers=new Set();
@@ -25,7 +25,7 @@ async function load({revealPane,initialSession='chat-a',request,navigate,setting
     useGatewayActivationEpoch:()=>epoch,useValue:a=>a.get(),Button:'button',Textarea:'textarea',TRANSCRIPT_DIRECTIVE_AREA:'transcript.directives',
     Popover:'popover-shell',PopoverContent:'popover-content',PopoverTrigger:'popover-trigger',Dialog:'dialog-shell',DialogContent:'dialog-content',DialogTitle:'dialog-title',DialogTrigger:'dialog-trigger',
     ...(streamdown?{Streamdown:streamdown}:{})};
-  const window={matchMedia:()=>({matches:touch}),localStorage};
+  const window={navigator:{userAgent},location:{protocol},matchMedia:()=>({matches:touch}),localStorage};
   const context=vm.createContext({console,crypto:webcrypto,window,document,setTimeout,clearTimeout,setInterval:fn=>{timers.add(fn);return fn;},clearInterval:fn=>timers.delete(fn),URLSearchParams});
   const jsx=(type,props,...children)=>({type,props:{...props,children:children.length?children:props?.children}});
   const modules={
@@ -99,6 +99,27 @@ test('Wisp raises the native chat text size once and respects later user changes
   api.default.register({register(){}});
   assert.equal(scale,100);
   assert.equal(writes.length,1);
+});
+
+test('Android web workspace settings link to the two installed Wisp device settings',async()=>{
+  for(const [userAgent,protocol,visible] of [
+    ['Mozilla/5.0 (Linux; Android 15)','https:',true],
+    ['Mozilla/5.0 (X11; Linux x86_64)','https:',false],
+    ['Android','file:',false]
+  ]){
+    const {api}=await load({userAgent,protocol});
+    const pages=[];
+    api.default.register({register(){},registerSettingsPage:page=>pages.push(page)});
+    assert.equal(pages.length,visible?1:0);
+    if(visible){
+      assert.equal(pages[0].title,'Wisp 手機設定');
+      const links=nodes(pages[0].render()).filter(node=>node.type==='a');
+      assert.deepEqual(links.map(node=>[content(node),node.props.href]),[
+        ['變更連線位置','intent://settings/connection#Intent;scheme=wisp;package=me.momonong.wisp;end'],
+        ['應用程式更新','intent://settings/updates#Intent;scheme=wisp;package=me.momonong.wisp;end']
+      ]);
+    }
+  }
 });
 
 test('Hermes Projects owns workspace grouping and a prior label still finds the original chat',async()=>{
