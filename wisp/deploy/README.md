@@ -72,3 +72,12 @@ node wisp/tests/case-push-browser.mjs --webkit-manifest
 ```
 
 腳本在暫存 profile 安裝 Chrome PWA。點擊啟用會經由正式訂閱 API 寫入隔離資料庫。測試案件進入 `ACTION_REQUIRED_USER` 後，Wisp 產生加密通知，模擬推播服務接收，獨立的 Node 接收端解密，再用 Chrome DevTools Protocol 把內容交給已安裝的 Service Worker。驗收也核對相同事件只顯示一則通知、跨程序重開後的投遞紀錄、裝置停用，以及 `/wisp/` 以外的頁面。Linux WebKit 核對 manifest、能力偵測和啟用前的介面。Apple 服務投遞與 iPad 主畫面安裝需在實體裝置驗收。[瀏覽器驗收紀錄](../tests/evidence/case-push-browser.ndjson)
+
+## Android 裝置配對
+
+正式 Android App 的預設位置使用 4090 核准的裝置金鑰登入 morris。一般瀏覽器仍使用 HP 既有的網站帳密及 Hermes 登入。手機的私鑰留在 Android Keystore。4090 只保存公鑰、裝置狀態及有期限的憑證摘要。
+
+- 用 Wisp 的 Hermes Python 安裝本版 Wisp Core。以 4090 的 Wisp 使用者在私人目錄執行 `phone_pairing.py --database <絕對路徑> init`，讓 gateway 的 `WISP_PHONE_DATABASE` 及 `wisp-phone.service` 指向同一個資料庫。
+- 在使用者的 `wisp/phone.env` 指定 `WISP_PHONE_DATABASE`、`WISP_PHONE_PYTHON` 與 `WISP_PHONE_ENTRYPOINT` 的絕對路徑。重新載入 gateway 並啟動本機驗證服務。以 `approve-ui` 開啟本機配對視窗，輸入自己手機上的代碼。可用 `list` 列出已核准的裝置，並以 `revoke <裝置識別碼>` 撤回該裝置後續存取。
+- 經 HP 管理員授權後，`hp_phone_route.py apply` 從同資料夾讀取已固定摘要的 `wisp-path.caddy`，核對正式基線、備份、驗證並新增受限的本機連接埠 19874。接著在 4090 啟用 `wisp-phone-forward.service`。手機核准及撤銷只在 4090 提供。
+- 驗收應包含外網匿名瀏覽器的 Basic challenge、手機第一次配對、再次指紋登入後的工作區及手機設定。需回復時先停用手機轉送，再由 HP 管理員從原部署目錄執行 `hp_phone_route.py rollback`。程式比對已部署檔案並以備份還原，重新驗證、載入 Caddy 和 sshd。

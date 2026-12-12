@@ -1,0 +1,15 @@
+[Unit]
+Description=Wisp Android device approval and verification
+
+[Service]
+Type=exec
+EnvironmentFile=%E/wisp/phone.env
+ExecStart=/usr/bin/env "${WISP_PHONE_PYTHON}" -IB "${WISP_PHONE_ENTRYPOINT}" --database "${WISP_PHONE_DATABASE}" serve
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

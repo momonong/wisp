@@ -17,8 +17,21 @@ handle @wisp_path {
 		}
 		respond @wisp_socket_without_origin 403
 		header Cache-Control "private, no-store"
-		basic_auth bcrypt "Wisp" {
-			import /etc/caddy/secrets/wisp.users
+		@wisp_mobile header_regexp Cookie "(^|;[[:space:]]*)__Secure-wisp_phone="
+		handle @wisp_mobile {
+			forward_auth 127.0.0.1:19874 {
+				uri /check
+				# The verifier receives plain HTTP even when the workspace upgrades to WebSocket.
+				header_up -Connection
+				header_up -Upgrade
+				header_up -Sec-WebSocket-*
+				header_up -Authorization
+			}
+		}
+		handle {
+			basic_auth bcrypt "Wisp" {
+				import /etc/caddy/secrets/wisp.users
+			}
 		}
 		@wisp_bare path /wisp
 		redir @wisp_bare /wisp/ 308
@@ -47,5 +60,38 @@ handle @wisp_path {
 			header_up X-Forwarded-Prefix /wisp
 			header_down Cache-Control "private, no-store"
 		}
+	}
+}
+
+# Android bootstrap. Approval and revocation are local 4090 commands.
+@wisp_phone path /wisp-phone /wisp-phone/*
+handle @wisp_phone {
+	route {
+		log_skip
+		header Cache-Control "private, no-store"
+		@phone_host not host momonong.me
+		respond @phone_host 403
+		@phone_peer not remote_ip 127.0.0.1 ::1
+		respond @phone_peer 403
+		@phone_https not header X-Forwarded-Proto https
+		respond @phone_https 403
+		@phone_source not header Origin https://momonong.me
+		respond @phone_source 403
+		@phone_bootstrap {
+			method POST
+			path /wisp-phone/begin /wisp-phone/prove
+		}
+		handle @phone_bootstrap {
+			request_body {
+				max_size 2KB
+			}
+			uri strip_prefix /wisp-phone
+			reverse_proxy 127.0.0.1:19874 {
+				header_up -Cookie
+				header_up -Authorization
+				header_up X-Wisp-Client {http.request.header.CF-Connecting-IP}
+			}
+		}
+		respond 404
 	}
 }

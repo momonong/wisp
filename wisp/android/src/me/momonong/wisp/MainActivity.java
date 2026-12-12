@@ -18,6 +18,12 @@ public final class MainActivity extends Activity {
                 .getString(GatewayAddress.URL_KEY, GatewayAddress.DEFAULT);
         try {
             Uri workspace = Uri.parse(GatewayAddress.httpsUrl(address));
+            if (workspace.equals(Uri.parse(GatewayAddress.DEFAULT))
+                    || workspace.equals(Uri.parse(PhoneLogin.ORIGIN + "/wisp"))) {
+                startActivity(new Intent(this, PhoneActivity.class));
+                finish();
+                return;
+            }
             Intent open = new Intent(Intent.ACTION_VIEW, workspace).addCategory(Intent.CATEGORY_BROWSABLE);
             // A Custom Tab shares the browser's existing sign-in. Its menu also works
             // before the gateway loads, including on the browser's offline error page.

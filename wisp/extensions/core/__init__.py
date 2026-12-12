@@ -439,6 +439,11 @@ def recall(**kwargs):
 
 
 def register(ctx):
+    import os
+    phone_database = os.getenv('WISP_PHONE_DATABASE')
+    if phone_database:
+        from .phone_provider import PhoneProvider
+        ctx.register_dashboard_auth_provider(PhoneProvider(phone_database))
     ctx.register_tool(name='wisp_propose', toolset='wisp', schema=PROPOSE, handler=propose)
     ctx.register_tool(name='wisp_status', toolset='wisp', schema=STATUS, handler=status)
     ctx.register_tool(name='wisp_gmail', toolset='wisp', schema=GMAIL, handler=gmail_tool)
