@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 import time
 
-from . import general_goal, goal_alignment, memories
+from . import conversation_briefs, general_goal, goal_alignment, memories
 
 
 def _decode_task(body):
@@ -32,6 +32,10 @@ class Store:
             conn.execute('CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, session TEXT NOT NULL, body TEXT NOT NULL)')
             conn.execute('CREATE INDEX IF NOT EXISTS tasks_by_session ON tasks(session)')
             conn.execute('CREATE TABLE IF NOT EXISTS conversation_projects (session TEXT PRIMARY KEY, label TEXT)')
+            conn.execute('CREATE TABLE IF NOT EXISTS conversation_project_choices (session TEXT PRIMARY KEY, group_id TEXT)')
+            conn.execute('CREATE TABLE IF NOT EXISTS conversation_project_reservations (session TEXT PRIMARY KEY, '
+                         'label TEXT, group_id TEXT, created_at REAL NOT NULL)')
+            conn.execute(conversation_briefs.SCHEMA)
             conn.execute('CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, task TEXT NOT NULL, at REAL NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL)')
             conn.execute('CREATE TABLE IF NOT EXISTS project_sharing (repo TEXT PRIMARY KEY, body TEXT NOT NULL)')
             conn.execute('CREATE TABLE IF NOT EXISTS task_notes (task TEXT NOT NULL, note_id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(task,note_id))')
@@ -83,6 +87,31 @@ class Store:
             raise
         finally:
             conn.close()
+
+    def conversation_brief_facts(self, roots, segments):
+        saved, locked = {}, {}
+        with self.connection(immediate=False) as conn:
+            for chunk in conversation_briefs._chunks(roots):
+                params = ','.join('?' for _ in chunk)
+                saved.update((key, (title, summary)) for key, title, summary in conn.execute(
+                    f'SELECT session,title,summary FROM conversation_briefs WHERE session IN ({params})', chunk))
+            for chunk in conversation_briefs._chunks(segments):
+                params = ','.join('?' for _ in chunk)
+                for session, locked_at, seq, objective in conn.execute(
+                        "SELECT session, coalesce(json_extract(body,'$.locked_at'),0), rowid, "
+                        "substr(json_extract(body,'$.objective'),1,800) FROM tasks "
+                        f"WHERE session IN ({params}) AND json_type(body,'$.locked_spec')='object' "
+                        "AND coalesce(json_extract(body,'$.approval_actor'),'human')='human' "
+                        "AND json_extract(body,'$.objective')<>'' "
+                        "ORDER BY coalesce(json_extract(body,'$.locked_at'),0), rowid", chunk):
+                    locked.setdefault(session, (locked_at, seq, objective))
+        return saved, locked
+
+    def save_conversation_brief(self, root, title, summary):
+        with self.connection() as conn:
+            result = conn.execute('INSERT INTO conversation_briefs (session,title,summary) VALUES (?,?,?) '
+                                  'ON CONFLICT(session) DO NOTHING', (root, title, summary))
+            return result.rowcount == 1
 
     def create(self, task):
         with self.connection() as conn:

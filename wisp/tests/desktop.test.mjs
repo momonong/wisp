@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
 
-async function load({revealPane,initialSession='chat-a',request,navigate,settings,localStorage,focusedUsage,openSession,openWorkspace,composerHost,document,streamdown,userAgent='',protocol='https:',viewport={width:1400,height:900,narrow:false},touch=false}={}){
+async function load({revealPane,initialSession='chat-a',request,navigate,settings,localStorage,focusedUsage,openSession,openWorkspace,composerHost,document,streamdown,userAgent='',protocol='https:',nativeHome=false,viewport={width:1400,height:900,narrow:false},touch=false}={}){
   let session=initialSession,profile='',epoch=1;
   let hookIndex=0,states,effects,pendingEffects;
   const timers=new Set();
@@ -26,7 +26,12 @@ async function load({revealPane,initialSession='chat-a',request,navigate,setting
     Popover:'popover-shell',PopoverContent:'popover-content',PopoverTrigger:'popover-trigger',Dialog:'dialog-shell',DialogContent:'dialog-content',DialogTitle:'dialog-title',DialogTrigger:'dialog-trigger',
     ...(streamdown?{Streamdown:streamdown}:{})};
   const window={navigator:{userAgent},location:{protocol},matchMedia:()=>({matches:touch}),localStorage};
-  const context=vm.createContext({console,crypto:webcrypto,window,document,setTimeout,clearTimeout,setInterval:fn=>{timers.add(fn);return fn;},clearInterval:fn=>timers.delete(fn),URLSearchParams});
+  if(nativeHome){
+    window.top=window;
+    window.wispDesktop={tasks:async()=>[]};
+    window.dispatchEvent=()=>{};
+  }
+  const context=vm.createContext({Event,console,crypto:webcrypto,window,document,setTimeout,clearTimeout,setInterval:fn=>{timers.add(fn);return fn;},clearInterval:fn=>timers.delete(fn),URLSearchParams});
   const jsx=(type,props,...children)=>({type,props:{...props,children:children.length?children:props?.children}});
   const modules={
     '@hermes/plugin-sdk':new vm.SyntheticModule(Object.keys(sdk),function(){for(const[k,v]of Object.entries(sdk))this.setExport(k,v);},{context}),
@@ -45,7 +50,7 @@ async function load({revealPane,initialSession='chat-a',request,navigate,setting
       return tree;
     },poll:async()=>{for(const timer of [...timers])await timer();},flush:()=>new Promise(resolve=>setImmediate(resolve))};
   };
-  return {api:module.namespace,switchProfile:next=>{profile=next;epoch++;},switchSession:()=>{session='chat-b';epoch++;},focusSession:next=>{session=next;},mount:ctx=>{
+  return {api:module.namespace,window,switchProfile:next=>{profile=next;epoch++;},switchSession:()=>{session='chat-b';epoch++;},focusSession:next=>{session=next;},mount:ctx=>{
     const contributions=[];module.namespace.default.register({...ctx,register:c=>contributions.push(c)});
     return mountElement(contributions[0].render());
   },mountElement,mountDirective:(ctx,id)=>{
@@ -1642,6 +1647,80 @@ test('the composer provides a workspace entry even before the first chat message
   assert.equal(content(button),'Wisp');
   button.props.onClick();
   assert.deepEqual(reveals,['wisp-core:workflow']);
+});
+
+test('the native project bridge uses canonical pages and retries the same new chat after an assignment failure',async()=>{
+  const opened=[],requests=[],assignments=[],paths=[],settings=[];
+  const {api,window,switchProfile}=await load({protocol:'file:',nativeHome:true,
+    request:async(method,params)=>{
+      requests.push([method,params]);
+      assert.equal(method,'session.create');
+      if(requests.length===1)throw Error('CREATE_RESULT_UNAVAILABLE');
+      return {session_id:'e76bc421',stored_session_id:'20261012_131400_b1ace2'};
+    },openSession:async(id,options)=>opened.push([id,options]),navigate:path=>settings.push(path)});
+  let dispose;
+  api.default.register({register(){},onDispose:fn=>{dispose=fn;},rest:async(path,options)=>{
+    paths.push(path);
+    if(options?.method==='PUT'){
+      assignments.push(options.body);
+      if(assignments.length===1)throw Error('OFFLINE_ASSIGNMENT');
+      return {id:options.body.session_id,group:options.body.group};
+    }
+    return {items:[],projects:[{group:'hermes:canonical',project:'研究工作'}],next_offset:null,project_schema:2};
+  }});
+  const bridge=window.wispHomeProjects;
+  const scope=bridge.scope();
+  const target={group:'hermes:canonical',project:'研究工作'};
+  const archivedPage=await bridge.list(scope,20,true);
+  assert.equal(archivedPage.projects[0].group,target.group);
+  assert.equal(paths[0],'/conversation-projects?offset=20&archived=true');
+  await assert.rejects(bridge.create(scope,target),/CREATE_RESULT_UNAVAILABLE/);
+  await assert.rejects(bridge.create(scope,target),/OFFLINE_ASSIGNMENT/);
+  assert.equal(opened.length,0);
+  await bridge.create(scope,target);
+  assert.equal(requests.length,2);
+  assert.equal(requests[0][1].idempotency_key,requests[1][1].idempotency_key);
+  assert.match(requests[0][1].idempotency_key,/^[a-f0-9-]{36}$/);
+  assert.equal(requests[0][1].messages,undefined);
+  assert.equal(JSON.stringify(assignments[0]),JSON.stringify({
+    session_id:'20261012_131400_b1ace2',mode:'named',label:'研究工作',group:'hermes:canonical',select:true,pending:true
+  }));
+  assert.deepEqual(assignments[1],assignments[0]);
+  assert.equal(opened[0][0],assignments[0].session_id);
+  bridge.settings();
+  assert.deepEqual(settings,['/settings']);
+  switchProfile('new-profile');
+  await assert.rejects(bridge.open(scope,assignments[0].session_id),/WISP_HOME_PROFILE_CHANGED/);
+  assert.equal(opened.length,1);
+  dispose();
+  assert.equal(window.wispHomeProjects,undefined);
+});
+
+test('canonical project dialog keeps distinct same-name folders and displays the saved summary',async()=>{
+  const {api,mountElement}=await load({request:async()=>assert.fail('canonical page did not need Hermes overlay'),
+    openSession:async()=>{}});
+  const requests=[],entries=[];
+  const chat={id:'chat-a',key:'chat-a',title:'整理資料',summary:'建立可交接的資料表',project:null,group:null,source:'unfiled'};
+  const groups=[{group:'hermes:real',project:'同名資料夾'},{group:'manual:saved',project:'同名資料夾'}];
+  api.default.register({register:entry=>entries.push(entry),rest:async(path,options)=>{
+    if(!options?.method)return {items:[chat],focused:chat,projects:groups,project_schema:2};
+    requests.push(options.body);
+    return {...chat,project:'同名資料夾',group:options.body.group,source:'selected'};
+  }});
+  const view=mountElement(entries.find(entry=>entry.id==='conversation-projects').render());
+  view.render().props.onOpenChange(true);
+  view.render();await view.flush();
+  assert.match(content(view.render()),/建立可交接的資料表/);
+  findButton(view.render(),'變更目前對話分類').props.onClick();
+  const chooser=nodes(view.render()).find(node=>node.type==='select');
+  assert.deepEqual(nodes(chooser).filter(node=>node.type==='option').map(item=>item.props.value),
+    ['', 'hermes:real','manual:saved']);
+  chooser.props.onChange({target:{value:'hermes:real'}});
+  nodes(view.render()).find(node=>node.type==='form').props.onSubmit({preventDefault(){}});
+  await view.flush();
+  assert.equal(JSON.stringify(requests[0]),JSON.stringify({
+    session_id:'chat-a',mode:'named',label:'同名資料夾',group:'hermes:real',select:true
+  }));
 });
 
 test('mobile project dialog reclassifies a saved chat and opens it through its own profile',async()=>{

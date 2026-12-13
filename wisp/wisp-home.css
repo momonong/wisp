@@ -155,3 +155,32 @@ body.wisp-in-chat section[aria-label="目標確認"] summary {padding-block:4px}
   #wisp-home .wisp-catalogue-meta {column-gap:12px; font-size:13px}
   #wisp-home [data-archive] .wisp-wide {display:none}
 }
+
+#wisp-home .wisp-home-actions, #wisp-home .wisp-home-nav {
+  display:flex; align-items:center; flex-wrap:wrap; gap:4px 16px;
+}
+#wisp-home .wisp-home-nav {position:relative; border-bottom:1px solid var(--w-rule); margin-top:12px}
+#wisp-home [data-view] {border-bottom:2px solid transparent}
+#wisp-home [data-view][aria-pressed=true] {border-color:var(--w-signal); font-weight:650}
+#wisp-home [data-projects] [role=status] {color:var(--w-muted); margin:0}
+#wisp-home [data-home-error] {margin:8px 0; color:light-dark(#8a351e,#ffb7a4)}
+#wisp-home [data-projects] .wisp-catalogue-meta {justify-content:flex-start}
+#wisp-home [data-projects] .wisp-catalogue-meta button:hover {text-decoration:underline}
+#wisp-home .wisp-project-list li button {grid-template-columns:12px minmax(0,1fr) 12px}
+#wisp-home .wisp-project-folder button::before {
+  background:var(--w-muted); border:none; width:13px; height:11px;
+  clip-path:polygon(0 0,43% 0,60% 25%,100% 25%,100% 100%,0 100%);
+}
+#wisp-home .wisp-project-caption {display:grid; gap:2px; min-width:0}
+#wisp-home .wisp-task-title, #wisp-home .wisp-project-caption > span {
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+#wisp-home .wisp-project-caption .wisp-project-summary {color:var(--w-muted); font-size:14px; font-weight:400}
+#wisp-home [data-project-form]:not([hidden]) {display:flex; flex-wrap:wrap; align-items:end; gap:8px 16px; margin-bottom:12px}
+#wisp-home [data-project-form] label {display:grid; gap:4px; flex:1 1 13rem; font-size:14px}
+#wisp-home [data-project-form] input {
+  color:inherit; background:var(--w-panel); border:1px solid var(--w-rule); min-height:44px;
+  width:100%; border-radius:6px; padding:8px; font:inherit;
+}
+#wisp-home [data-project-form] button {padding-inline:8px}
+#wisp-home [data-project-form] button[type=submit] {background:var(--w-ink); color:var(--w-paper); border-radius:6px}

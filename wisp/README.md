@@ -22,7 +22,9 @@ Wisp 回報先說目前可用的成果、會影響使用的限制與要你操作
 
 ## 專案對話與手機連線
 
-在輸入區旁點「專案」，可以展開專案和未分類對話，並打開原對話。Hermes 已納管工作區的對話依原生 Projects 分組。以前指定的手動標籤仍可顯示、搜尋和編輯，其餘對話沿用原分類。Wisp 編輯標籤只改分類，變更 Hermes 工作目錄請使用 Hermes 原生操作。
+原生桌面與 Android 預設開啟「專案」。選擇專案可瀏覽或新增對話，「未分類」保留尚未歸檔的對話；「已封存對話」有獨立入口。兩端讀取同一個 profile 的 Hermes 專案、Wisp 分類與對話摘要。變更 Wisp 分類會移動對話在清單中的位置。任務卡和案件待辦可從「我的任務」開啟。
+
+對話清單顯示短標題和一句摘要。第一個目標清楚後，Wisp 可在原對話中保存這份整理。尚在討論時顯示暫定主題，已有手動名稱的對話會保留原名。舊對話優先取用保存的摘要、已確認的 Goal 或可辨識的使用者決定。
 
 Android 可安裝 [Wisp APK 預覽版](android/README.md)，iPad 用 Safari 開既有 HTTPS Wisp 入口。兩者使用服務端原有的對話、任務卡與登入。遠端主機需更新並啟用 Wisp Core，才會顯示「專案」。
 
@@ -99,7 +101,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command '& (Join-Path $env:TE
 python -B wisp/examples/windows-wsl/build-desktop.py --engine "$env:LOCALAPPDATA/Wisp/engine-source" --output "$env:LOCALAPPDATA/Wisp/desktop-wsl-client/wisp-native"
 ```
 
-使用新版本的 `launch-wsl-desktop.ps1` 取代已備份的同名路由腳本。原本的 Git Bash `wisp` 會開啟 Wisp 的「我的任務」首頁。它仍連到同一個 WSL2 gateway，Windows 工作列使用 `org.momonong.wisp` 與 Wisp 圖示。這條入口的首頁從本機 WSL2 以唯讀方式取得任務，使用 WSL2 現有的 Node 22.19 以上版本。
+使用新版本的 `launch-wsl-desktop.ps1` 取代已備份的同名路由腳本。原本的 Git Bash `wisp` 會開啟 Wisp 的「專案」首頁。它仍連到同一個 WSL2 gateway，Windows 工作列使用 `org.momonong.wisp` 與 Wisp 圖示。這條入口的首頁從本機 WSL2 以唯讀方式取得任務，使用 WSL2 現有的 Node 22.19 以上版本。
 
 ### Windows 第一次使用與接續
 
@@ -137,7 +139,7 @@ bash "$(cygpath -u "$LOCALAPPDATA")/Wisp/bin/wisp" doctor
 
 ### Ubuntu 桌面入口
 
-在已設定桌面引擎的 4090，點選 Wisp 圖示或輸入 `wisp` 會開啟 Wisp 獨立桌面應用程式。首頁的「我的任務」讀取正式 profile 的任務卡，點選有聊天紀錄的卡片即可在同一視窗接續原對話。「進入對話」開啟本機對話介面，下方的「我的任務」可回首頁。Wisp 沿用 Hermes 的原生對話元件，另有自己的視窗身分與桌面偏好。`wisp webapp` 仍可明確開啟網頁入口。
+在已設定桌面引擎的 4090，點選 Wisp 圖示或輸入 `wisp` 會開啟 Wisp 獨立桌面應用程式。「專案」首頁提供對話分類，「我的任務」讀取正式 profile 的任務卡，點選有聊天紀錄的卡片即可在同一視窗接續原對話。「進入對話」開啟本機對話介面，下方的「我的任務」可回首頁。Wisp 沿用 Hermes 的原生對話元件，另有自己的視窗身分與桌面偏好。`wisp webapp` 仍可明確開啟網頁入口。
 
 4090 本機服務使用獨立 profile 和回環介面。可用 `systemctl --user status wisp-gateway.service` 檢查服務，並用 `wisp doctor --json` 核對六項狀態。[4090 本機服務交接](../docs/handoffs/wisp-v7-daily-launch-4090.md#4090-正式版)
 

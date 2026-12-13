@@ -1,7 +1,11 @@
 """Project labels for existing conversations in the authenticated Wisp profile."""
 
-from contextlib import contextmanager
-from pathlib import PurePosixPath, PureWindowsPath
+from contextlib import closing, contextmanager
+from hashlib import sha256
+import os
+import re
+import time
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import sqlite3
 from typing import Literal
 import unicodedata
@@ -62,11 +66,84 @@ def session_db(store):
         db.close()
 
 
-def describe(store, rows):
+def native_directory(store, rows):
+    """Apply the installed Hermes ownership rules to this profile and this page only."""
+    try:
+        from hermes_cli import projects_db
+        from tui_gateway import git_probe, project_tree
+    except ImportError:
+        # Hermes versions predating Projects still use Wisp labels and saved repository paths.
+        return {}, {}
+    profile = store.root.parent.parent
+    path = profile / 'projects.db'
+    projects = []
+    if path.is_symlink():
+        raise ValueError('PROJECT_STORE_UNAVAILABLE')
+    if path.is_file():
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            projects = [p.to_dict() for p in projects_db.list_projects(db)]
+
+    home = Path.home()
+    excluded = {home, home.parent, profile, Path('/'), Path('/home'), Path('/Users')}
+    def junk_cwd(value):
+        return Path(value).resolve() in excluded or sensitive_component(Path(value).name)
+    def junk_root(value):
+        return junk_cwd(value) or Path(value).resolve().is_relative_to(profile)
+
+    tree = project_tree.build_tree(projects, rows, [], git_probe.resolve, preview_limit=0,
+                                   is_junk_root=junk_root, is_junk_cwd=junk_cwd, exists=os.path.isdir)
+    owners, folders = {}, {}
+    for item in tree['projects']:
+        if item.get('isNoProject'):
+            continue
+        # An auto-project's native ID can be an absolute path. Keep it server-side.
+        group = 'hermes:' + sha256(item['id'].encode()).hexdigest()
+        label = item['label']
+        if item.get('isAuto'):
+            # Native disambiguation may prefix colliding names with parent components.
+            parts = label.split('/')
+            label = ' › '.join(parts) if all(part and not sensitive_component(part) for part in parts) else None
+        if not label:
+            continue
+        folders[group] = label
+        for sid in item['sessionIds']:
+            owners[sid] = group
+    return owners, folders
+
+
+def apply_choice(conn, key, label, group):
+    conn.execute('INSERT INTO conversation_projects VALUES (?,?) ON CONFLICT(session) '
+                 'DO UPDATE SET label=excluded.label', (key, label))
+    conn.execute('INSERT INTO conversation_project_choices VALUES (?,?) ON CONFLICT(session) '
+                 'DO UPDATE SET group_id=excluded.group_id', (key, group))
+
+
+def materialize(store, rows):
+    # A new Hermes desktop session is lazy. Listing the real session consumes its reservation.
+    keys = {sid: lineage(row)[0] for row in rows for sid in lineage(row)}
+    if not keys:
+        return
+    with store.connection(immediate=False) as conn:
+        pending = [sid for (sid,) in conn.execute('SELECT session FROM conversation_project_reservations')
+                   if sid in keys]
+    if pending:
+        with store.connection() as conn:
+            for sid in pending:
+                item = conn.execute('SELECT label, group_id FROM conversation_project_reservations WHERE session=?',
+                                    (sid,)).fetchone()
+                if item:
+                    apply_choice(conn, keys[sid], *item)
+                    conn.execute('DELETE FROM conversation_project_reservations WHERE session=?', (sid,))
+
+
+def describe(store, rows, native=None):
     if not rows:
         return []
     ids = list(dict.fromkeys(session for row in rows for session in lineage(row)))
-    manual, workspace, repos = {}, {}, {}
+    owners, folders = native if native is not None else native_directory(store, rows)
+    materialize(store, rows)
+    manual, choices, workspace, repos = {}, {}, {}, {}
     with store.connection(immediate=False) as conn:
         has_picker = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
                                   "AND name='workspace_selection'").fetchone()
@@ -74,6 +151,7 @@ def describe(store, rows):
             chunk = ids[start:start + 500]
             keys = ','.join('?' for _ in chunk)
             manual.update(conn.execute(f'SELECT session,label FROM conversation_projects WHERE session IN ({keys})', chunk))
+            choices.update(conn.execute(f'SELECT session,group_id FROM conversation_project_choices WHERE session IN ({keys})', chunk))
             if has_picker:
                 workspace.update(conn.execute("SELECT session,json_extract(body,'$.primary') FROM workspace_selection "
                                               f'WHERE session IN ({keys})', chunk))
@@ -86,7 +164,16 @@ def describe(store, rows):
     for row in rows:
         segments = lineage(row)
         key = segments[0]
-        if key in manual:
+        native_group = next((owners[sid] for sid in reversed(segments) if sid in owners), None)
+        legacy = None
+        if key in choices:
+            label = folders.get(choices[key], manual.get(key))
+            source = 'selected'
+        elif native_group:
+            label, source = folders[native_group], 'hermes'
+            if key in manual:
+                legacy = manual[key] or '未分類'
+        elif key in manual:
             label, source = manual[key], 'manual'
         else:
             recent = [row['id'], *reversed(segments)]
@@ -94,8 +181,11 @@ def describe(store, rows):
                      + [row.get('git_repo_root')])
             label = next((name for path in paths if (name := workspace_label(path))), None)
             source = 'workspace' if label else 'unfiled'
+        group = choices[key] if key in choices else native_group or (label.casefold() if label else None)
         entries.append({'id': row['id'], 'key': key, 'title': (row.get('title') or '').strip()[:240],
-                        'project': label, 'group': label.casefold() if label else None, 'source': source})
+                        'project': label, 'group': group, 'source': source, 'legacyLabel': legacy, 'project_schema': 2})
+    from .conversation_briefs import enrich
+    enrich(store, rows, entries)
     return entries
 
 
@@ -104,6 +194,9 @@ class Assignment(BaseModel):
     session_id: str = Field(min_length=1, max_length=256)
     mode: Literal['named', 'unfiled', 'workspace']
     label: str | None = Field(default=None, max_length=MAX_LABEL)
+    group: str | None = Field(default=None, min_length=1, max_length=256)
+    select: bool = False
+    pending: bool = False
 
 
 def mount(router, get_store):
@@ -116,28 +209,44 @@ def mount(router, get_store):
                 rows = conn.execute("""SELECT id, session, substr(json_extract(body, '$.objective'), 1, 240),
                         coalesce(json_extract(body, '$.integration.status'), json_extract(body, '$.status'))
                     FROM tasks ORDER BY rowid DESC LIMIT ? OFFSET ?""", (limit + 1, offset)).fetchall()
-            return {'items': [dict(zip(('objective_id', 'session_id', 'objective', 'status'), row))
-                              for row in rows[:limit]],
-                    'next_offset': offset + limit if len(rows) > limit else None}
+            from .conversation_briefs import compact_heading
+            items = [dict(zip(('objective_id', 'session_id', 'objective', 'status'), row)) for row in rows[:limit]]
+            for item in items:
+                item['title'] = compact_heading(item['objective'] or '') or '任務卡'
+            return {'items': items, 'next_offset': offset + limit if len(rows) > limit else None}
         except (sqlite3.Error, OSError, ValueError):
             raise HTTPException(503, 'TASK_STORE_UNAVAILABLE') from None
 
     @router.get('/conversation-projects')
-    def list_projects(focused: str | None = Query(default=None, min_length=1, max_length=256),
+    def list_projects(archived: bool = False, focused: str | None = Query(default=None, min_length=1, max_length=256),
                       offset: int = Query(default=0, ge=0), limit: int = Query(default=50, ge=1, le=100)):
         try:
             store = get_store()
             with session_db(store) as db:
-                if db is None:
-                    return {'items': [], 'focused': None, 'next_offset': None}
-                rows = db.list_sessions_rich(limit=limit + 1, offset=offset, compact_rows=True,
-                                             order_by_last_active=True, exclude_sources=['cron'])
+                rows = [] if db is None else db.list_sessions_rich(
+                    archived_only=archived, include_archived=archived, limit=limit + 1, offset=offset,
+                    compact_rows=True, order_by_last_active=True, exclude_sources=['cron'])
                 page = rows[:limit]
                 current = next((row for row in page if focused in lineage(row)), None)
-                if focused and current is None:
+                if focused and current is None and db is not None:
                     current = find_conversation(db, focused)
-            items = describe(store, page + ([current] if current is not None else []))
-            return {'items': items[:len(page)], 'focused': items[-1] if current is not None else None,
+            combined = page + ([current] if current is not None else [])
+            native = native_directory(store, combined)
+            items = describe(store, combined, native)
+            # Manually named projects remain reachable even if their chats are on a later page.
+            with store.connection(immediate=False) as conn:
+                labels = conn.execute('SELECT DISTINCT p.label,c.group_id FROM conversation_projects p '
+                                      'LEFT JOIN conversation_project_choices c ON c.session=p.session '
+                                      'WHERE p.label IS NOT NULL UNION SELECT label,group_id '
+                                      'FROM conversation_project_reservations WHERE label IS NOT NULL').fetchall()
+            folders = dict(native[1])
+            for label, group in labels:
+                folders.setdefault(group or label.casefold(), label)
+            for item in items:
+                if item['group'] is not None:
+                    folders[item['group']] = item['project']
+            return {'projects': [{'group':g, 'project':label} for g, label in folders.items()],
+                    'project_schema': 2, 'items': items[:len(page)], 'focused': items[-1] if current is not None else None,
                     'next_offset': offset + limit if len(rows) > limit else None}
         except (sqlite3.Error, OSError, ValueError):
             raise HTTPException(503, 'CONVERSATION_STORE_UNAVAILABLE') from None
@@ -148,19 +257,60 @@ def mount(router, get_store):
             if (body.mode == 'named') != (body.label is not None):
                 raise ValueError('PROJECT_LABEL_INVALID')
             label = project_label(body.label) if body.label is not None else None
+            if body.group is not None and (not body.select or body.mode != 'named'):
+                raise ValueError('PROJECT_GROUP_INVALID')
+            if body.pending and (not body.select or body.mode == 'workspace'):
+                raise ValueError('PROJECT_RESERVATION_INVALID')
+            group = body.group if body.group is not None else (label.casefold() if label else None)
+            if body.group and body.group != label.casefold() and not re.fullmatch(r'hermes:[0-9a-f]{64}', body.group):
+                raise ValueError('PROJECT_GROUP_INVALID')
         except ValueError:
             raise HTTPException(422, 'PROJECT_LABEL_INVALID') from None
         try:
             store = get_store()
             with session_db(store) as db:
                 row = find_conversation(db, body.session_id) if db is not None else None
+                if row is None and db is not None and body.pending:
+                    saved = db.get_session(body.session_id)
+                    if saved and (saved.get('source') == 'cron' or saved.get('hidden') or saved.get('parent_session_id')):
+                        raise HTTPException(404, 'CONVERSATION_NOT_FOUND')
+                    row = saved
             if row is None:
-                raise HTTPException(404, 'CONVERSATION_NOT_FOUND')
+                if not body.pending or not re.fullmatch(r'\d{8}_\d{6}_[a-f0-9]{6,8}', body.session_id):
+                    raise HTTPException(404, 'CONVERSATION_NOT_FOUND')
+                with store.connection() as conn:
+                    # Only a bounded set of local folder preferences can be reserved. No session is created or exposed.
+                    now = time.time()
+                    if conn.execute('SELECT count(*) FROM conversation_project_reservations').fetchone()[0] >= 256:
+                        # Discard only abandoned reservations; retain assignments for chats that materialized
+                        # without the user revisiting the project directory.
+                        stale = conn.execute('SELECT session,label,group_id FROM conversation_project_reservations '
+                                             'WHERE created_at < ?', (now - 7 * 86400,)).fetchall()
+                        with session_db(store) as db:
+                            for reserved, saved_label, saved_group in stale:
+                                if db is not None and db.get_session(reserved) is not None:
+                                    apply_choice(conn, reserved, saved_label, saved_group)
+                                conn.execute('DELETE FROM conversation_project_reservations WHERE session=?', (reserved,))
+                    if conn.execute('SELECT count(*) FROM conversation_project_reservations').fetchone()[0] >= 256:
+                        existing = conn.execute('SELECT 1 FROM conversation_project_reservations WHERE session=?',
+                                                (body.session_id,)).fetchone()
+                        if not existing:
+                            raise HTTPException(409, 'TOO_MANY_PENDING_CONVERSATIONS')
+                    conn.execute('INSERT INTO conversation_project_reservations VALUES (?,?,?,?) '
+                                 'ON CONFLICT(session) DO UPDATE SET label=excluded.label,group_id=excluded.group_id',
+                                 (body.session_id,label,group,now))
+                return {'id':body.session_id,'key':body.session_id,'project':label,'group':group,'pending':True}
+
             key = lineage(row)[0]
             with store.connection() as conn:
+                conn.executemany('DELETE FROM conversation_project_reservations WHERE session=?', [(sid,) for sid in lineage(row)])
                 if body.mode == 'workspace':
+                    conn.execute('DELETE FROM conversation_project_choices WHERE session=?', (key,))
                     conn.execute('DELETE FROM conversation_projects WHERE session=?', (key,))
+                elif body.select:
+                    apply_choice(conn, key, label, group)
                 else:
+                    conn.execute('DELETE FROM conversation_project_choices WHERE session=?', (key,))
                     conn.execute('INSERT INTO conversation_projects VALUES (?,?) ON CONFLICT(session) '
                                  'DO UPDATE SET label=excluded.label', (key, label))
             return describe(store, [row])[0]

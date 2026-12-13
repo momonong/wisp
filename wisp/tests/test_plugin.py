@@ -49,7 +49,7 @@ class PluginTests(unittest.TestCase):
             def register_middleware(self,*a,**kw): pass
             def register_system_prompt_section(self,*a,**kw): pass
         ctx=Context(); wisp_test_core.register(ctx)
-        self.assertEqual({t['name'] for t in ctx.tools},{'wisp_propose','wisp_status','wisp_gmail','wisp_agy_handoff'})
+        self.assertEqual({t['name'] for t in ctx.tools},{'wisp_propose','wisp_status','wisp_gmail','wisp_agy_handoff','wisp_conversation_brief'})
         self.assertTrue(all('approve' not in t['schema']['parameters'].get('properties',{}) for t in ctx.tools))
         gmail=next(t for t in ctx.tools if t['name']=='wisp_gmail')
         self.assertEqual(set(gmail['schema']['parameters']['properties']['action']['enum']), {'status','search','read','draft','case_status','case_draft'})

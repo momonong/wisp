@@ -24,7 +24,7 @@ function render() {
   const workbench = document.getElementById('root')
   const controls = document.createElement('footer')
   controls.id = 'wisp-controls'
-  controls.innerHTML = '<button type="button"><img src="../assets/icon.png" width="26" height="26" alt=""><strong>Wisp</strong>我的任務</button>'
+  controls.innerHTML = '<button type="button"><img src="../assets/icon.png" width="26" height="26" alt=""><strong>Wisp</strong>返回首頁</button>'
   const home = document.createElement('main')
   home.id = 'wisp-home'
   home.setAttribute('lang', 'zh-Hant')
@@ -38,20 +38,74 @@ function render() {
         <div class="wisp-guest" aria-hidden="true"><img src="../assets/icon.png" alt="" width="160" height="160"></div>
       </div>
     </header>
-    <section><div class="wisp-heading"><h1 tabindex="-1">我的任務</h1>
-    <button type="button" data-enter><svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3 3h14v11H9l-5 4v-4H3zM6 7h8M6 10h5"/></svg>進入對話</button></div>
-    <div class="wisp-catalogue-meta">
-      <p role="status" aria-live="polite"></p>
-      <button type="button" data-focus hidden aria-pressed="false">待我處理</button>
-      <details data-case-notices hidden><summary><span role="status"></span></summary>
-        <ul aria-label="案件待辦"></ul></details>
-      <button type="button" data-archive hidden></button>
-    </div>
-    <ul aria-label="任務卡"></ul></section></div>`
+    <section>
+      <div class="wisp-heading"><h1 tabindex="-1">專案</h1>
+        <div class="wisp-home-actions">
+          <button type="button" data-enter>進入對話</button>
+          <button type="button" data-settings>設定</button>
+        </div>
+      </div>
+      <nav aria-label="Wisp 首頁" class="wisp-home-nav">
+        <button type="button" data-view="projects" aria-pressed="true">專案</button>
+        <button type="button" data-view="tasks" aria-pressed="false">我的任務</button>
+        <details data-case-notices hidden><summary><span role="status"></span></summary>
+          <ul aria-label="案件待辦"></ul></details>
+      </nav>
+      <p data-home-error role="alert" hidden></p>
+      <div data-projects>
+        <div class="wisp-catalogue-meta">
+          <button type="button" data-folders hidden>返回專案列表</button>
+          <button type="button" data-archived-chats aria-pressed="false">已封存對話</button>
+          <button type="button" data-new-chat>新對話</button>
+          <button type="button" data-new-project>新增專案對話</button>
+        </div>
+        <form data-project-form hidden>
+          <label>專案名稱 <input name="project" maxlength="80" required></label>
+          <button type="submit">建立對話</button>
+          <button type="button" data-cancel>取消</button>
+        </form>
+        <p role="status" aria-live="polite"></p>
+        <ul class="wisp-project-list" aria-label="專案資料夾"></ul>
+        <button type="button" data-more hidden>載入更多對話</button>
+        <button type="button" data-retry hidden>重新讀取</button>
+      </div>
+      <div data-tasks hidden>
+        <div class="wisp-catalogue-meta">
+          <p role="status" aria-live="polite"></p>
+          <button type="button" data-focus hidden aria-pressed="false">待我處理</button>
+          <button type="button" data-archive hidden></button>
+        </div>
+        <ul aria-label="任務卡"></ul>
+      </div>
+    </section></div>`
   document.body.append(controls, home)
-  const status = home.querySelector('.wisp-catalogue-meta [role=status]')
-  const list = home.querySelector('ul[aria-label="任務卡"]')
-  const launch = home.querySelector('.wisp-heading button')
+  const heading = home.querySelector('h1')
+  const taskPanel = home.querySelector('[data-tasks]')
+  const status = taskPanel.querySelector('[role=status]')
+  const list = taskPanel.querySelector('ul')
+  const launch = home.querySelector('[data-enter]')
+  const settings = home.querySelector('[data-settings]')
+  const projectPanel = home.querySelector('[data-projects]')
+  const projectStatus = projectPanel.querySelector('[role=status]')
+  const projectList = projectPanel.querySelector('ul')
+  const homeError = home.querySelector('[data-home-error]')
+  const foldersButton = projectPanel.querySelector('[data-folders]')
+  const archivedChats = projectPanel.querySelector('[data-archived-chats]')
+  const newChat = projectPanel.querySelector('[data-new-chat]')
+  const newProject = projectPanel.querySelector('[data-new-project]')
+  const form = projectPanel.querySelector('form')
+  const more = projectPanel.querySelector('[data-more]')
+  const retry = projectPanel.querySelector('[data-retry]')
+  let view = 'projects'
+  let projectScope
+  let folder = null
+  let archivedProjects = false
+  let projectRows = []
+  let projectFolders = []
+  let nextPage = null
+  let projectLoad = 0
+  let projectReadPending = false
+  let actionPending = false
   const notices = home.querySelector('[data-case-notices]')
   const noticeList = notices.querySelector('ul')
   const noticeCount = notices.querySelector('[role=status]')
@@ -78,6 +132,8 @@ function render() {
 
   function chat(session) {
     ++generation
+    ++projectLoad
+    projectReadPending = false
     notices.open = false
     home.hidden = true
     workbench.inert = false
@@ -92,7 +148,9 @@ function render() {
     const action = document.createElement('button')
     action.type = 'button'
     const title = document.createElement('span')
-    title.textContent = task.title || '未命名任務'
+    title.className = 'wisp-task-title'
+    title.textContent = projectRows.find(row => row.id === task.session || row.key === task.session)?.title ||
+      task.title || '未命名任務'
     const state = document.createElement('small')
     state.textContent = notice && Number.isFinite(task.noticeAt)
       ? noticeDates.format(new Date(task.noticeAt * 1000))
@@ -148,7 +206,7 @@ function render() {
     if (archivedView) archive.textContent = '返回未封存任務'
     else archive.replaceChildren(prefix, '已封存 ' + archivedCount)
     archive.setAttribute('aria-expanded', String(archivedView))
-    home.querySelector('h1').textContent = archivedView ? '已封存任務' : '我的任務'
+    if (view === 'tasks') heading.textContent = archivedView ? '已封存任務' : '我的任務'
     status.textContent = visible.length ? visible.length + (pendingOnly ? ' 張待處理' : ' 張任務卡') : '尚無未封存任務，可從對話開始交辦。'
     list.replaceChildren(...visible.map(task => cardRow(task)))
   }
@@ -161,22 +219,160 @@ function render() {
     renderList()
   }
 
-  async function show() {
-    pendingOnly = false
-    archivedView = false
-    attention.hidden = true
-    archive.hidden = true
-    home.querySelector('h1').textContent = '我的任務'
+  function setError(message = '') {
+    homeError.textContent = message
+    homeError.hidden = !message
+  }
+
+  function projectRow({label, summary, isFolder, onClick}) {
+    const row = document.createElement('li')
+    const action = document.createElement('button')
+    const caption = document.createElement('span')
+    const title = document.createElement('span')
+    title.textContent = label
+    caption.className = 'wisp-project-caption'
+    caption.append(title)
+    if (summary) {
+      const detail = document.createElement('span')
+      detail.className = 'wisp-project-summary'
+      detail.textContent = summary
+      caption.append(detail)
+    }
+    row.className = isFolder ? 'wisp-project-folder' : 'wisp-project-chat'
+    action.type = 'button'
+    action.onclick = onClick
+    action.append(caption)
+    row.append(action)
+    return row
+  }
+
+  function renderProjects() {
+    if (view !== 'projects') return
+    heading.textContent = folder?.project || (archivedProjects ? '已封存對話' : '專案')
+    foldersButton.hidden = !folder
+    archivedChats.hidden = Boolean(folder)
+    archivedChats.textContent = archivedProjects ? '返回未封存對話' : '已封存對話'
+    archivedChats.setAttribute('aria-pressed', String(archivedProjects))
+    newChat.hidden = archivedProjects
+    newProject.hidden = archivedProjects || Boolean(folder)
+    projectList.setAttribute('aria-label', folder ? `${folder.project}的對話` : '專案資料夾')
+    const groups = new Map(projectFolders.map(row => [row.group, row]))
+    for (const row of projectRows) {
+      if (!groups.has(row.group)) groups.set(row.group, {group:row.group,project:row.project || '未分類'})
+    }
+    const rows = folder ? projectRows.filter(row => row.group === folder.group) : [...groups.values()]
+      .sort((left, right) => Number(left.group === null) - Number(right.group === null))
+    projectList.replaceChildren(...rows.map(row => projectRow(folder ? {
+      label:row.title || '未命名對話', summary:row.summary,
+      onClick:() => openFromProjects(bridge => bridge.open(projectScope, row.id), '無法開啟對話，請重新讀取後重試。')
+    } : {label:row.project,isFolder:true,onClick:() => selectFolder(row)})))
+    if (projectReadPending) projectStatus.textContent = '正在讀取專案對話…'
+    else if (retry.hidden) projectStatus.textContent = rows.length ? '' : nextPage !== null ?
+      '可載入更多對話。' : folder ? '這個專案還沒有對話。' : '目前沒有對話。'
+    more.hidden = nextPage === null
+    more.disabled = projectReadPending
+  }
+
+  function selectFolder(value) {
+    folder = value
+    form.hidden = true
+    setError()
+    renderProjects()
+    heading.focus({preventScroll:true})
+  }
+
+  async function loadProjects(offset = 0) {
+    if (projectReadPending || home.hidden || view !== 'projects') return
+    const bridge = window.wispHomeProjects
+    retry.hidden = true
+    if (!bridge) {
+      projectRows = []
+      projectFolders = []
+      nextPage = null
+      renderProjects()
+      projectStatus.textContent = '正在連接 Wisp 專案…'
+      return
+    }
+    const scope = bridge.scope()
+    if (projectScope !== scope) {
+      if (projectScope !== undefined) folder = null
+      projectScope = scope
+      projectRows = []
+      projectFolders = []
+      nextPage = null
+      offset = 0
+    }
+    const current = ++projectLoad
+    projectReadPending = true
+    renderProjects()
+    try {
+      const page = await bridge.list(scope, offset, archivedProjects)
+      if (projectLoad !== current) return
+      const loaded = new Map((offset ? projectRows : []).map(row => [row.key,row]))
+      for (const row of page.items) loaded.set(row.key, row)
+      projectRows = [...loaded.values()]
+      const folders = new Map((offset ? projectFolders : []).map(row => [row.group,row]))
+      for (const row of page.projects ?? []) folders.set(row.group, row)
+      projectFolders = [...folders.values()]
+      nextPage = page.next_offset ?? null
+    } catch {
+      if (projectLoad !== current) return
+      retry.hidden = false
+      retry.onclick = () => loadProjects(offset)
+      projectStatus.textContent = '暫時無法讀取專案對話。'
+    } finally {
+      if (projectLoad === current) {
+        projectReadPending = false
+        renderProjects()
+        if (more.hidden && document.activeElement === more) heading.focus({preventScroll:true})
+      }
+    }
+  }
+
+  function projectBridgeChanged() {
+    if (home.hidden || view !== 'projects') return
+    ++projectLoad
+    projectReadPending = false
+    loadProjects()
+    if (!window.wispHomeProjects) {
+      clearTimeout(bridgeTimer)
+      bridgeTimer = setTimeout(() => {
+        if (window.wispHomeProjects || view !== 'projects' || home.hidden) return
+        retry.hidden = false
+        retry.onclick = projectBridgeChanged
+        projectStatus.textContent = 'Wisp 專案暫時無法連線。可從對話開啟 Wisp 工作區。'
+      }, 5000)
+    }
+  }
+  let bridgeTimer
+
+  async function openFromProjects(run, error) {
+    if (actionPending) return
+    const bridge = window.wispHomeProjects
+    setError()
+    if (!bridge) {
+      setError('Wisp 專案暫時無法連線。')
+      return
+    }
+    actionPending = true
+    try {
+      await run(bridge)
+      chat(null)
+      form.reset()
+      form.hidden = true
+    } catch {
+      setError(error)
+    } finally {
+      actionPending = false
+    }
+  }
+
+  async function loadTasks() {
     const current = ++generation
-    catalogue = []
-    renderNotices(catalogue)
-    document.body.classList.remove('wisp-in-chat')
-    controls.hidden = true
-    workbench.inert = true
-    home.hidden = false
-    home.querySelector('h1').focus({preventScroll:true})
     status.textContent = '正在讀取任務…'
     list.replaceChildren()
+    attention.hidden = true
+    archive.hidden = true
     try {
       const tasks = await window.wispDesktop.tasks()
       if (current !== generation) return
@@ -186,11 +382,31 @@ function render() {
     } catch {
       if (current !== generation) return
       status.textContent = '暫時無法讀取任務。'
-      const retry = document.createElement('button')
-      retry.textContent = '重新讀取'
-      retry.onclick = show
-      status.append(' ', retry)
+      const retryButton = document.createElement('button')
+      retryButton.type = 'button'
+      retryButton.textContent = '重新讀取'
+      retryButton.onclick = loadTasks
+      status.append(' ', retryButton)
     }
+  }
+
+  function changeView(value, focus = true) {
+    view = value
+    document.body.classList.remove('wisp-in-chat')
+    controls.hidden = true
+    workbench.inert = true
+    home.hidden = false
+    projectPanel.hidden = view !== 'projects'
+    taskPanel.hidden = view !== 'tasks'
+    for (const button of home.querySelectorAll('[data-view]'))
+      button.setAttribute('aria-pressed', String(button.dataset.view === view))
+    setError()
+    if (view === 'projects') projectBridgeChanged()
+    else {
+      heading.textContent = archivedView ? '已封存任務' : '我的任務'
+      loadTasks()
+    }
+    if (focus) heading.focus({preventScroll:true})
   }
   async function refresh() {
     if (listing || home.hidden || document.hidden) return
@@ -201,7 +417,7 @@ function render() {
       if (current !== generation) return
       renderNotices(tasks)
       const focus = document.activeElement
-      if (list.contains(focus) || JSON.stringify(tasks) === JSON.stringify(catalogue)) return
+      if (view !== 'tasks' || list.contains(focus) || JSON.stringify(tasks) === JSON.stringify(catalogue)) return
       catalogue = tasks
       renderList()
     } catch {
@@ -210,8 +426,51 @@ function render() {
       listing = false
     }
   }
-  window.setInterval(refresh, 15000)
-  back.onclick = show
+  const create = target => openFromProjects(bridge => bridge.create(projectScope, target),
+    '無法完成新對話。請檢查專案名稱後重試。')
+  for (const button of home.querySelectorAll('[data-view]'))
+    button.onclick = () => changeView(button.dataset.view)
+  window.addEventListener('wisp-home-projects-change', projectBridgeChanged)
+  foldersButton.onclick = () => selectFolder(null)
+  archivedChats.onclick = () => {
+    archivedProjects = !archivedProjects
+    projectRows = []
+    projectFolders = []
+    nextPage = null
+    projectBridgeChanged()
+    heading.focus({preventScroll:true})
+  }
+  more.onclick = () => loadProjects(nextPage)
+  newChat.onclick = () => create(folder)
+  newProject.onclick = () => {
+    form.hidden = false
+    form.elements.project.focus()
+  }
+  form.querySelector('[data-cancel]').onclick = () => {
+    form.hidden = true
+    form.reset()
+    newProject.focus()
+  }
+  form.onsubmit = event => {
+    event.preventDefault()
+    const project = form.elements.project.value.trim()
+    if (project) create({project})
+  }
+  settings.onclick = () => {
+    if (window.wispHomeProjects)
+      openFromProjects(bridge => bridge.settings(), '無法開啟設定，請重試。')
+    else {
+      location.hash = '/settings'
+      chat(null)
+    }
+  }
   launch.onclick = () => chat(null)
-  show()
+  back.onclick = () => changeView(view)
+  window.setInterval(() => {
+    refresh()
+    if (!home.hidden && view === 'projects' && window.wispHomeProjects?.scope() !== projectScope)
+      projectBridgeChanged()
+  }, 15000)
+  changeView('projects', !location.hash)
+  refresh()
 }

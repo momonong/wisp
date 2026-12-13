@@ -1726,12 +1726,100 @@ function WorkspaceEntry({ctx,openWorkspace}={}){
   return control('Wisp',open,{variant:'ghost',title:'查看這段對話的目標與任務',style:{paddingInline:'8px'}});
 }
 
-function withHermesProject(row, projects){
-  if(!row)return null;
-  const project=projects?.get(row.id)??projects?.get(row.key);
-  if(!project)return row;
-  return {...row,project:project.label,group:`hermes:${project.id}`,source:'hermes',
-    legacyLabel:row.source==='manual'?(row.project??'未分類'):null};
+async function projectPage(ctx,{offset=0,focused='',archived=false}={}){
+  const params=new URLSearchParams({offset:String(offset)});
+  if(focused)params.set('focused',focused);
+  if(archived)params.set('archived','true');
+  const result=await ctx.rest(`/conversation-projects?${params}`);
+  if(result.project_schema===2||typeof host.request!=='function')return result;
+  try{
+    const {projects}=await host.request('projects.tree',{});
+    const owners=new Map();
+    for(const project of projects){
+      if(project.isNoProject)continue;
+      for(const id of project.sessionIds??[])owners.set(id,project);
+    }
+    const describe=row=>{
+      const project=row&&(owners.get(row.id)??owners.get(row.key));
+      return project?{...row,project:project.label,group:`hermes:${project.id}`,source:'hermes',
+        legacyLabel:row.source==='manual'?(row.project??'未分類'):null}:row;
+    };
+    return {...result,items:result.items.map(describe),focused:describe(result.focused),owners};
+  }catch{
+    return result;
+  }
+}
+
+function projectAssignment(session,mode,label,group,explicit){
+  return {session_id:session,mode,
+    ...(mode==='named'?{label,...(explicit&&group?{group}:{})}:{}),
+    ...(explicit?{select:true}:{})};
+}
+
+function registerNativeProjectHome(ctx){
+  if(!window.wispDesktop||window.location.protocol!=='file:'||window.top!==window)return;
+  const check=scope=>{
+    if(scope!==caseNoticeScope())throw new Error('WISP_HOME_PROFILE_CHANGED');
+  };
+  let draft;
+  const bridge=Object.freeze({
+    scope:caseNoticeScope,
+    async list(scope,offset,archived){
+      check(scope);
+      if(!Number.isSafeInteger(offset)||offset<0)throw new Error('WISP_HOME_PAGE_INVALID');
+      const page=await projectPage(ctx,{offset,archived:archived===true});
+      check(scope);
+      return page;
+    },
+    async open(scope,session){
+      check(scope);
+      if(typeof session!=='string'||!session||session.length>256)throw new Error('WISP_HOME_SESSION_INVALID');
+      await host.openSession(session,{profile:host.state.profile.get()||undefined});
+    },
+    async create(scope,target){
+      check(scope);
+      const project=target?.project?.trim();
+      const group=target?.group;
+      const mode=group===null?'unfiled':'named';
+      if(target&&mode==='named'&&(!project||project.length>80||(group!==undefined&&typeof group!=='string')))
+        throw new Error('WISP_HOME_PROJECT_INVALID');
+      if(draft?.busy)throw new Error('WISP_HOME_CREATE_PENDING');
+      const intent=JSON.stringify([scope,mode,group,project]);
+      if(draft?.intent!==intent)draft={intent,id:crypto.randomUUID()};
+      const request=draft;
+      request.busy=true;
+      try{
+        if(!request.session){
+          const result=await host.request('session.create',{source:'desktop',idempotency_key:request.id,
+            ...(host.state.profile.get()?{profile:host.state.profile.get()}:{})});
+          if(typeof result?.stored_session_id!=='string'||!result.stored_session_id)
+            throw new Error('WISP_HOME_SESSION_INVALID');
+          request.session=result.stored_session_id;
+        }
+        check(scope);
+        if(target&&!request.assigned){
+          const body=projectAssignment(request.session,mode,project,group,true);
+          await ctx.rest('/conversation-projects',{method:'PUT',body:{...body,pending:true}});
+          request.assigned=true;
+          check(scope);
+        }
+        await bridge.open(scope,request.session);
+        if(draft===request)draft=null;
+      }finally{
+        request.busy=false;
+      }
+    },
+    settings(){
+      host.navigate('/settings');
+    }
+  });
+  window.wispHomeProjects=bridge;
+  window.dispatchEvent(new Event('wisp-home-projects-change'));
+  ctx.onDispose?.(()=>{
+    if(window.wispHomeProjects!==bridge)return;
+    delete window.wispHomeProjects;
+    window.dispatchEvent(new Event('wisp-home-projects-change'));
+  });
 }
 
 function conversationGroups(items, query){
@@ -1740,7 +1828,7 @@ function conversationGroups(items, query){
   for(const row of items){
     const title=row.title||'未命名對話';
     const project=row.project||'未分類';
-    if(search&&!`${title}\n${project}\n${row.legacyLabel??''}`.toLocaleLowerCase().includes(search))continue;
+    if(search&&![title,project,row.summary,row.legacyLabel].some(text=>text?.toLocaleLowerCase().includes(search)))continue;
     if(!groups.has(row.group))groups.set(row.group,{id:row.group,project,rows:[]});
     groups.get(row.group).rows.push({...row,title});
   }
@@ -1761,26 +1849,11 @@ function ConversationProjects({ctx}){
   const focused=sameScope(scope) ? scope.session : '';
   const isCurrent=()=>currentScope().key===scope.key;
 
-  function path(offset){
-    const params=new URLSearchParams({offset:String(offset)});
-    if(focused)params.set('focused',focused);
-    return `/conversation-projects?${params}`;
-  }
-
   useEffect(()=>{
     if(!open)return;
     let alive=true;
-    const native=typeof host.request==='function'&&(!scope.session||sameScope(scope))
-      ? Promise.resolve().then(()=>host.request('projects.tree',{})).then(result=>{
-        const owners=new Map();
-        for(const project of result.projects){
-          if(project.isNoProject)continue;
-          for(const id of project.sessionIds??[])owners.set(id,project);
-        }
-        return owners;
-      }).catch(()=>null) : Promise.resolve(null);
-    Promise.all([ctx.rest(path(0)),native]).then(([result,owners])=>{
-      if(alive&&isCurrent())setData({key:scope.key,...result,owners});
+    projectPage(ctx,{focused}).then(result=>{
+      if(alive&&isCurrent())setData({key:scope.key,...result});
     }).catch(()=>{
       if(alive&&isCurrent())setError({key:scope.key,text:'無法讀取專案對話，請重試。'});
     });
@@ -1806,23 +1879,24 @@ function ConversationProjects({ctx}){
 
   function loadMore(){
     return act(async()=>{
-      const page=await ctx.rest(path(visible.next_offset));
+      const page=await projectPage(ctx,{offset:visible.next_offset,focused});
       if(!isCurrent())return;
       const items=new Map(visible.items.map(row=>[row.key,row]));
       for(const row of page.items)items.set(row.key,row);
-      setData({key:scope.key,...page,items:[...items.values()],owners:visible.owners});
+      setData({key:scope.key,...page,items:[...items.values()]});
     },'無法載入更多對話，請重試。');
   }
 
   function save(mode){
     return act(async()=>{
-      const body={session_id:editor.row.id,mode};
-      if(mode==='named')body.label=editor.label.trim();
+      const body=projectAssignment(editor.row.id,mode,editor.label.trim(),editor.group,visible.project_schema===2);
       const row=await ctx.rest('/conversation-projects',{method:'PUT',body});
+      const updated=visible.project_schema!==2&&editor.row.source==='hermes'
+        ?{...row,project:editor.row.project,group:editor.row.group,source:'hermes',legacyLabel:row.project}:row;
       if(!isCurrent())return;
       setData(value=>value?.key!==scope.key ? value : {...value,
-        items:value.items.map(item=>item.key===row.key?row:item),
-        focused:value.focused?.key===row.key?row:value.focused});
+        items:value.items.map(item=>item.key===row.key?updated:item),
+        focused:value.focused?.key===row.key?updated:value.focused});
       setEditing(null);
     },'無法儲存專案分類，請核對名稱後重試。');
   }
@@ -1836,14 +1910,17 @@ function ConversationProjects({ctx}){
   }
 
   function edit(row){
-    setEditing({key:scope.key,row,label:row.source==='hermes'?row.legacyLabel??'':row.project||''});
+    setEditing({key:scope.key,row,label:legacyOnly(row)?row.legacyLabel??'':row.project||''});
     setError(null);
   }
 
-  const rows=(visible?.items??[]).map(row=>withHermesProject(row,visible.owners));
-  const activeProject=withHermesProject(visible?.focused,visible?.owners);
-  const groups=conversationGroups(rows,query);
-  const projects=conversationGroups(visible?.items||[],'').filter(group=>group.id!==null);
+  const legacyOnly=row=>visible?.project_schema!==2&&row.source==='hermes';
+  const activeProject=visible?.focused;
+  const groups=conversationGroups(visible?.items??[],query);
+  const projects=new Map((visible?.projects??[]).map(folder=>[folder.group,folder.project]));
+  for(const group of conversationGroups(visible?.items??[],'')){
+    if(group.id!==null&&!projects.has(group.id))projects.set(group.id,group.project);
+  }
   const inputStyle={...selectStyle,fontSize:'16px',borderRadius:'8px'};
   const contents=h('div',{style:{...scrollArea,flex:'1 1 auto'}},
     activeProject&&h('section',{style:box,'aria-label':'目前對話分類'},
@@ -1851,23 +1928,26 @@ function ConversationProjects({ctx}){
       activeProject.source==='hermes'&&h('small',{style:{...muted,display:'block'}},
         activeProject.legacyLabel?`Hermes Projects · 舊標籤 ${activeProject.legacyLabel}`:'由 Hermes Projects 分組'),
       activeProject.source==='workspace'&&h('small',{style:{...muted,display:'block'}},'沿用原 Wisp 工作區分類'),
-      control(activeProject.source==='hermes'?'編輯目前對話舊標籤':'變更目前對話分類',()=>edit(activeProject),{disabled:busy,variant:'ghost'})),
+      control(legacyOnly(activeProject)?'編輯目前對話舊標籤':'變更目前對話分類',()=>edit(activeProject),{disabled:busy,variant:'ghost'})),
     editor&&h('form',{style:box,onSubmit:event=>{event.preventDefault();if(!busy&&editor.label.trim())save('named');}},
       h('strong',null,editor.row.title||'未命名對話'),
-      projects.length>0&&h('label',{style:{display:'block'}},'選擇已有專案',
-        h('select',{style:inputStyle,value:'',disabled:busy,onChange:event=>setEditing({...editor,label:event.target.value})},
-          h('option',{value:''},'選擇專案'),...projects.map(group=>h('option',{key:group.id,value:group.project},group.project)))),
-      h('label',{style:{display:'block'}},editor.row.source==='hermes'?'舊標籤':'專案名稱',
+      projects.size>0&&h('label',{style:{display:'block'}},'選擇已有專案',
+        h('select',{style:inputStyle,value:editor.group??'',disabled:busy,onChange:event=>{
+          const group=event.target.value;
+          setEditing({...editor,group,label:projects.get(group)??editor.label});
+        }},
+          h('option',{value:''},'選擇專案'),...[...projects].map(([group,label])=>h('option',{key:group,value:group},label)))),
+      h('label',{style:{display:'block'}},legacyOnly(editor.row)?'舊標籤':'專案名稱',
         h('input',{style:inputStyle,value:editor.label,maxLength:80,disabled:busy,
-          onChange:event=>setEditing({...editor,label:event.target.value})})),
+          onChange:event=>setEditing({...editor,group:null,label:event.target.value})})),
       h('div',{style:actionsRow},control('儲存分類',undefined,{type:'submit',primary:true,disabled:busy||!editor.label.trim()}),
-        control(editor.row.source==='hermes'?'清除舊標籤':'依工作區分類',()=>save('workspace'),{disabled:busy}),
-        editor.row.source!=='hermes'&&control('移到未分類',()=>save('unfiled'),{disabled:busy}),
+        control(legacyOnly(editor.row)?'清除舊標籤':'依工作區分類',()=>save('workspace'),{disabled:busy}),
+        !legacyOnly(editor.row)&&control('移到未分類',()=>save('unfiled'),{disabled:busy}),
         control('取消',()=>setEditing(null),{disabled:busy,variant:'ghost'}))),
     message&&h('div',{role:'alert',style:box},message,
       !visible&&control('重試',()=>{setError(null);setReload(value=>value+1);},{variant:'ghost'})),
     !visible&&!message&&h('p',{role:'status',style:box},'正在載入專案對話…'),
-    visible&&!visible.owners&&h('p',{role:'status',style:box},'目前使用保存的 Wisp 分類。Hermes 專案清單暫時無法讀取。'),
+    visible&&visible.project_schema!==2&&!visible.owners&&h('p',{role:'status',style:box},'目前使用保存的 Wisp 分類。Hermes 專案清單暫時無法讀取。'),
     visible&&h('div',{style:box},h('label',null,'搜尋已載入的對話或專案',
       h('input',{type:'search',style:inputStyle,value:query,onChange:event=>setQuery(event.target.value)}))),
     visible&&!groups.length&&h('p',{style:box},query?'找不到符合的已載入對話。':'這個 profile 還沒有對話。'),
@@ -1878,11 +1958,14 @@ function ConversationProjects({ctx}){
           expanded?value.concat(group.id):value.filter(id=>id!==group.id)),{'aria-expanded':expanded,disabled:!!query,variant:'ghost'})),
         expanded&&h('ul',{style:{listStyle:'none',padding:0,margin:0}},...group.rows.map(row=>
           h('li',{key:row.key,style:{display:'flex',alignItems:'center',gap:'8px'}},
-            control(row.title,()=>openConversation(row),{disabled:busy,variant:'ghost','aria-current':row.key===visible.focused?.key?'true':undefined,
-              style:{...wrap,flex:'1 1 auto',justifyContent:'flex-start',textAlign:'left'}}),
+            h(Button,{onClick:()=>openConversation(row),disabled:busy,variant:'ghost',
+              'aria-current':row.key===visible.focused?.key?'true':undefined,
+              style:{...touchTarget,...wrap,flex:'1 1 auto',minWidth:0,height:'auto',display:'grid',textAlign:'left',padding:'6px 8px'}},
+              h('span',null,row.title),
+              row.summary&&h('small',{style:{...muted,whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}},row.summary)),
             row.legacyLabel&&h('small',{style:{...muted,...wrap}},`舊標籤 ${row.legacyLabel}`),
-            control(row.source==='hermes'?'舊標籤':'分類',()=>edit(row),{disabled:busy,variant:'ghost',
-              'aria-label':row.source==='hermes'?`編輯 ${row.title} 的舊標籤`:`變更 ${row.title} 的分類`})))));
+            control(legacyOnly(row)?'舊標籤':'分類',()=>edit(row),{disabled:busy,variant:'ghost',
+              'aria-label':legacyOnly(row)?`編輯 ${row.title} 的舊標籤`:`變更 ${row.title} 的分類`})))));
     }),
     visible?.next_offset!=null&&h('div',{style:box},control('載入更多對話',loadMore,{disabled:busy})));
   return compactDialog({title:'專案對話',closeLabel:'返回對話',open,onOpenChange:changeOpen,frame,content:contents,
@@ -2861,6 +2944,7 @@ export default {
     ctx.register({id:'case-status',area:'composer.top',render:()=>h(CaseWorkflow,{ctx,banner:true})});
     ctx.register({id:'workspace-entry',area:openWorkspace?'composer.leading':'composer.actions',
       render:()=>h(WorkspaceEntry,{ctx,openWorkspace})});
+    registerNativeProjectHome(ctx);
     if(Dialog&&DialogContent&&DialogTitle&&DialogTrigger&&typeof host.openSession==='function')
       ctx.register({id:'conversation-projects',area:'composer.leading',render:()=>h(ConversationProjects,{ctx})});
     if(Popover&&PopoverContent&&PopoverTrigger&&typeof host.openSession==='function')

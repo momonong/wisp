@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 import sqlite3
 
-from . import case_context, collaboration, handoff, revision_scope, runtime, workspace_context
+from . import case_context, collaboration, conversation_briefs, handoff, revision_scope, runtime, workspace_context
 from .workspace_picker import WorkspacePicker
 
 from .runtime import get_service, current_session, current_development_route, current_project, snapshots, overview
@@ -39,6 +39,8 @@ POLICY += '''
 
 POLICY += '''
 Antigravity（agy）由使用者獨立操作。當使用者想交給 agy，或你判斷某個可獨立驗收的子任務適合交給它時，用 wisp_agy_handoff 在原對話準備 Markdown 附件。這次交接只需附件。若使用者只是詢問 agy 用法，直接回答。文件整理必要背景、工作範圍、依序執行的子任務、各項交付物與驗收方式。只摘要這項任務需要且可交接的資料，省略秘密與無關對話。回覆時將工具回傳的 MEDIA: 附件原樣單獨放一行，讓使用者下載、看過內容後，親自交給官方 agy。此時交付的是文件，任務執行仍待使用者決定。不要從 Wisp、terminal、MCP 或其他代理啟動 agy、使用其登入或送出任務。'''
+
+POLICY += conversation_briefs.POLICY
 
 PATHS = {'type':'array','items':{'type':'string'},'maxItems':64}
 COMMANDS = {'type':'array','maxItems':8,'items':{'type':'object','properties':{
@@ -309,7 +311,7 @@ def protect_draft(tool_name='', **kwargs):
             if tool_name in ('wisp_gmail','clarify'):
                 return None
             return {'action':'block','message':'這個 Gmail 對話限用讀信與擬稿工具。只有人能在授權卡寄出。'}
-        if tool_name in ('wisp_status','clarify'):
+        if tool_name in ('wisp_status', 'clarify', conversation_briefs.TOOL_NAME):
             return None
         service = get_service()
         if tool_name in ('read_file','search_files'):
@@ -438,6 +440,32 @@ def recall(**kwargs):
         return None
 
 
+def prepare_conversation_brief(session_id='', task_id='', user_message=None, conversation_history=None,
+                               parent_session_id='', platform='', **kwargs):
+    if not session_id or not task_id or parent_session_id or platform == 'cron':
+        return None
+    candidates = conversation_briefs._turn_candidates(user_message, conversation_history)
+    if not candidates:
+        return None
+    try:
+        return conversation_briefs.prepare(get_service().store, session_id, task_id, candidates)
+    except (ImportError, OSError, sqlite3.Error, ValueError):
+        return None
+
+
+def record_conversation_brief(args, *, session_id='', task_id='', turn_origin=None):
+    try:
+        if turn_origin:
+            raise ValueError('CONVERSATION_DIRECTION_UNCONFIRMED')
+        session = session_id or current_session()
+        result = conversation_briefs.record(get_service().store, session, task_id, args)
+        return json.dumps(result, ensure_ascii=False)
+    except (ImportError, OSError, sqlite3.Error):
+        return json.dumps({'error': 'CONVERSATION_STORE_UNAVAILABLE'}, ensure_ascii=False)
+    except ValueError as error:
+        return json.dumps({'error': str(error)}, ensure_ascii=False)
+
+
 def register(ctx):
     import os
     phone_database = os.getenv('WISP_PHONE_DATABASE')
@@ -448,7 +476,10 @@ def register(ctx):
     ctx.register_tool(name='wisp_status', toolset='wisp', schema=STATUS, handler=status)
     ctx.register_tool(name='wisp_gmail', toolset='wisp', schema=GMAIL, handler=gmail_tool)
     ctx.register_tool(name='wisp_agy_handoff', toolset='wisp', schema=handoff.SCHEMA, handler=handoff.prepare)
+    ctx.register_tool(name=conversation_briefs.TOOL_NAME, toolset='wisp',
+                      schema=conversation_briefs.SCHEMA_TOOL, handler=record_conversation_brief)
     ctx.register_hook('pre_llm_call', recall)
+    ctx.register_hook('pre_llm_call', prepare_conversation_brief)
     ctx.register_hook('pre_tool_call', protect_draft)
     from . import memory_context, transcript_cards
     ctx.register_hook('pre_llm_call', memory_context.start_turn)
