@@ -1,6 +1,7 @@
 package me.momonong.wisp;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Typeface;
@@ -8,6 +9,7 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
@@ -15,11 +17,13 @@ import android.widget.*;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.text.Normalizer;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
-import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
@@ -29,6 +33,8 @@ import java.util.concurrent.Executors;
 final class NativeWorkspace {
     enum Page {
         HOME,
+        PROJECT,
+        ARCHIVED,
         CATALOGUE,
         CHAT,
         CARDS,
@@ -45,14 +51,36 @@ final class NativeWorkspace {
     private final Runnable settings, full, unlock;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final List<JSONObject> conversations = new ArrayList<>();
+    private static final String PENDING_CHAT = "project-chat-creation";
+
+    private static final class Project {
+        final String group, name;
+
+        Project(String group, String name) {
+            this.group = group;
+            this.name = name;
+        }
+    }
+
+    private static final Project UNFILED = new Project(null, "未分類");
+
+    private final LinkedHashMap<String, Project> projects = new LinkedHashMap<>();
+    private final LinkedHashMap<String, JSONObject> conversations = new LinkedHashMap<>();
+    private final LinkedHashMap<String, LinearLayout> archiveFolders = new LinkedHashMap<>();
     private final SharedPreferences operations;
     private WorkspaceApi api;
     private Page page = Page.HOME;
     private JSONObject card, document;
-    private String sid = "", title = "", project, draft = "", transcript = "";
+    private Project project;
+    private String sid = "", title = "", draft = "", transcript = "";
     private int turn, next = -1, messageLimit = 60;
-    private boolean sending, active, cardFromCatalogue;
+    private boolean sending,
+            active,
+            cardFromCatalogue,
+            projectsLoaded,
+            archivedChat,
+            pendingChatRow;
+    private AlertDialog projectDialog;
     private LinearLayout layout, top, body, footer;
     private ScrollView scroll;
     private EditText editor;
@@ -71,14 +99,16 @@ final class NativeWorkspace {
     void open(String cookies) {
         api = new WorkspaceApi(cookies);
         active = true;
+        projectsLoaded = false;
         draw();
     }
 
     void lock() {
         rememberDraft();
         active = false;
+        if (projectDialog != null) projectDialog.dismiss();
         turn++;
-        main.removeCallbacksAndMessages(null);
+        main.removeCallbacks(poll);
         if (api != null) api.close();
         api = null;
         editor = null;
@@ -95,15 +125,17 @@ final class NativeWorkspace {
     }
 
     boolean back() {
-        if (!active || (page == Page.HOME && project == null)) return false;
+        if (!active || page == Page.HOME) return false;
         if (page == Page.DOCUMENT) page = Page.CARD;
         else if (page == Page.CARD) page = cardFromCatalogue ? Page.CATALOGUE : Page.CARDS;
-        else if (page == Page.CATALOGUE) page = Page.HOME;
         else if (page == Page.CARDS) page = Page.CHAT;
         else if (page == Page.CHAT) {
             rememberDraft();
-            page = Page.HOME;
-        } else project = null;
+            page = archivedChat ? Page.ARCHIVED : Page.PROJECT;
+            draw();
+            if (!archivedChat) refreshConversation();
+            return true;
+        } else page = Page.HOME;
         draw();
         return true;
     }
@@ -162,6 +194,11 @@ final class NativeWorkspace {
     }
 
     private void item(LinearLayout where, String label, String detail, Runnable click) {
+        item(where, label, detail, false, click);
+    }
+
+    private void item(
+            LinearLayout where, String label, String detail, boolean compact, Runnable click) {
         line(where);
         LinearLayout r = row();
         r.setPadding(dp(2), dp(10), dp(3), dp(10));
@@ -171,10 +208,19 @@ final class NativeWorkspace {
         r.addView(lamp, new LinearLayout.LayoutParams(dp(7), dp(7)));
         LinearLayout copy = column();
         copy.setPadding(dp(12), 0, dp(8), 0);
-        copy.addView(text(label, 16, true));
+        TextView name = text(label, 16, true);
+        if (compact) {
+            name.setSingleLine(true);
+            name.setEllipsize(TextUtils.TruncateAt.END);
+        }
+        copy.addView(name);
         if (!detail.isEmpty()) {
             TextView hint = text(detail, 13, false);
             hint.setTextColor(color(R.color.entry_muted));
+            if (compact) {
+                hint.setSingleLine(true);
+                hint.setEllipsize(TextUtils.TruncateAt.END);
+            }
             copy.addView(hint);
         }
         r.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
@@ -202,17 +248,23 @@ final class NativeWorkspace {
 
     private void draw() {
         turn++;
-        main.removeCallbacksAndMessages(null);
+        main.removeCallbacks(poll);
         editor = null;
         layout = column();
         layout.setBackgroundColor(color(R.color.entry_paper));
         top = row();
         top.setPadding(dp(6), 0, dp(6), 0);
         layout.addView(top);
-        if (page != Page.HOME || project != null) top.addView(button("返回", this::back));
+        if (page != Page.HOME) top.addView(button("返回", this::back));
         TextView barTitle =
                 text(
-                        page == Page.HOME ? "Wisp" : page == Page.CATALOGUE ? "我的任務" : title,
+                        page == Page.HOME
+                                ? "Wisp"
+                                : page == Page.PROJECT
+                                        ? project.name
+                                        : page == Page.ARCHIVED
+                                                ? "已封存對話"
+                                                : page == Page.CATALOGUE ? "我的任務" : title,
                         17,
                         true);
         barTitle.setSingleLine(true);
@@ -226,9 +278,14 @@ final class NativeWorkspace {
         more.setOnClickListener(
                 v -> {
                     PopupMenu menu = new PopupMenu(app, more);
+                    if (page == Page.HOME) menu.getMenu().add(1, 1, 0, "更新專案");
                     menu.getMenu().add("完整工作區");
                     menu.setOnMenuItemClickListener(
                             i -> {
+                                if (i.getItemId() == 1) {
+                                    loadProjects(0, null);
+                                    return true;
+                                }
                                 rememberDraft();
                                 full.run();
                                 return true;
@@ -251,10 +308,11 @@ final class NativeWorkspace {
         layout.addView(footer);
         screen.removeAllViews();
         screen.addView(layout);
-        if (page == Page.HOME) {
-            renderHome();
-            loadHome(0);
+        if (page == Page.HOME || page == Page.PROJECT) {
+            renderProjects();
+            if (!projectsLoaded) loadProjects(0, null);
         } else if (page == Page.CATALOGUE) catalogue(0);
+        else if (page == Page.ARCHIVED) archive(0);
         else if (page == Page.CHAT) chat();
         else if (page == Page.CARDS) cards();
         else if (page == Page.CARD) details();
@@ -298,29 +356,37 @@ final class NativeWorkspace {
         footer.addView(button(retry == unlock ? "用指紋解鎖" : "重新讀取", retry));
     }
 
-    private void loadHome(int offset) {
+    private void loadProjects(int offset, Runnable onComplete) {
         WorkspaceApi connection = api;
-        notice("正在讀取對話…");
+        if (page == Page.HOME || page == Page.PROJECT) footer.removeAllViews();
+        notice("正在讀取專案…");
         fetch(
                 () ->
                         connection.read(
                                 WorkspaceApi.PLUGIN
                                         + "conversation-projects?limit=60&offset="
                                         + offset),
-                j -> {
-                    JSONArray items = j.getJSONArray("items");
-                    if (offset == 0) conversations.clear();
-                    LinkedHashSet<String> seen = new LinkedHashSet<>();
-                    for (JSONObject old : conversations) seen.add(old.getString("id"));
-                    for (int i = 0; i < items.length(); i++) {
-                        JSONObject entry = items.getJSONObject(i);
-                        if (seen.add(entry.getString("id"))) conversations.add(entry);
+                result -> {
+                    JSONArray items = result.getJSONArray("items");
+                    if (offset == 0) {
+                        conversations.clear();
+                        projects.clear();
                     }
-                    next = j.optInt("next_offset", -1);
+                    JSONArray folders = result.optJSONArray("projects");
+                    if (folders != null) {
+                        for (int i = 0; i < folders.length(); i++)
+                            rememberProject(folders.getJSONObject(i));
+                    }
+                    for (int i = 0; i < items.length(); i++)
+                        rememberConversation(items.getJSONObject(i));
+                    projectsLoaded = true;
+                    next = result.optInt("next_offset", -1);
+                    if (next <= offset) next = -1;
                     notice("");
-                    renderHome();
+                    if (page == Page.HOME || page == Page.PROJECT) renderProjects();
+                    if (onComplete != null) onComplete.run();
                 },
-                this::draw);
+                () -> loadProjects(offset, onComplete));
     }
 
     private static String str(JSONObject o, String k, String fallback) {
@@ -329,14 +395,69 @@ final class NativeWorkspace {
         return s.isEmpty() ? fallback : s;
     }
 
-    private void renderHome() {
+    private Project projectOf(JSONObject row) {
+        String group = row.isNull("group") ? null : row.optString("group", null);
+        return group == null ? UNFILED : new Project(group, str(row, "project", "未命名專案"));
+    }
+
+    private void rememberProject(JSONObject row) {
+        Project folder = projectOf(row);
+        if (folder.group != null) projects.putIfAbsent(folder.group, folder);
+    }
+
+    private void rememberConversation(JSONObject row) throws Exception {
+        String id = row.getString("id");
+        conversations.put(str(row, "key", id), row);
+    }
+
+    private Iterable<Project> projectList() {
+        LinkedHashMap<String, Project> folders = new LinkedHashMap<>(projects);
+        for (JSONObject entry : conversations.values()) {
+            Project folder = projectOf(entry);
+            if (folder.group != null) folders.putIfAbsent(folder.group, folder);
+        }
+        return folders.values();
+    }
+
+    private void renderProjects() {
         body.removeAllViews();
-        monitor();
-        LinearLayout h = row();
-        h.addView(text("我的工作區", 24, true), new LinearLayout.LayoutParams(0, dp(62), 1));
-        h.addView(button("新增對話", this::createChat));
-        body.addView(h);
-        if (project == null)
+        if (page == Page.HOME) {
+            monitor();
+            LinearLayout header = row();
+            header.addView(text("專案", 24, true), new LinearLayout.LayoutParams(0, dp(54), 1));
+            header.addView(button("新增專案", () -> askProjectName(null)));
+            body.addView(header);
+            for (Project folder : projectList()) folderItem(folder);
+            folderItem(UNFILED);
+        } else {
+            LinearLayout header = row();
+            header.addView(text("對話", 22, true), new LinearLayout.LayoutParams(0, dp(54), 1));
+            header.addView(button("新增對話", () -> createChat(project)));
+            body.addView(header);
+            boolean hasConversations = false;
+            for (JSONObject entry : conversations.values()) {
+                if (!Objects.equals(project.group, projectOf(entry).group)) continue;
+                hasConversations = true;
+                item(
+                        body,
+                        chatTitle(entry),
+                        str(entry, "summary", "尚無摘要"),
+                        true,
+                        () -> selectChat(entry, false));
+            }
+            if (projectsLoaded && !hasConversations) body.addView(text("這個專案還沒有對話。", 15, false));
+        }
+        if (next >= 0) {
+            final int offset = next;
+            Button older = button(page == Page.HOME ? "載入更多專案" : "載入更多對話", () -> {});
+            older.setOnClickListener(
+                    v -> {
+                        older.setEnabled(false);
+                        loadProjects(offset, null);
+                    });
+            body.addView(older);
+        }
+        if (page == Page.HOME) {
             item(
                     body,
                     "我的任務",
@@ -345,70 +466,350 @@ final class NativeWorkspace {
                         page = Page.CATALOGUE;
                         draw();
                     });
-        if (project == null && !conversations.isEmpty()) {
-            heading(body, "專案");
-            HorizontalScrollView strip = new HorizontalScrollView(app);
-            strip.setHorizontalScrollBarEnabled(false);
-            LinearLayout chips = row();
-            LinkedHashSet<String> names = new LinkedHashSet<>();
-            for (JSONObject c : conversations) names.add(str(c, "project", "未分類"));
-            for (String name : names)
-                chips.addView(
-                        button(
-                                name,
-                                () -> {
-                                    project = name;
-                                    renderHome();
-                                }));
-            strip.addView(chips);
-            body.addView(strip);
-        }
-        LinearLayout section = row();
-        section.addView(
-                text(project == null ? "最近對話" : project, 19, true),
-                new LinearLayout.LayoutParams(0, dp(48), 1));
-        if (project != null)
-            section.addView(
-                    button(
-                            "所有專案",
-                            () -> {
-                                project = null;
-                                renderHome();
-                            }));
-        body.addView(section);
-        int count = 0;
-        for (JSONObject c : conversations) {
-            String group = str(c, "project", "未分類");
-            if (project != null && !project.equals(group)) continue;
-            count++;
-            String id = str(c, "id", "");
-            String name = str(c, "title", "未命名對話");
-            item(body, name, group, () -> selectChat(id, name));
-        }
-        if (count == 0) body.addView(text("這裡還沒有對話。", 15, false));
-        if (next >= 0) {
-            int offset = next;
-            Button older = button("更多對話", () -> {});
-            older.setOnClickListener(
-                    v -> {
-                        older.setEnabled(false);
-                        loadHome(offset);
+            item(
+                    body,
+                    "已封存對話",
+                    "",
+                    () -> {
+                        page = Page.ARCHIVED;
+                        draw();
                     });
-            body.addView(older);
+        }
+        JSONObject waiting = pendingChat();
+        if (waiting != null) {
+            body.addView(button("繼續建立對話", () -> completeCreation(waiting)));
+            if (!waiting.isNull("session_id"))
+                body.addView(button("開啟已建立的對話", () -> openCreatedChat(waiting)));
         }
     }
 
-    private void selectChat(String id, String name) {
+    private void folderItem(Project folder) {
+        item(
+                body,
+                folder.name,
+                "",
+                true,
+                () -> {
+                    project = folder;
+                    page = Page.PROJECT;
+                    draw();
+                });
+    }
+
+    private static String chatTitle(JSONObject row) {
+        return str(row, "title", "未命名對話");
+    }
+
+    private void selectChat(JSONObject row, boolean archived) {
+        String id = row.optString("id");
         if (!sid.equals(id)) draft = "";
+        if (archived != archivedChat) draft = "";
         sid = id;
-        title = name;
+        archivedChat = archived;
+        pendingChatRow = row.optBoolean("pending");
+        title = chatTitle(row);
+        project = projectOf(row);
         messageLimit = 60;
         page = Page.CHAT;
         draw();
     }
 
-    private void createChat() {
-        if (!sending) mutate(true);
+    private String focusedPath(String session) {
+        return WorkspaceApi.PLUGIN + "conversation-projects?limit=1&focused=" + Uri.encode(session);
+    }
+
+    private void refreshConversation() {
+        if (sid.isEmpty()) return;
+        WorkspaceApi connection = api;
+        final String session = sid;
+        fetch(
+                () -> connection.read(focusedPath(session)),
+                result -> {
+                    JSONObject row = result.optJSONObject("focused");
+                    if (row != null) {
+                        rememberConversation(row);
+                        renderProjects();
+                    }
+                    notice("");
+                },
+                this::refreshConversation);
+    }
+
+    private void askProjectName(String session) {
+        if (sending) return;
+        if (session == null && pendingChat() != null) {
+            resumeCreationNotice();
+            return;
+        }
+        EditText field = new EditText(app);
+        field.setSingleLine();
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        field.setHint("專案名稱");
+        LinearLayout input = column();
+        input.setPadding(dp(24), dp(8), dp(24), 0);
+        input.addView(field);
+        AlertDialog dialog =
+                new AlertDialog.Builder(app)
+                        .setTitle("新增專案")
+                        .setMessage(session == null ? "建立專案及第一段空白對話。" : "將這段對話放入新專案。")
+                        .setView(input)
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("建立", null)
+                        .create();
+        projectDialog = dialog;
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(
+                        view -> {
+                            String value = field.getText().toString();
+                            String label = Normalizer.normalize(value, Normalizer.Form.NFC).trim();
+                            if (label.isEmpty()
+                                    || label.codePointCount(0, label.length()) > 80
+                                    || value.contains("/")
+                                    || value.contains("\\")
+                                    || value.matches("(?s).*\\p{C}.*")) {
+                                field.setError("請輸入 1 至 80 字的專案名稱，勿使用斜線或控制字元。");
+                                return;
+                            }
+                            dialog.dismiss();
+                            Project named = new Project(null, label);
+                            if (session == null) beginCreation("named", named);
+                            else assignConversation(session, "named", named);
+                        });
+    }
+
+    private void chooseProject() {
+        if (sending) return;
+        String session = sid;
+        ArrayList<String> names = new ArrayList<>();
+        ArrayList<Runnable> choices = new ArrayList<>();
+        for (Project choice : projectList()) {
+            names.add(choice.name);
+            choices.add(() -> assignConversation(session, "named", choice));
+        }
+        if (next >= 0) {
+            names.add("載入更多專案");
+            choices.add(() -> loadProjects(next, this::chooseProject));
+        }
+        names.add("新增專案");
+        choices.add(() -> askProjectName(session));
+        names.add("移到未分類");
+        choices.add(() -> assignConversation(session, "unfiled", null));
+        if (!pendingChatRow) {
+            names.add("依工作區分類");
+            choices.add(() -> assignConversation(session, "workspace", null));
+        }
+        projectDialog =
+                new AlertDialog.Builder(app)
+                        .setTitle("變更專案")
+                        .setItems(
+                                names.toArray(new String[0]),
+                                (dialog, index) -> choices.get(index).run())
+                        .setNegativeButton("取消", null)
+                        .show();
+    }
+
+    private void assignConversation(String session, String mode, Project target) {
+        if (sending || !sid.equals(session)) return;
+        rememberDraft();
+        WorkspaceApi connection = api;
+        sending = true;
+        notice("正在儲存專案…");
+        boolean pending = pendingChatRow;
+        worker.execute(
+                () -> {
+                    try {
+                        JSONObject result =
+                                connection.assign(
+                                        session,
+                                        mode,
+                                        target == null ? null : target.name,
+                                        target == null ? null : target.group,
+                                        pending);
+                        main.post(
+                                () -> {
+                                    sending = false;
+                                    if (api != connection) return;
+                                    try {
+                                        rememberConversation(result);
+                                        if (sid.equals(session)) {
+                                            project = projectOf(result);
+                                            pendingChatRow = result.optBoolean("pending");
+                                        }
+                                        if (page == Page.CHAT && sid.equals(session))
+                                            notice("專案已更新。");
+                                        if (page == Page.PROJECT || page == Page.HOME)
+                                            renderProjects();
+                                    } catch (Exception malformed) {
+                                        notice("目前無法確認專案分類。請重新讀取。");
+                                    }
+                                });
+                    } catch (Exception failure) {
+                        main.post(
+                                () -> {
+                                    sending = false;
+                                    if (api != connection
+                                            || page != Page.CHAT
+                                            || !sid.equals(session)) return;
+                                    if (failure instanceof WorkspaceApi.SignedOut)
+                                        error("登入已到期。", unlock);
+                                    else notice("目前無法確認專案分類。可重新開啟「變更專案」再確認。");
+                                });
+                    }
+                });
+    }
+
+    private JSONObject pendingChat() {
+        String saved = operations.getString(PENDING_CHAT, null);
+        if (saved == null) return null;
+        try {
+            return new JSONObject(saved);
+        } catch (org.json.JSONException invalid) {
+            return null;
+        }
+    }
+
+    private void resumeCreationNotice() {
+        notice("有一段尚待確認的新對話。請先繼續建立或開啟已建立的對話。");
+    }
+
+    private void createChat(Project folder) {
+        if (pendingChat() != null) {
+            resumeCreationNotice();
+            return;
+        }
+        beginCreation(
+                folder.group == null ? "unfiled" : "named", folder.group == null ? null : folder);
+    }
+
+    private void beginCreation(String mode, Project target) {
+        if (sending || pendingChat() != null) return;
+        try {
+            String older = operations.getString("new", "");
+            int separator = older.indexOf('|');
+            String requestId =
+                    separator < 0 ? UUID.randomUUID().toString() : older.substring(separator + 1);
+            JSONObject requested =
+                    new JSONObject()
+                            .put("request_id", requestId)
+                            .put("mode", mode)
+                            .put("label", target == null ? null : target.name)
+                            .put("group", target == null ? null : target.group);
+            if (!operations
+                    .edit()
+                    .putString(PENDING_CHAT, requested.toString())
+                    .remove("new")
+                    .commit()) throw new IOException();
+            completeCreation(requested);
+        } catch (Exception failure) {
+            notice("無法保留建立對話的紀錄。");
+        }
+    }
+
+    private void completeCreation(JSONObject request) {
+        if (sending) return;
+        WorkspaceApi connection = api;
+        int current = turn;
+        sending = true;
+        notice(request.isNull("session_id") ? "正在建立對話…" : "正在儲存專案…");
+        worker.execute(
+                () -> {
+                    try {
+                        JSONObject receipt = new JSONObject(request.toString());
+                        String session = str(receipt, "session_id", null);
+                        if (session == null) {
+                            JSONObject created =
+                                    connection.action(null, "", receipt.getString("request_id"));
+                            session =
+                                    str(
+                                            created,
+                                            "stored_session_id",
+                                            created.optString("session_id"));
+                            if (session.isEmpty()) throw new WorkspaceApi.UnknownSubmission();
+                            receipt.put("session_id", session);
+                            if (!operations
+                                    .edit()
+                                    .putString(PENDING_CHAT, receipt.toString())
+                                    .commit()) throw new IOException();
+                        }
+                        JSONObject row =
+                                connection.assign(
+                                        session,
+                                        receipt.getString("mode"),
+                                        str(receipt, "label", null),
+                                        receipt.optString("group", null),
+                                        true);
+                        finishCreation(connection, row, current);
+                    } catch (Exception failure) {
+                        main.post(
+                                () -> {
+                                    sending = false;
+                                    if (api != connection
+                                            || (page != Page.HOME && page != Page.PROJECT)) return;
+                                    renderProjects();
+                                    if (failure instanceof WorkspaceApi.SignedOut)
+                                        error("登入已到期。", unlock);
+                                    else if (pendingChat() != null
+                                            && !pendingChat().isNull("session_id"))
+                                        notice("對話已建立，專案分類尚未確認。你可以重試分類或開啟該對話。");
+                                    else notice("建立結果尚未確認。繼續時會沿用同一次建立操作。");
+                                });
+                    }
+                });
+    }
+
+    private void openCreatedChat(JSONObject request) {
+        if (sending) return;
+        WorkspaceApi connection = api;
+        int current = turn;
+        sending = true;
+        notice("正在讀取已建立的對話…");
+        worker.execute(
+                () -> {
+                    try {
+                        String session = request.getString("session_id");
+                        JSONObject result = connection.read(focusedPath(session));
+                        JSONObject row = result.optJSONObject("focused");
+                        // Hermes keeps an explicitly created empty conversation live until its
+                        // first prompt.
+                        if (row == null)
+                            row = new JSONObject().put("id", session).put("pending", true);
+                        finishCreation(connection, row, current);
+                    } catch (Exception failure) {
+                        main.post(
+                                () -> {
+                                    sending = false;
+                                    if (api != connection || current != turn) return;
+                                    if (failure instanceof WorkspaceApi.SignedOut)
+                                        error("登入已到期。", unlock);
+                                    else notice("目前無法開啟已建立的對話。請重試。");
+                                });
+                    }
+                });
+    }
+
+    private void finishCreation(WorkspaceApi connection, JSONObject row, int current) {
+        main.post(
+                () -> {
+                    sending = false;
+                    try {
+                        row.getString("id");
+                        if (!operations.edit().remove(PENDING_CHAT).commit())
+                            throw new IOException();
+                        if (api != connection) return;
+                        rememberConversation(row);
+                        if (current == turn) {
+                            selectChat(row, false);
+                        } else if (page == Page.PROJECT || page == Page.HOME) {
+                            renderProjects();
+                            notice("對話已建立。");
+                        }
+                    } catch (Exception failure) {
+                        if (api != connection) return;
+                        if (page == Page.PROJECT || page == Page.HOME) renderProjects();
+                        notice("無法讀取已建立的對話。請繼續原本的建立操作。");
+                    }
+                });
     }
 
     private static String content(Object value) {
@@ -444,7 +845,11 @@ final class NativeWorkspace {
                             rememberDraft();
                             draw();
                         }));
+        if (!archivedChat) tools.addView(button("變更專案", this::chooseProject));
         footer.addView(tools);
+        transcript = null;
+        messages();
+        if (archivedChat) return;
         LinearLayout composer = row();
         editor = new EditText(app);
         editor.setHint("輸入訊息");
@@ -458,24 +863,32 @@ final class NativeWorkspace {
                         "送出",
                         () -> {
                             if (!sending && !editor.getText().toString().trim().isEmpty())
-                                mutate(false);
+                                sendMessage();
                         }));
         footer.addView(composer);
-        transcript = null;
-        messages();
     }
 
     private void messages() {
-        final WorkspaceApi connection = api;
-        String key = Uri.encode(sid);
+        WorkspaceApi connection = api;
+        String path =
+                "sessions/"
+                        + Uri.encode(sid)
+                        + "/messages?order=latest&inline_images=false&limit="
+                        + messageLimit;
+        boolean pending = pendingChatRow;
         fetch(
-                () ->
-                        connection.read(
-                                "sessions/"
-                                        + key
-                                        + "/messages?order=latest&inline_images=false&limit="
-                                        + messageLimit),
+                () -> {
+                    try {
+                        return connection.read(path);
+                    } catch (WorkspaceApi.Missing absent) {
+                        if (!pending) throw absent;
+                        return new JSONObject()
+                                .put("messages", new JSONArray())
+                                .put("pending", true);
+                    }
+                },
                 j -> {
+                    pendingChatRow = j.optBoolean("pending");
                     JSONArray rows = j.getJSONArray("messages");
                     String value = rows.toString();
                     if (!value.equals(transcript)) {
@@ -510,7 +923,7 @@ final class NativeWorkspace {
                         if (rows.length() == 0) body.addView(text("從第一則訊息開始。", 16, false));
                         if (atEnd) scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
                     }
-                    scheduleRefresh();
+                    if (!archivedChat) scheduleRefresh();
                 },
                 () -> {
                     rememberDraft();
@@ -528,10 +941,11 @@ final class NativeWorkspace {
         main.postDelayed(poll, 6000);
     }
 
-    private void mutate(boolean create) {
+    private void sendMessage() {
         if (sending) return;
-        String msg = create ? "" : editor.getText().toString().trim();
-        String owner = create ? "new" : sid;
+        rememberDraft();
+        String msg = draft.trim();
+        String session = sid;
         // Retain the same operation ID for an explicit retry of the same unacknowledged input.
         String digest;
         try {
@@ -543,50 +957,38 @@ final class NativeWorkspace {
         } catch (Exception unavailable) {
             return;
         }
-        String saved = operations.getString(owner, "");
+        String saved = operations.getString(session, "");
         String id =
                 saved.startsWith(digest + "|")
                         ? saved.substring(digest.length() + 1)
                         : UUID.randomUUID().toString();
-        if (!operations.edit().putString(owner, digest + "|" + id).commit()) {
+        if (!operations.edit().putString(session, digest + "|" + id).commit()) {
             notice("無法保留送出紀錄。");
             return;
         }
         WorkspaceApi connection = api;
         int current = turn;
-        String session = sid;
         sending = true;
-        notice(create ? "正在建立對話…" : "正在送出…");
+        notice("正在送出…");
         worker.execute(
                 () -> {
                     try {
-                        JSONObject result = connection.action(create ? null : session, msg, id);
+                        JSONObject result = connection.action(session, msg, id);
                         String outcome = str(result, "status", "");
-                        if (!create
-                                && !java.util.Arrays.asList(
-                                                "started", "queued", "accepted", "terminal", "ok")
-                                        .contains(outcome))
-                            throw new WorkspaceApi.UnknownSubmission();
-                        String created =
-                                create
-                                        ? str(
-                                                result,
-                                                "stored_session_id",
-                                                result.getString("session_id"))
-                                        : "";
-                        operations.edit().remove(owner).commit();
+                        if (!java.util.Arrays.asList(
+                                        "started", "queued", "accepted", "terminal", "ok")
+                                .contains(outcome)) throw new WorkspaceApi.UnknownSubmission();
+                        operations.edit().remove(session).commit();
                         main.post(
                                 () -> {
                                     sending = false;
-                                    if (!active || current != turn) return;
-                                    if (create) {
-                                        selectChat(created, "新對話");
-                                        return;
+                                    if (sid.equals(session)) {
+                                        if (editor != null
+                                                && editor.getText().toString().trim().equals(msg))
+                                            editor.setText("");
+                                        if (draft.trim().equals(msg)) draft = "";
                                     }
-                                    if (editor.getText().toString().trim().equals(msg)) {
-                                        editor.setText("");
-                                        draft = "";
-                                    }
+                                    if (api != connection || current != turn) return;
                                     notice("queued".equals(outcome) ? "已排入這段對話。" : "已送達 4090。");
                                     main.removeCallbacks(poll);
                                     messages();
@@ -595,7 +997,7 @@ final class NativeWorkspace {
                         main.post(
                                 () -> {
                                     sending = false;
-                                    if (!active || current != turn) return;
+                                    if (api != connection || current != turn) return;
                                     if (failure instanceof WorkspaceApi.SignedOut)
                                         error("登入已到期。", unlock);
                                     else
@@ -606,6 +1008,50 @@ final class NativeWorkspace {
                                 });
                     }
                 });
+    }
+
+    private void archive(int offset) {
+        if (offset == 0) archiveFolders.clear();
+        WorkspaceApi connection = api;
+        fetch(
+                () ->
+                        connection.read(
+                                WorkspaceApi.PLUGIN
+                                        + "conversation-projects?archived=true&limit=60&offset="
+                                        + offset),
+                result -> {
+                    JSONArray entries = result.getJSONArray("items");
+                    if (offset == 0 && entries.length() == 0)
+                        body.addView(text("工作區還沒有已封存的對話。", 16, false));
+                    for (int i = 0; i < entries.length(); i++) {
+                        JSONObject entry = entries.getJSONObject(i);
+                        Project folder = projectOf(entry);
+                        LinearLayout group = archiveFolders.get(folder.group);
+                        if (group == null) {
+                            group = column();
+                            archiveFolders.put(folder.group, group);
+                            body.addView(group);
+                            heading(group, folder.name);
+                        }
+                        item(
+                                group,
+                                chatTitle(entry),
+                                str(entry, "summary", "尚無摘要"),
+                                true,
+                                () -> selectChat(entry, true));
+                    }
+                    int after = result.optInt("next_offset", -1);
+                    if (after > offset) {
+                        Button more = button("載入更多對話", () -> {});
+                        more.setOnClickListener(
+                                view -> {
+                                    body.removeView(more);
+                                    archive(after);
+                                });
+                        body.addView(more);
+                    }
+                },
+                this::draw);
     }
 
     private void catalogue(int offset) {
@@ -621,11 +1067,12 @@ final class NativeWorkspace {
                         body.addView(text("工作區還沒有任務卡。", 16, false));
                     for (int i = 0; i < items.length(); i++) {
                         JSONObject task = items.getJSONObject(i);
-                        String name = str(task, "objective", "任務卡");
+                        String name = str(task, "title", str(task, "objective", "任務卡"));
                         item(
                                 body,
                                 name,
-                                state(task),
+                                str(task, "summary", state(task)),
+                                true,
                                 () -> {
                                     cardFromCatalogue = true;
                                     card = task;

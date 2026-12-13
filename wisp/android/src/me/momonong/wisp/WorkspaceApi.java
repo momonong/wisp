@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -28,6 +29,8 @@ final class WorkspaceApi {
 
     static final class SignedOut extends IOException {}
 
+    static final class Missing extends IOException {}
+
     static final class UnknownSubmission extends IOException {}
 
     WorkspaceApi(String cookies) {
@@ -41,10 +44,20 @@ final class WorkspaceApi {
     }
 
     JSONObject read(String path) throws Exception {
-        return request(path, false);
+        return request(path, "GET", null);
     }
 
-    private JSONObject request(String path, boolean post) throws Exception {
+    JSONObject assign(String session, String mode, String label, String group, boolean pending)
+            throws Exception {
+        JSONObject body =
+                new JSONObject().put("session_id", session).put("mode", mode).put("select", true);
+        if (label != null) body.put("label", label);
+        if (group != null) body.put("group", group);
+        if (pending) body.put("pending", true);
+        return request(PLUGIN + "conversation-projects", "PUT", body);
+    }
+
+    private JSONObject request(String path, String method, JSONObject body) throws Exception {
         if (closed) throw new IOException();
         HttpsURLConnection conn =
                 (HttpsURLConnection)
@@ -57,14 +70,22 @@ final class WorkspaceApi {
             conn.setRequestProperty("Origin", PhoneLogin.ORIGIN);
             conn.setRequestProperty("Cookie", cookies);
             conn.setRequestProperty("Accept", "application/json");
-            if (post) {
-                conn.setRequestMethod("POST");
-                conn.setFixedLengthStreamingMode(0);
+            conn.setRequestMethod(method);
+            if (!"GET".equals(method)) {
+                byte[] payload =
+                        body == null
+                                ? new byte[0]
+                                : body.toString().getBytes(StandardCharsets.UTF_8);
+                if (body != null) conn.setRequestProperty("Content-Type", "application/json");
+                conn.setFixedLengthStreamingMode(payload.length);
                 conn.setDoOutput(true);
-                conn.getOutputStream().close();
+                try (java.io.OutputStream out = conn.getOutputStream()) {
+                    out.write(payload);
+                }
             }
             int status = conn.getResponseCode();
             if (status == 401 || status == 403) throw new SignedOut();
+            if (status == 404) throw new Missing();
             if (status != 200) throw new IOException("工作區回傳 " + status);
             try (InputStream in = conn.getInputStream();
                     ByteArrayOutputStream out = new ByteArrayOutputStream()) {
@@ -84,7 +105,7 @@ final class WorkspaceApi {
     // A socket is opened only for a user action. Incoming events are reflected by the
     // transcript read; losing the socket never repeats a prompt.
     JSONObject action(String session, String message, String operationId) throws Exception {
-        String ticket = request("auth/ws-ticket", true).getString("ticket");
+        String ticket = request("auth/ws-ticket", "POST", null).getString("ticket");
         Map<String, String> headers = new HashMap<>();
         headers.put("Cookie", cookies);
         headers.put("Origin", PhoneLogin.ORIGIN);
