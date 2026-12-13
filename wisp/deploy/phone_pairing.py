@@ -15,6 +15,7 @@ EDGE_COOKIE = '__Secure-wisp_phone'
 
 
 def app(devices):
+    import anyio
     from fastapi import FastAPI, Request
     from starlette.responses import JSONResponse, Response
     # Resolve the type for FastAPI without importing web dependencies in the CLI.
@@ -24,6 +25,9 @@ def app(devices):
     # Only Caddy supplies this value, overwriting any caller-provided field.
     # Keep pre-auth work bounded even if the database is full.
     buckets = OrderedDict()
+    # A single normal page can open hundreds of concurrent asset streams. Bound
+    # the actual verification work and let waiting streams keep their place.
+    verification_slots = anyio.CapacityLimiter(12)
 
     @api.middleware('http')
     async def private(request: Request, call_next):
@@ -72,8 +76,9 @@ def app(devices):
 
     # Only the existing ingress may call this internal endpoint, never mount it on the public site.
     @api.get('/check')
-    def check(request: Request):
-        valid = devices.verify('edge', request.cookies.get(EDGE_COOKIE))
+    async def check(request: Request):
+        valid = await anyio.to_thread.run_sync(
+            devices.verify, 'edge', request.cookies.get(EDGE_COOKIE), limiter=verification_slots)
         return Response(status_code=204 if valid else 403)
 
     return api
@@ -119,7 +124,7 @@ def main():
         else:
             import uvicorn
             uvicorn.run(app(devices), host='127.0.0.1', port=19874, access_log=False,
-                        proxy_headers=False, limit_concurrency=32, timeout_keep_alive=3)
+                        proxy_headers=False, backlog=256, timeout_keep_alive=3)
     except Denied:
         parser.exit(1, '找不到有效的配對代碼或裝置。\n')
 

@@ -1,6 +1,8 @@
 # Wisp Android 預覽版
 
-Wisp Android 0.1.5 開啟預設工作區時，第一次會顯示十碼配對碼。在 4090 的應用程式選單開啟「Wisp 手機配對」，輸入自己手機畫面上的代碼，回手機點「已核准，進入工作區」。之後開啟 App，使用 Android 系統指紋或支援的強式生物辨識即可進入 morris 的工作區。手機更換金鑰或重新安裝時需再次配對。一般瀏覽器沿用網站原有登入。
+Wisp Android 0.1.6 開啟預設工作區時，第一次會顯示十碼配對碼。在 4090 的應用程式選單開啟「Wisp 手機配對」，輸入自己手機畫面上的代碼，回手機點「已核准，進入工作區」。之後開啟 App，使用 Android 系統指紋或支援的強式生物辨識即可進入 morris 的工作區。手機更換金鑰或重新安裝時需再次配對。一般瀏覽器沿用網站原有登入。
+
+配對後，預設開啟 Android 原生工作區。可從專案接續對話、傳送訊息，或從「我的任務」查看保留的任務卡、驗收條件與 Goal 文件。「其他操作」中的「完整工作區」可開啟網頁版的進階操作。
 
 手機工作區頂端的「手機設定」可變更 HTTPS 連線位置及檢查更新。已啟用 Wisp Core 桌面外掛的工作區，也可從設定列表開啟「Wisp 手機設定」。離線時可長按手機桌面的 Wisp 圖示選「Wisp 設定」。自訂 HTTPS 位置沿用瀏覽器及該網站的登入方式。
 
@@ -17,5 +19,7 @@ Wisp Android 0.1.5 開啟預設工作區時，第一次會顯示十碼配對碼�
 ```text
 python wisp/android/build-apk.py --java-home /path/to/jdk-17 --build-tools /path/to/build-tools/36.0.0 --android-jar /path/to/platforms/android-36/android.jar --preview-keystore /private/path/wisp-preview.p12 --output /path/to/Wisp-Android.apk
 ```
+
+建置第一次從 Maven Central 下載 SHA-256 固定的 Java-WebSocket 與 SLF4J。離線建置可用 WISP_ANDROID_DEPENDENCIES 指向已快取的相同版本。
 
 發佈更新時，遞增 `AndroidManifest.xml` 的 `versionCode` 並更新三段式 `versionName`。沿用使用者已安裝版本的簽名金鑰，將輸出命名為 `Wisp-Android-<versionName>.apk`，並加上 `--emit-latest /path/to/latest.json`。先發佈版本化 APK 並從公開網址核對大小及 SHA-256，再原子替換同資料夾的 `latest.json`。保留既有版本化 APK，讓已開始的下載仍可完成。

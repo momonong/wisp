@@ -75,6 +75,19 @@ class ConversationProjectsTests(unittest.TestCase):
         self.assertEqual(len(first['items']) + len(following['items']), 3)
         self.assertIsNone(following['next_offset'])
 
+    def test_task_catalogue_retains_cards_without_an_active_conversation(self):
+        with self.store.connection() as conn:
+            task = {'objective': 'Read the Goal', 'status': 'ACCEPTED',
+                    'integration': {'status': 'APPLIED'}, 'repo': '/private/path'}
+            conn.execute('INSERT INTO tasks VALUES (?,?,?)', ('retained', 'old-session', json.dumps(task)))
+        response = self.client.get('/task-catalogue', params={'limit': 1})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('no-store', response.headers['cache-control'])
+        self.assertEqual(response.json(), {
+            'items': [{'objective_id': 'retained', 'session_id': 'old-session',
+                       'objective': 'Read the Goal', 'status': 'APPLIED'}], 'next_offset': 1})
+        self.assertIsNone(self.client.get('/task-catalogue?offset=1&limit=1').json()['next_offset'])
+
     def test_override_persists_with_lineage_and_can_restore_workspace(self):
         from wisp_test_core.store import Store
         response = self.assign('chat-tip', 'named', label='  新專案  ')

@@ -38,24 +38,26 @@ def decode(value, limit):
 
 
 @contextmanager
-def transaction(path):
+def transaction(path, *, write=True):
     path = Path(path)
     if not path.is_absolute() or path.parent.stat().st_uid != os.geteuid() or path.parent.stat().st_mode & 0o077:
         raise PermissionError('Private Wisp phone directory required')
     if path.is_symlink():
         raise PermissionError('Unexpected phone database symlink')
-    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    flags = os.O_CREAT | os.O_RDWR if write else os.O_RDONLY
+    fd = os.open(path, flags | os.O_NOFOLLOW, 0o600)
     try:
         info = os.fstat(fd)
         if info.st_uid != os.geteuid() or info.st_mode & 0o077:
             raise PermissionError('Private Wisp phone database required')
     finally:
         os.close(fd)
-    con = sqlite3.connect(path, timeout=5, isolation_level=None)
+    database = path if write else path.as_uri() + '?mode=ro'
+    con = sqlite3.connect(database, uri=not write, timeout=5, isolation_level=None)
     con.row_factory = sqlite3.Row
     try:
         con.execute('PRAGMA foreign_keys=ON')
-        con.execute('BEGIN IMMEDIATE')
+        con.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
         yield con
         con.commit()
     finally:
@@ -169,7 +171,7 @@ class Devices:
                            (digest(token), kind, int(self.clock()))).fetchone()
 
     def verify(self, kind, token):
-        with transaction(self.path) as con:
+        with transaction(self.path, write=False) as con:
             row = self._find(con, kind, token)
             return dict(row) if row else None
 

@@ -1,4 +1,5 @@
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -53,6 +54,14 @@ class PhoneTest(unittest.TestCase):
         self.assertFalse(self.devices.verify('edge',tokens['edge']))
         self.assertFalse(self.devices.verify('workspace',workspace))
         self.assertIn('code',self.devices.begin(self.public))
+
+    def test_asset_verification_reads_while_another_device_pairs(self):
+        nonce = self.approve()
+        token = self.devices.issue(nonce, self.signed(nonce))['edge']
+        writer = sqlite3.connect(self.devices.path)
+        self.addCleanup(writer.close)
+        writer.execute('BEGIN IMMEDIATE')
+        self.assertIsNotNone(self.devices.verify('edge', token))
 
     def test_expiry(self):
         self.now += 601

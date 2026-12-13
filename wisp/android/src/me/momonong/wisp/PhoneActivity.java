@@ -36,6 +36,7 @@ public final class PhoneActivity extends Activity {
     private CancellationSignal prompt;
     private WebView browser;
     private FrameLayout screen;
+    private NativeWorkspace nativeWorkspace;
     private int generation;
 
     @Override public void onCreate(Bundle state) {
@@ -64,6 +65,7 @@ public final class PhoneActivity extends Activity {
         generation++;
         if (prompt != null) prompt.cancel();
         prompt = null;
+        if (nativeWorkspace != null) nativeWorkspace.lock();
         if (browser != null) {
             browser.stopLoading();
             screen.removeAllViews();
@@ -75,6 +77,7 @@ public final class PhoneActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (nativeWorkspace != null) nativeWorkspace.destroy();
         worker.shutdownNow();
         super.onDestroy();
     }
@@ -205,6 +208,18 @@ public final class PhoneActivity extends Activity {
     }
 
     private void openWorkspace(int turn) {
+        String cookies = CookieManager.getInstance().getCookie(GatewayAddress.DEFAULT);
+        if (cookies == null || cookies.isEmpty()) { failure(turn); return; }
+        if (nativeWorkspace == null) {
+            nativeWorkspace = new NativeWorkspace(this, screen,
+                    () -> startActivity(new Intent(this, SettingsActivity.class)),
+                    () -> { nativeWorkspace.lock(); openFullWorkspace(generation); },
+                    () -> { nativeWorkspace.lock(); begin(); });
+        }
+        nativeWorkspace.open(cookies);
+    }
+
+    private void openFullWorkspace(int turn) {
         browser = new WebView(this);
         WebSettings settings = browser.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -268,6 +283,11 @@ public final class PhoneActivity extends Activity {
 
     @Override public void onBackPressed() {
         if (browser != null && browser.canGoBack()) browser.goBack();
-        else super.onBackPressed();
+        else if (browser != null) {
+            if (browser.getParent() instanceof ViewGroup) ((ViewGroup) browser.getParent()).removeView(browser);
+            browser.destroy();
+            browser = null;
+            openWorkspace(generation);
+        } else if (nativeWorkspace == null || !nativeWorkspace.back()) super.onBackPressed();
     }
 }

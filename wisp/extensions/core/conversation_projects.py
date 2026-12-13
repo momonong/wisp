@@ -107,6 +107,21 @@ class Assignment(BaseModel):
 
 
 def mount(router, get_store):
+    @router.get('/task-catalogue')
+    def task_catalogue(offset: int = Query(default=0, ge=0),
+                       limit: int = Query(default=40, ge=1, le=100)):
+        # Keep cards reachable even after a conversation leaves the recent list.
+        try:
+            with get_store().connection(immediate=False) as conn:
+                rows = conn.execute("""SELECT id, session, substr(json_extract(body, '$.objective'), 1, 240),
+                        coalesce(json_extract(body, '$.integration.status'), json_extract(body, '$.status'))
+                    FROM tasks ORDER BY rowid DESC LIMIT ? OFFSET ?""", (limit + 1, offset)).fetchall()
+            return {'items': [dict(zip(('objective_id', 'session_id', 'objective', 'status'), row))
+                              for row in rows[:limit]],
+                    'next_offset': offset + limit if len(rows) > limit else None}
+        except (sqlite3.Error, OSError, ValueError):
+            raise HTTPException(503, 'TASK_STORE_UNAVAILABLE') from None
+
     @router.get('/conversation-projects')
     def list_projects(focused: str | None = Query(default=None, min_length=1, max_length=256),
                       offset: int = Query(default=0, ge=0), limit: int = Query(default=50, ge=1, le=100)):

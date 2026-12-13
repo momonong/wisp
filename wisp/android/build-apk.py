@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 from urllib.parse import urlsplit
+from urllib.request import urlopen
 from xml.etree import ElementTree
 from zipfile import ZIP_STORED, ZipFile
 
@@ -33,6 +34,36 @@ def release_version(apk):
     if apk.name != filename:
         raise SystemExit(f'Name the APK {filename} when emitting an update manifest.')
     return {'versionCode': code, 'versionName': version, 'file': filename}
+
+
+# The mobile client uses the gateway's existing WebSocket protocol. Pin build
+# inputs so Windows signing and Linux verification package the same libraries.
+MAVEN_ARTIFACTS = {
+    'org/java-websocket/Java-WebSocket/1.6.0/Java-WebSocket-1.6.0.jar':
+        'eae29213e4f16515639c28957200f011b3967fffcada1962cf0255d24919c22f',
+    'org/slf4j/slf4j-api/2.0.16/slf4j-api-2.0.16.jar':
+        'a12578dde1ba00bd9b816d388a0b879928d00bab3c83c240f7013bf4196c579a',
+}
+
+
+def mobile_libraries():
+    cache = Path(os.environ.get('WISP_ANDROID_DEPENDENCIES') or Path.home() / '.cache/wisp-android')
+    cache.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for artifact, digest in MAVEN_ARTIFACTS.items():
+        path = cache / Path(artifact).name
+        if not path.exists():
+            with urlopen('https://repo.maven.apache.org/maven2/' + artifact, timeout=30) as response:
+                data = response.read(1024 * 1024)
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise SystemExit('Android dependency download digest mismatch: ' + path.name)
+            with tempfile.NamedTemporaryFile(dir=cache, delete=False) as temp:
+                temp.write(data)
+            os.replace(temp.name, path)
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise SystemExit('Android dependency cache digest mismatch: ' + path.name)
+        paths.append(path)
+    return paths
 
 
 def build(args):
@@ -86,13 +117,16 @@ def build(args):
             'package me.momonong.wisp;\nfinal class UpdateSource {\n'
             f'    static final String MANIFEST = {json.dumps(args.update_feed)};\n'
             '    private UpdateSource() {}\n}\n', encoding='utf-8')
+        libraries = mobile_libraries()
         sources = sorted((*ROOT.joinpath('src').rglob('*.java'), *generated.rglob('*.java')))
-        subprocess.run([javac, '-encoding', 'UTF-8', '--release', '8', '-cp', args.android_jar,
+        subprocess.run([javac, '-encoding', 'UTF-8', '--release', '8', '-cp', os.pathsep.join(map(str, (args.android_jar, *libraries))),
                         '-d', classes, *sources], check=True)
         subprocess.run([java, '-cp', d8, 'com.android.tools.r8.D8', '--lib', args.android_jar,
-                        '--min-api', '26', '--output', dex, *sorted(classes.rglob('*.class'))], check=True)
+                        '--min-api', '26', '--output', dex, *sorted(classes.rglob('*.class')), *libraries], check=True)
         with ZipFile(unsigned, 'a', compression=ZIP_STORED) as apk:
             apk.write(dex / 'classes.dex', 'classes.dex')
+            for notice in sorted((ROOT / 'licenses').glob('*.txt')):
+                apk.write(notice, 'META-INF/wisp-licenses/' + notice.name)
         subprocess.run([zipalign, '-f', '4', unsigned, aligned], check=True)
         subprocess.run([java, '-jar', signer, 'sign', '--ks', args.preview_keystore, '--ks-key-alias', PREVIEW_ALIAS,
                         '--ks-pass', f'env:{PASSWORD_ENV}', '--key-pass', f'env:{PASSWORD_ENV}',
