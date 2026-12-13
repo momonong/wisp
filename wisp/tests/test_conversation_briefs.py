@@ -104,9 +104,9 @@ class ConversationBriefTests(unittest.TestCase):
         self.make_chats('named-chat', 'started-chat', titles={'named-chat': manual_name},
                         rotated=[('named-chat', 'named-tip')])
         options = [('assistant', 'A. 卡片；B. 清單；C. 設定。')]
-        self.assertIsNone(self.prepare('named-tip', 'choice-no-context', '對，就是 C。'))
+        self.assertIsNone(self.prepare('named-tip', 'choice-no-context', '對啊，就是 C。那接下來呢？'))
         self.assertIsNone(self.prepare('named-tip', 'unsure', '對，我還在想 C。', options))
-        self.assertIsNotNone(self.prepare('named-tip', 'manual', '對，就是 C。', options))
+        self.assertIsNotNone(self.prepare('named-tip', 'manual', '對啊，就是 C。那接下來呢？', options))
         self.assertEqual(self.save('named-tip', 'manual', '在設定頁顯示版本', '從設定頁確認目前版本。')['status'],
                          'saved')
         self.assertIsNotNone(self.prepare('started-chat', 'start', '請加入版本資訊。'))
@@ -125,6 +125,28 @@ class ConversationBriefTests(unittest.TestCase):
         self.assertEqual(rows['started-chat']['title'], '我的工作紀錄')
         self.assertEqual(rows['started-chat']['summary'], '在工作頁顯示應用程式版本。')
         self.assertEqual(rows['started-chat']['brief_source'], 'manual')
+
+    def test_natural_confirmations_and_unsettled_discussion_use_the_same_evidence(self):
+        self.make_chats('natural-chat')
+        options = [('assistant', 'A. 依日期排列；B. 依狀態排列；C. 按專案分類。')]
+        for index, (message, direction) in enumerate([
+                ('好啊，那就用專案分類對話。', '專案分類對話'),
+                ('我希望手機和桌面都按專案分類。', '手機和桌面都按專案分類')]):
+            with self.subTest(message=message):
+                self.assertIsNotNone(self.prepare('natural-chat', f'confirmed-{index}', message))
+                self.assertEqual(self.briefs._direction(message), direction)
+        for index, message in enumerate([
+                '我希望先討論怎樣分類比較好。',
+                '好啊，那你覺得呢？',
+                '好啊。',
+                '對，就是 C 嗎？']):
+            with self.subTest(message=message):
+                self.assertIsNone(self.prepare('natural-chat', f'unsettled-{index}', message, options))
+                self.assertEqual(self.briefs._direction(message), '')
+        choice = '對啊，就是 C。那接下來呢？'
+        self.assertEqual(self.briefs._direction(choice), '')
+        self.assertIsNone(self.prepare('natural-chat', 'unbound-choice', choice))
+        self.assertIsNotNone(self.prepare('natural-chat', 'bound-choice', choice, options))
 
     def test_offline_legacy_backfill_uses_direction_lock_semantic_title_and_provisional(self):
         self.make_chats('decided-chat', 'locked-chat', 'semantic-chat', 'provisional-chat', 'casual-chat',

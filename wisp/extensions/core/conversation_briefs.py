@@ -32,7 +32,7 @@ _GREETING = re.compile(r'^(?:hi|hello|hey|good (?:morning|evening)|你好|您好
 _GENERIC = re.compile(r'^(?:chat|new (?:chat|conversation)|untitled|bot chat|hello|hi|你好|嗨|新(?:增)?對話|未命名(?:對話)?|聊天)[.。!！ ]*$', re.I)
 _UNSETTLED = re.compile(r'^(?:(?:我)?(?:想問|想了解|想先|想討論|先討論|先聊|先分析|先比較|只是想|在想|在考慮|還沒|尚未|不確定|要不要|能不能|可不可以|可以先|是不是|如果|假設|也許|或許|可能|建議|有沒有)|'
                         r'(?:i (?:wonder|might|was thinking)|just (?:asking|curious)|if |maybe|perhaps|what if|should we|could we|can we|let.s discuss|let.s explore)\b)', re.I)
-_SETTLED = re.compile(r'^(?:我(?:們)?(?:的目標是|決定|確定要|選擇|選)|(?:已)?確認(?:方向|目標)(?:是|為|[:：])?|就(?:先)?(?:用|採用|做|照|選|是)|採用|'
+_SETTLED = re.compile(r'^(?:我(?:們)?(?:的目標是|決定|確定要|希望|選擇|選)|(?:已)?確認(?:方向|目標)(?:是|為|[:：])?|(?:那)?就(?:先)?(?:用|採用|做|照|選|是)|採用|'
                       r'(?:let.s go with|i(?:.ve| have)? decided(?: to| on)?|we(?:.ve| have)? decided(?: to| on)?|the goal is|i(?:.m| am) choosing|i choose|we choose)\s+)', re.I)
 _DIRECT = re.compile(r'^(?:(?:請|麻煩)(?:你)?|(?:我想請你|我想要|我要)|(?:幫|替)我|修(?:好|復|正)|實作|新增|加上|建立|製作|整理|完成|部署|找出|改(?:用|成|善)|選(?:擇)?\s*'
                      r'|(?:please|fix|build|create|make|add|implement|prepare|design|update|write|switch|use|go with|choose)\b)', re.I)
@@ -42,7 +42,7 @@ _STARTER = re.compile(r'^(?:(?:hi|hello|hey|你好|您好|嗨|哈囉)[,，!！.�
 _SENTENCE = re.compile(r'[。！？!?]|\.(?:\s|$)')
 _SECRET = re.compile(r'[\w.+-]+@[\w.-]+\.[a-z]{2,}|https?://|(?:^|\s)(?:[a-z]:\\|/[a-z._-]+/)|[a-f0-9]{32,}|'
                      r'(?:api[ _-]?key|access[ _-]?token|password|密碼|權杖)\s*[:=：]\s*\S+|\b(?:sk-|ghp_|gho_|bearer\s+)\w{8,}', re.I)
-_LEADING_ACK = re.compile(r'^(?:好(?:的)?|可以|沒問題|對|同意|ok(?:ay)?|yes|sounds good)[,，、!！。:.： ]+', re.I)
+_LEADING_ACK = re.compile(r'^(?:好(?:的|啊|呀|喔)?|可以|沒問題|對(?:啊|呀|喔)?|同意|ok(?:ay)?|yes|sounds good)[,，、!！。:.： ]+', re.I)
 _turns = OrderedDict()
 _turn_lock = Lock()
 
@@ -78,38 +78,42 @@ def compact_heading(text):
     return ''
 
 
+def _statements(value):
+    if not isinstance(value, str):
+        return
+    for sentence in re.split(r'(?<=[。！？!?])\s*|(?<=\.)\s+', _plain(value[:MAX_EXCERPT])):
+        clause = _LEADING_ACK.sub('', sentence).strip()
+        if clause and not clause.endswith(('?', '？')) and not _UNSETTLED.match(clause):
+            yield clause.rstrip('.。!！').rstrip()
+
+
 def _direction(value):
     """Conservative offline recognition. Short or referential choices need model context."""
-    value = _LEADING_ACK.sub('', _plain(value[:MAX_EXCERPT] if isinstance(value, str) else value))
-    for clause in re.split(r'[。！!]\s*|\.(?:\s|$)', value):
-        clause = clause.strip()
+    for clause in _statements(value):
         prefix = _SETTLED.match(clause)
-        if prefix and '?' not in clause and '？' not in clause:
+        if prefix:
             outcome = clause[prefix.end():].strip(' ：:,，')
-            if len(outcome) >= 6 and not _CHOICE.fullmatch(outcome) and not _UNSETTLED.match(outcome):
-                return outcome if not _SECRET.search(outcome) else ''
+            if (len(outcome) >= 6 and not _CHOICE.fullmatch(outcome)
+                    and not _UNSETTLED.match(outcome) and not _SECRET.search(outcome)):
+                return outcome
     return ''
 
 
 def _eligible(value, previous_assistant):
-    if not isinstance(value, str):
-        return False
-    value = _plain(value[:MAX_EXCERPT])
-    value = _LEADING_ACK.sub('', value)
-    if not value or _GREETING.fullmatch(value) or _UNSETTLED.match(value):
-        return False
-    if _direction(value):
-        return True
-    prefix = _SETTLED.match(value) or _DIRECT.match(value)
-    if not prefix or '?' in value or '？' in value:
-        return False
-    outcome = value[prefix.end():].strip(' ：:,，')
-    if choice := _CHOICE.fullmatch(outcome):
-        token = next(group for group in choice.groups() if group is not None)
-        return bool(re.search(
-            rf'(?:方案|選項|option|第)\s*{re.escape(token)}(?![a-z0-9])|(?<![a-z0-9]){re.escape(token)}[.)、:：]',
-            previous_assistant, re.I))
-    return len(outcome.strip(' !！.。')) >= 3 and not _UNSETTLED.match(outcome)
+    for clause in _statements(value):
+        prefix = _SETTLED.match(clause) or _DIRECT.match(clause)
+        if not prefix:
+            continue
+        outcome = clause[prefix.end():].strip(' ：:,，')
+        if choice := _CHOICE.fullmatch(outcome):
+            token = next(group for group in choice.groups() if group is not None)
+            if re.search(
+                    rf'(?:方案|選項|option|第)\s*{re.escape(token)}(?![a-z0-9])|(?<![a-z0-9]){re.escape(token)}[.)、:：]',
+                    previous_assistant, re.I):
+                return True
+        elif len(outcome) >= 3 and not _UNSETTLED.match(outcome):
+            return True
+    return False
 
 
 def _turn_candidates(user_message, history):
