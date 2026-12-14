@@ -89,7 +89,7 @@ PROPOSE = {'name':'wisp_propose','description':'提出或更新 Wisp 任務卡�
                  'required':['type','id','steps','expected','artifact_paths'],'additionalProperties':False}]}}},
                 'additionalProperties':False},
         'read_paths':PATHS, 'allowed_paths':PATHS, 'allowed_commands':COMMANDS,
-        'model':{'type':'string','description':'可省略以使用 Hermes 設定模型；實際模型會顯示在批准卡。'}},
+        'model':{'type':'string','description':'預設省略，沿用 Hermes 的模型與推理強度。只有使用者明確指定模型時才填寫。'}},
         'required':['objective'],'additionalProperties':False}}
 STATUS = {'name':'wisp_status','description':'唯讀取得當前對話的 Wisp 任務、測試、Diff 與來源；不啟動模型。',
     'parameters':{'type':'object','properties':{'objective_id':{'type':'string'},

@@ -1,7 +1,7 @@
 """Profile default shared by new Hermes chats and new Wisp task cards."""
 from .provider import CODEX_BASE_URL, HERMES_PROVIDERS, OPENAI_API_BASE_URL, TRANSPORTS, direct_api_base_allowed
 
-MODELS = ('gpt-6.2-sol', 'gpt-6.2-astra')
+MODELS = ('gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-astra')
 
 
 def source(config):

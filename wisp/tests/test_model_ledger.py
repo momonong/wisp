@@ -78,6 +78,45 @@ class ModelLedgerTests(unittest.TestCase):
                 runtime.current_development_route()
             self.assertEqual(options.read_bytes(), before)
 
+    def test_astra_63_subscription_matches_chat_effort_and_keeps_approved_task(self):
+        from wisp_test_core import runtime
+        from hermes_cli.config import load_config_readonly
+        from hermes_constants import resolve_reasoning_config
+        from agent.transports.codex import ResponsesApiTransport
+
+        profile = self.root / 'subscription'
+        profile.mkdir()
+        options = profile / 'config.yaml'
+        model = 'gpt-6.3-astra'
+        with patch.dict(os.environ, {'HERMES_HOME': str(profile)}):
+            options.write_text('model: {provider: openai-codex, default: gpt-6.2-sol}\n'
+                               'agent: {reasoning_effort: high}\n')
+            original = self.create_task('old', runtime.current_development_route())
+            ident = original['objective_id']
+            self.service.approve('old', ident, 1)
+            self.assertEqual(runtime.current_development_route(model), ('hermes-openai-codex', model, 'high'))
+            for effort in ('high', 'xhigh'):
+                with self.subTest(effort=effort):
+                    options.write_text(json.dumps({'model': {'provider': 'openai-codex', 'default': model},
+                                                   'agent': {'reasoning_effort': effort}}))
+                    route = runtime.current_development_route()
+                    self.assertEqual(route, ('hermes-openai-codex', model, effort))
+                    current = runtime.source_status()['model_selection']['current']
+                    self.assertEqual((current['provider'], current['model'], current['reasoning_effort']), route)
+                    wire = ResponsesApiTransport().build_kwargs(
+                        model, [{'role': 'user', 'content': 'test'}], instructions='test',
+                        provider='openai-codex', is_codex_backend=True,
+                        base_url='https://chatgpt.com/backend-api/codex',
+                        reasoning_config=resolve_reasoning_config(load_config_readonly(), model))
+                    card = self.create_task('new-' + effort, route)
+                    self.assertEqual((card['model'], card['reasoning_effort']),
+                                     (wire['model'], wire['reasoning']['effort']))
+            previous = self.service.store.load(ident)
+            self.assertEqual((previous['model'], previous['reasoning_effort']), ('gpt-6.2-sol', 'high'))
+            self.assertEqual(runtime.current_development_route('gpt-6.2-astra')[1], 'gpt-6.2-astra')
+            with self.assertRaisesRegex(ValueError, 'MODEL_SELECTION_INVALID'):
+                runtime.current_development_route('unlisted-model')
+
     def test_unapproved_api_card_switches_to_current_subscription_before_approval(self):
         from fastapi import HTTPException
         from wisp_test_core import runtime
