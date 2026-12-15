@@ -112,13 +112,14 @@ print(json.dumps(memories.list_all(service.store)))
 
     def test_hook_reloads_preferences_for_new_chat_and_after_delete_without_replay(self):
         import wisp_test_core as core
-        from wisp_test_core import memories
+        from wisp_test_core import memories, memory_context
 
         hooks, middleware = {}, {}
         ctx = SimpleNamespace(register_tool=lambda **_: None, register_system_prompt_section=lambda *_: None,
             register_hook=lambda name, hook: hooks.setdefault(name, []).append(hook),
             register_middleware=lambda name, callback: middleware.setdefault(name, callback))
         core.register(ctx)
+        self.assertIn(memory_context.start_turn, hooks['pre_llm_call'])
         request = {'input': [{'role': 'user', 'content': [{'type':'input_text', 'text':'幫我規劃交付'}]}],
                    'instructions': '任何工具須由人類批准', 'tools': [{'name': 'wisp_propose'}],
                    'store': False}
@@ -130,8 +131,8 @@ print(json.dumps(memories.list_all(service.store)))
              patch.object(core.runtime, 'get_service', return_value=self.service), \
              patch.object(core.runtime, 'current_workspace', return_value={'primary':str(self.repo), 'references':[]}):
             for turn in turns:
-                hook = next(h for h in hooks['pre_llm_call'] if h is not core.recall)
-                self.assertIsNone(hook(**turn, user_message='Wisp Goal 草稿（尚未開工）\n幫我規劃交付', is_first_turn=True))
+                self.assertIsNone(memory_context.start_turn(
+                    **turn, user_message='Wisp Goal 草稿（尚未開工）\n幫我規劃交付', is_first_turn=True))
                 result = middleware['llm_request'](request=request, **turn)['request']
                 self.assertIn(SAFE_FORMAT, json.dumps(result, ensure_ascii=False))
                 self.assertEqual(result['instructions'], request['instructions'])
