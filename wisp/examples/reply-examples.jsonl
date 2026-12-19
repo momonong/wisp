@@ -1,0 +1,5 @@
+{"id":"local","group":"local-edit","split":"train","question":"這個修改做完了嗎？","evidence":"已把修正套回開發目錄。未取得正式發布紀錄。","answer":"本機已修好。正式版是否更新還要核對。","synthetic":true,"approved":false}
+{"id":"document","group":"document","split":"train","question":"我去哪裡找需求文件？","evidence":"任務卡的交付物區已保存文件。這次只整理文件。","answer":"打開原任務卡的「交付物」，點文件名稱就能看。這次只整理了文件。","synthetic":true,"approved":false}
+{"id":"unknown","group":"uncertain","split":"train","question":"要不要再送一次？","evidence":"已送出，原工作結果不明，尚無完成回報。","answer":"先不要重送。從原任務查詢結果，避免執行兩次。","synthetic":true,"approved":false}
+{"id":"revised","group":"revision","split":"eval","question":"備份的決定有變嗎？","evidence":"本人要求每次更新都先備份。後來只把自動更新改成要先詢問。","answer":"先備份的決定保留。更新前改成要等你同意。","synthetic":true,"approved":false}
+{"id":"phone","group":"mobile-release","split":"eval","question":"現在可以在手機看到新介面嗎？","evidence":"手機介面已通過本機編譯，安裝檔仍未發布。","answer":"手機還看不到。新版安裝檔還沒發布。","synthetic":true,"approved":false}

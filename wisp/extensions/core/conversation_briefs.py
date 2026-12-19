@@ -254,7 +254,7 @@ def _fallback(row, entry, texts, semantic):
     return f'對話 · {day}{entry["key"][-6:]}', '這個對話尚無足夠內容可確認目標。', 'provisional'
 
 
-def enrich(store, rows, entries):
+def enrich(store, rows, entries, *, latest_by_session=None):
     """Add common list metadata without mutating Hermes titles or transcripts."""
     if not rows:
         return
@@ -290,6 +290,17 @@ def enrich(store, rows, entries):
                 title, summary, source = heading, _format_sentence('已選定的方向是', direction), 'historical_direction'
             else:
                 title, summary, source = _fallback(row, entry, texts, _semantic_title(titles, lineage, row))
+                # A receipt describes the latest task. It cannot set a goal or give permission.
+                if latest_by_session:
+                    from .progress_text import describe_delivery
+                    receipt = max((latest_by_session[sid] for sid in lineage if sid in latest_by_session),
+                                  default=None)
+                    if receipt:
+                        _, _, status, kind, document = receipt
+                        delivery = describe_delivery({'integration':{'status':status, 'kind':kind},
+                                                      'completion':{'source_apply_required':not document}})
+                        if delivery:
+                            summary = delivery['result']
         if named:
             title, source = _plain(named), 'manual'
             if len(title) > MAX_TITLE:

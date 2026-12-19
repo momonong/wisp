@@ -9,6 +9,12 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.StyleSpan;
+import android.text.style.TypefaceSpan;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -25,6 +31,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -827,17 +835,90 @@ final class NativeWorkspace {
         return "";
     }
 
+    private void openConversationCards() {
+        rememberDraft();
+        cardFromCatalogue = false;
+        page = Page.CARDS;
+        draw();
+    }
+
+    private static final Pattern EMPHASIS =
+            Pattern.compile("`([^`\\n]+)`|\\*\\*([^*\\n]+)\\*\\*");
+
+    private static void inlineText(SpannableStringBuilder out, String line) {
+        if (line.startsWith("    ") || line.startsWith("\t")) {
+            out.append(line);
+            return;
+        }
+        Matcher match = EMPHASIS.matcher(line);
+        int offset = 0;
+        while (match.find()) {
+            out.append(line, offset, match.start());
+            int start = out.length();
+            boolean code = match.group(1) != null;
+            out.append(match.group(code ? 1 : 2));
+            out.setSpan(
+                    code ? new TypefaceSpan("monospace") : new StyleSpan(Typeface.BOLD),
+                    start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            offset = match.end();
+        }
+        out.append(line, offset, line.length());
+    }
+
+    private void appendMessage(String msg, boolean assistant) {
+        TextView paragraph = text("", 16, false);
+        paragraph.setTextIsSelectable(true);
+        paragraph.setLineSpacing(dp(2), 1.16f);
+        paragraph.setPadding(0, 0, 0, dp(13));
+        if (!assistant) {
+            paragraph.setText(msg);
+            body.addView(paragraph);
+            return;
+        }
+
+        // One selectable text view per message, even for long lists. Never execute markup.
+        SpannableStringBuilder out = new SpannableStringBuilder();
+        boolean showCards = false;
+        String previous = "";
+        final int flags = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE;
+        for (ChatBlocks.Block block : ChatBlocks.parse(msg)) {
+            String kind = block.kind;
+            if ("card".equals(kind)) {
+                showCards = true;
+                continue;
+            }
+            if (out.length() > 0) {
+                boolean adjacent = "bullet".equals(kind) && kind.equals(previous);
+                out.append(adjacent || "heading".equals(previous) ? "\n" : "\n\n");
+            }
+            int start = out.length();
+            if ("code".equals(kind)) {
+                out.append(block.text);
+                if (out.length() > start)
+                    out.setSpan(new TypefaceSpan("monospace"), start, out.length(), flags);
+            } else {
+                if ("bullet".equals(kind)) out.append("•  ");
+                if ("quote".equals(kind)) out.append("│ ");
+                inlineText(out, block.text);
+                if ("heading".equals(kind) && out.length() > start) {
+                    out.setSpan(new StyleSpan(Typeface.BOLD), start, out.length(), flags);
+                    out.setSpan(new RelativeSizeSpan(1.13f), start, out.length(), flags);
+                }
+                if ("quote".equals(kind))
+                    out.setSpan(new ForegroundColorSpan(color(R.color.entry_muted)), start, out.length(), flags);
+            }
+            previous = kind;
+        }
+        if (out.length() > 0) {
+            paragraph.setText(out);
+            body.addView(paragraph);
+        }
+        if (showCards) body.addView(button("查看這段對話的任務卡", this::openConversationCards));
+    }
+
     private void chat() {
         LinearLayout tools = row();
-        tools.addView(
-                button(
-                        "查看任務卡",
-                        () -> {
-                            rememberDraft();
-                            cardFromCatalogue = false;
-                            page = Page.CARDS;
-                            draw();
-                        }));
+        tools.addView(button("查看任務卡", this::openConversationCards));
         tools.addView(
                 button(
                         "更新對話",
@@ -914,10 +995,7 @@ final class NativeWorkspace {
                             who.setTextColor(color(R.color.entry_green));
                             who.setPadding(0, dp(12), 0, dp(3));
                             body.addView(who);
-                            TextView paragraph = text(msg, 16, false);
-                            paragraph.setTextIsSelectable(true);
-                            paragraph.setPadding(0, 0, 0, dp(13));
-                            body.addView(paragraph);
+                            appendMessage(msg, role.equals("assistant"));
                             line(body);
                         }
                         if (rows.length() == 0) body.addView(text("從第一則訊息開始。", 16, false));
@@ -1125,6 +1203,8 @@ final class NativeWorkspace {
     }
 
     private static String state(JSONObject task) {
+        String label = str(task.optJSONObject("delivery"), "label", "");
+        if (!label.isEmpty()) return label;
         String s = str(task.optJSONObject("integration"), "status", task.optString("status"));
         switch (s) {
             case "DRAFT":
@@ -1136,8 +1216,18 @@ final class NativeWorkspace {
                 return "待檢閱";
             case "ACCEPTED":
                 return "已接受";
+            case "DOCUMENT_SAVED":
+                return "文件已保存";
             case "APPLIED":
-                return "已套用";
+                return "已套回本機";
+            case "VERIFYING":
+                return "檢查中";
+            case "WAITING_SCOPE_APPROVAL":
+                return "等你確認工作範圍";
+            case "WAITING_CHECKPOINT":
+                return "等你檢閱這個階段";
+            case "RECOVERY_REQUIRED":
+                return "先核對檔案和備份";
             case "RUNNING":
                 return "執行中";
             case "FAILED":
@@ -1167,6 +1257,8 @@ final class NativeWorkspace {
                     card = task;
                     heading(body, str(task, "objective", "任務"));
                     body.addView(text(state(task), 16, true));
+                    String next = str(task.optJSONObject("delivery"), "next_step", "");
+                    if (!next.isEmpty()) body.addView(text(next, 15, false));
                     JSONObject spec = task.optJSONObject("locked_spec");
                     if (spec == null) spec = task.optJSONObject("spec");
                     if (spec != null) {

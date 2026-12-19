@@ -37,7 +37,13 @@ class PluginTests(unittest.TestCase):
                 status='ACCEPTED', integration={'status':'APPLIED'}))
             applied = json.loads(core.status({'objective_id': ident}))['answer_brief'][0]
             self.assertEqual(applied['result'], '修改已套回本機專案。')
-            self.assertIn('尚未', applied['next_step'])
+            self.assertIn('另行核對', applied['next_step'])
+            self.service.store.update(ident, lambda row: row.update(
+                completion={'source_apply_required': False},
+                integration={'status': 'APPLIED', 'kind': 'profile_delivery'}))
+            document = json.loads(core.status({'objective_id': ident}))['answer_brief'][0]
+            self.assertEqual(document['result'], '文件已保存。')
+            self.assertNotIn('套回', str(document))
             self.assertEqual(self.launched, [])
 
     def test_model_tools_exclude_development_approval_and_mail_dispatch(self):

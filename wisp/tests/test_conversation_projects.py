@@ -76,6 +76,54 @@ class ConversationProjectsTests(unittest.TestCase):
         self.assertEqual(len(first['items']) + len(following['items']), 3)
         self.assertIsNone(following['next_offset'])
 
+    def test_review_tracks_compacted_conversation_and_only_current_evidence(self):
+        from wisp_test_core.service import Service
+        service = Service(self.store.root, launch=lambda _: self.fail('must not launch'))
+        repo = self.home / 'private-repo'
+        repo.mkdir()
+        (repo / 'a.py').write_text('print(1)\n')
+        task = service.propose('chat-root', repo, {'objective': 'Verify the new project view',
+            'read_paths': ['a.py'], 'allowed_paths': ['a.py'],
+            'allowed_commands': [{'id': 'test', 'argv': ['python3', '-B', 'a.py']}],
+            'model': 'test-model', 'provider': 'hermes-openai-codex'})
+        ident = task['objective_id']
+        service.record_note('chat-root', ident, 1, '1'*32, 'decision', 'show the portfolio first')
+        service.record_note('chat-root', ident, 1, '2'*32, 'decision', 'stale decision')
+        service.update_note('chat-root', ident, 1, '2'*32, 1, 'withdrawn')
+        self.store.update(ident, lambda t: t.update(candidate_fingerprint='latest', diff='+' * 8021,
+            changes=['a.py'], checks=[{'id':'test', 'version':1, 'fingerprint':'old',
+                                        'exit_code':0, 'output':'private logs'}]))
+        before = self.store.load(ident)
+        def review(session):
+            return self.client.get('/conversation-review', params={'session_id': session})
+        response = review('chat-tip')
+        self.assertEqual(response.status_code, 200, response.text[:100])
+        self.assertIn('no-store', response.headers['cache-control'])
+        card, = response.json()['tasks']
+        self.assertEqual(card['tests'], {'passed':0, 'required':1})
+        self.assertEqual(card['files'], ['a.py'])
+        self.assertTrue(card['diff_truncated'])
+        self.assertEqual(len(card['diff']), 8000)
+        self.assertEqual(card['notes'], [{'kind':'decision', 'text':'show the portfolio first', 'source':'gui'}])
+        for secret in ['private-repo', 'private logs', 'stale decision', 'approval_version']:
+            self.assertNotIn(secret, response.text)
+        self.assertEqual(review('chat-alone').json()['tasks'], [])
+        for unknown in ('chat-root', 'cron-job', 'missing'):
+            self.assertEqual(review(unknown).status_code, 404)
+        self.assertEqual(self.store.load(ident), before)
+        self.store.update(ident, lambda t: t['checks'][0].update(fingerprint='latest'))
+        self.assertEqual(review('chat-tip').json()['tasks'][0]['tests']['passed'], 1)
+        from wisp_test_core import history_evidence
+        from test_history_evidence import entry
+        history_evidence.save(self.store, str(repo), history_evidence.prepare({'entries':[entry(1)]}, {'T07'}), 'test')
+        self.assertNotIn('history_quotes', review('chat-tip').json())
+        service.set_project_sharing('chat-root', ident, 1, True)
+        self.assertEqual(review('chat-tip').json()['history_quotes'][0]['quote'], '原句 1')
+        self.assertNotIn('history_quotes', review('chat-alone').json())
+        self.assertNotIn('history_quotes', service.project_context('chat-tip', repo))
+        service.set_project_sharing('chat-root', ident, 1, False)
+        self.assertNotIn('history_quotes', review('chat-tip').json())
+
     def test_task_catalogue_retains_cards_without_an_active_conversation(self):
         with self.store.connection() as conn:
             task = {'objective': 'Read the Goal', 'status': 'ACCEPTED',

@@ -143,7 +143,7 @@ def describe(store, rows, native=None):
     ids = list(dict.fromkeys(session for row in rows for session in lineage(row)))
     owners, folders = native if native is not None else native_directory(store, rows)
     materialize(store, rows)
-    manual, choices, workspace, repos = {}, {}, {}, {}
+    manual, choices, workspace, repos, latest = {}, {}, {}, {}, {}
     with store.connection(immediate=False) as conn:
         has_picker = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
                                   "AND name='workspace_selection'").fetchone()
@@ -155,10 +155,14 @@ def describe(store, rows, native=None):
             if has_picker:
                 workspace.update(conn.execute("SELECT session,json_extract(body,'$.primary') FROM workspace_selection "
                                               f'WHERE session IN ({keys})', chunk))
-            for session, path in conn.execute("SELECT session,json_extract(body,'$.repo') FROM tasks "
-                    f"WHERE session IN ({keys}) AND json_extract(body,'$.repo') <> '' "
-                    "ORDER BY json_extract(body,'$.updated_at') DESC, id DESC", chunk):
-                repos.setdefault(session, path)
+            for sid, path, at, seq, status, kind, document in conn.execute(
+                    "SELECT session,json_extract(body,'$.repo'),coalesce(json_extract(body,'$.updated_at'),0),"
+                    "rowid,json_extract(body,'$.integration.status'),json_extract(body,'$.integration.kind'),"
+                    "json_type(body,'$.completion.source_apply_required')='false' FROM tasks "
+                    f"WHERE session IN ({keys}) ORDER BY 3 DESC, id DESC", chunk):
+                if path:
+                    repos.setdefault(sid, path)
+                latest.setdefault(sid, (at, seq, status, kind, document))
 
     entries = []
     for row in rows:
@@ -185,7 +189,7 @@ def describe(store, rows, native=None):
         entries.append({'id': row['id'], 'key': key, 'title': (row.get('title') or '').strip()[:240],
                         'project': label, 'group': group, 'source': source, 'legacyLabel': legacy, 'project_schema': 2})
     from .conversation_briefs import enrich
-    enrich(store, rows, entries)
+    enrich(store, rows, entries, latest_by_session=latest)
     return entries
 
 
@@ -199,7 +203,42 @@ class Assignment(BaseModel):
     pending: bool = False
 
 
+def review_card(task):
+    # Share validation of candidate versions and manual acceptance with task recall.
+    # Do not return workspaces, transcripts, command logs or approval tokens.
+    from .service import Service
+    from .conversation_briefs import compact_heading
+    summary = Service.progress(task)
+    files = summary['changed_files']
+    diff = task.get('diff') or ''
+    notes = [{'kind': note['kind'], 'text': note['text'],
+              'source': note.get('source', {}).get('channel', 'unknown')} for note in summary['notes']]
+    return {key: summary[key] for key in ('status', 'integration_status', 'tests', 'manual_acceptance',
+            'next_step', 'notes_truncated', 'delivery') if key in summary} | {
+        'title': compact_heading(summary['objective']) or '任務卡', 'notes': notes,
+        'files': files[:12], 'file_count': len(files),
+        'diff': diff[:8000], 'diff_truncated': len(diff) > 8000}
+
+
 def mount(router, get_store):
+    @router.get('/conversation-review')
+    def conversation_review(session_id: str = Query(min_length=1, max_length=256)):
+        try:
+            store = get_store()
+            with session_db(store) as db:
+                row = find_conversation(db, session_id) if db is not None else None
+            if row is None or row['id'] != session_id:
+                raise HTTPException(404, 'CONVERSATION_NOT_FOUND')
+            cards, more = store.conversation_tasks(lineage(row), limit=6)
+            from .history_evidence import recent
+            repos = {card.get('repo') for card in cards}
+            repo = next(iter(repos)) if len(repos) == 1 and not more else None
+            history = recent(store, repo) if repo else []
+            return {'session_id': session_id, 'tasks': [review_card(task) for task in cards], 'more': more,
+                    **({'history_quotes': history} if history else {})}
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
+            raise HTTPException(503, 'CONVERSATION_REVIEW_UNAVAILABLE') from None
+
     @router.get('/task-catalogue')
     def task_catalogue(offset: int = Query(default=0, ge=0),
                        limit: int = Query(default=40, ge=1, le=100)):
@@ -207,7 +246,11 @@ def mount(router, get_store):
         try:
             with get_store().connection(immediate=False) as conn:
                 rows = conn.execute("""SELECT id, session, substr(json_extract(body, '$.objective'), 1, 240),
-                        coalesce(json_extract(body, '$.integration.status'), json_extract(body, '$.status'))
+                        CASE WHEN json_extract(body, '$.integration.status')='APPLIED' AND
+                            (json_extract(body, '$.integration.kind')='profile_delivery'
+                             OR json_type(body, '$.completion.source_apply_required')='false')
+                        THEN 'DOCUMENT_SAVED'
+                        ELSE coalesce(json_extract(body, '$.integration.status'), json_extract(body, '$.status')) END
                     FROM tasks ORDER BY rowid DESC LIMIT ? OFFSET ?""", (limit + 1, offset)).fetchall()
             from .conversation_briefs import compact_heading
             items = [dict(zip(('objective_id', 'session_id', 'objective', 'status'), row)) for row in rows[:limit]]

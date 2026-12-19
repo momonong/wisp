@@ -7,6 +7,7 @@ import time
 import uuid
 
 from .store import Store
+from .progress_text import describe_delivery
 from . import artifacts, checkpoints, general_goal, goal_alignment, manual_reviews, model_ledger
 from . import collaboration as collab
 from . import workspace as ws
@@ -452,6 +453,8 @@ class Service:
             result.setdefault(key, default)
         if task.get('round', 1) == 1:
             result.update(round_diff=task['diff'], round_changes=list(task['changes']))
+        if delivery := describe_delivery(task):
+            result['delivery'] = delivery
         result['execution_state'] = scope_approval.execution_state(task)
         result['execution_seconds'] = execution_clock.used(task)
         result['spec_ready'] = collab.ready(task)
@@ -545,28 +548,23 @@ class Service:
         applied = (task.get('integration') or {}).get('status')
         next_step = {'DRAFT': '繼續釐清規格並核對逐條驗收。只有本人按確認定稿並開工才執行。',
                 'PROPOSED': '核對範圍後批准開發。', 'RUNNING': '查看目前進度，等待開發完成。',
-                'WAITING_SCOPE_APPROVAL': '核對新增路徑、測試與額度，決定是否批准擴張。',
-                'SCOPE_APPROVED': '擴張已批准，可從原候選接續。',
+                'WAITING_SCOPE_APPROVAL': '請確認新增的檔案、測試和用量，再決定要不要繼續。',
+                'SCOPE_APPROVED': '擴張已批准，可以接著做。',
                 'SCOPE_RECOVERY_REQUIRED': '候選檔案和批准時不同。可繼續討論，核對候選後再接續。',
-                'WAITING_CHECKPOINT': '核對階段候選與測試，在原任務卡決定接續或調整。',
-                'VERIFYING': '正在離線驗證候選，不會呼叫模型。',
-                'WAITING_APPROVAL': '核對並批准或拒絕驗收命令。', 'REVIEW': '核對 Diff 與測試，再接受候選或退回修正。',
-                'ACCEPTED': '候選已接受；預覽來源差異，再決定是否套回專案。',
+                'WAITING_CHECKPOINT': '請看這一階段的成果和測試，再決定繼續或調整。',
+                'VERIFYING': '正在本機檢查修改，不會使用模型。',
+                'WAITING_APPROVAL': '核對並批准或拒絕驗收命令。', 'REVIEW': '打開任務卡看修改和測試結果，決定採用或繼續修改。',
+                'ACCEPTED': '先看修改內容，再決定是否套回專案。',
                 'FAILED': '核對失敗原因與現存候選，先不要自動開始新任務。',
-                'TERMINATION_UNKNOWN': '保留原收據並確認結果，不可重送或改 key 派發。',
-                'CANCEL_REQUESTED': '等待程序與遠端請求狀態確認。',
+                'TERMINATION_UNKNOWN': '先查原任務的執行紀錄。結果確認前不可重送。',
+                'CANCEL_REQUESTED': '正在確認工作是否已停止。',
                 'PROCESS_TERMINATED': '程序已停止，核對保留的候選與結果。',
                 'REJECTED': '提案已拒絕，不會執行。'}.get(state, '核對持久任務狀態。')
         if task.get('error') == 'REQUEST_LIMIT' and state == 'FAILED':
-            next_step = '請求額度已用完；保留 Diff，先核對現有成果，不自動重置或重派。'
-        if state == 'ACCEPTED' and (task.get('completion') or {}).get('source_apply_required') is False:
-            next_step = '交付物已驗收，可在原任務卡重新開啟。'
-        elif applied == 'APPLIED':
-            next_step = '已套回本機來源；尚未 Git 提交、推送或部署。'
-        elif applied == 'ROLLED_BACK':
-            next_step = '本次套用已撤回，候選與備份仍保留。'
-        elif applied in ('APPLYING', 'ROLLING_BACK', 'RECOVERY_REQUIRED'):
-            next_step = '套用／回復尚未確認；保留備份並檢查衝突，不可強制覆寫。'
+            next_step = '這次用量已到上限。改動仍保留在任務卡，請先查看成果。'
+        delivery = describe_delivery(task)
+        if delivery:
+            next_step = delivery['next_step']
         fingerprint = task.get('candidate_fingerprint')
         passed = sum(any(c.get('id') == command['id'] and c.get('exit_code') == 0 and
             c.get('version') == task['approval_version'] and fingerprint and c.get('fingerprint') == fingerprint
@@ -574,7 +572,7 @@ class Service:
         manual = [manual_reviews.result(task, item) for item in manual_reviews.criteria(task)]
         signed = sum(row['result'] == 'passed' for row in manual)
         if state == 'REVIEW' and signed < len(manual):
-            next_step = '開啟交付物，逐項簽核或把意見帶回原卡追修。'
+            next_step = '從任務卡打開交付物，確認內容或直接回覆要改的地方。'
         notes = task.get('notes',[])
         pending = [note for note in reversed(notes) if note['status'] in ('active','open')]
         note_summary = [{**{k:copy.deepcopy(v) for k,v in note.items() if k in ('id','kind','status','source','revision')},
@@ -589,6 +587,7 @@ class Service:
                 'tests': {'passed': passed, 'required': len(task['allowed_commands'])},
                 **({'manual_acceptance': {'passed': signed, 'required': len(manual)}} if manual else {}),
                 'integration_status': applied, 'next_step': next_step,
+                **({'delivery': delivery} if delivery else {}),
                 'notes':note_summary,
                 'notes_truncated':len(pending)>4 or any(note['text_truncated'] for note in note_summary),
                 'note_counts':{'open_todos':sum(n['status']=='open' for n in notes),
@@ -600,11 +599,14 @@ class Service:
         require(repo is not None, general_goal.NO_REPO)
         repo = Path(repo).absolute()
         require(repo.is_dir() and repo.resolve() == repo, 'CANONICAL_REPO_REQUIRED')
+        from .history_evidence import recent
         sharing, tasks, truncated = self.store.project(str(repo), session)
+        history = recent(self.store, str(repo), for_chat=True) if sharing['enabled'] else []
         # Only inspect tasks already visible through this profile/project gate.
         # Reconciliation records an absent owner; it never launches or retries.
         rows = [self.progress({**reconcile(self, task), 'notes':self.store.notes(task['objective_id'],task['session_id'])}) for task in tasks]
         return {'repo': str(repo), 'sharing': sharing, 'tasks': rows, 'truncated': truncated,
+            **({'history_quotes': history} if history else {}),
             'execution_authorized': False, 'scope': 'project' if sharing['enabled'] else 'current-session'}
 
     def set_project_sharing(self, session, ident, version, enabled, *, actor='human'):

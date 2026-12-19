@@ -196,13 +196,29 @@ def observe_owner_exit(service, task, child, owner):
                 raise
 
 
-def _launch_owner(service, task, runtime, *, hermes_home):
-    runner = Path(__file__).with_name('runner.py')
+def _owner_environment(hermes_home):
     env = {key: os.environ[key] for key in ('PATH','PYTHONPATH','SSL_CERT_FILE','SSL_CERT_DIR','LANG') if key in os.environ}
     # The GUI scopes profiles with contextvars, not process environment. Preserve
     # that trusted selection explicitly when crossing a process boundary.
     env['HERMES_HOME'] = str(hermes_home)
     env['PYTHONDONTWRITEBYTECODE'] = '1'
+    # A task owner may use the selected distribution, never install or update it.
+    env['HERMES_DISABLE_LAZY_INSTALLS'] = '1'
+    # The gateway can add the installed Hermes source root to sys.path without
+    # exporting it. Pass only the trusted runtime root, never project folders.
+    module = sys.modules.get('hermes_constants')
+    source = getattr(module, '__file__', None)
+    if source:
+        root = Path(source).resolve().parent
+        if (root / 'hermes_cli' / 'plugin_provider_requests.py').is_file():
+            env['PYTHONPATH'] = os.pathsep.join(dict.fromkeys(
+                [str(root), *filter(None, env.get('PYTHONPATH', '').split(os.pathsep))]))
+    return env
+
+
+def _launch_owner(service, task, runtime, *, hermes_home):
+    runner = Path(__file__).with_name('runner.py')
+    env = _owner_environment(hermes_home)
     child = subprocess.Popen([sys.executable, '-B', str(runner), str(service.root), task['objective_id'], str(task['approval_version']), json.dumps(runtime)],
         env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     try:

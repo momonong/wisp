@@ -1,10 +1,10 @@
 /* Wisp's native shell echoes the cream monitor, black screen and pixel lamp. */
 #wisp-home, #wisp-controls, body.wisp-in-chat #root {
-  --w-paper: light-dark(#f5f3ee,#151515);
-  --w-panel: light-dark(#fffef9,#20201f);
+  --w-paper: light-dark(#f6f6f4,#151515);
+  --w-panel: light-dark(#ffffff,#20201f);
   --w-ink: light-dark(#201f1c,#fcf9ee);
   --w-muted: light-dark(#605f59,#bdbbb3);
-  --w-rule: light-dark(#d6d3cb,#3b3b38);
+  --w-rule: light-dark(#e3e3df,#3b3b38);
   --w-hover: light-dark(#eae7de,#2a2a28);
   --w-signal: light-dark(#24612f,#88f673);
   --w-focus: light-dark(#257234,#99fb82);
@@ -16,7 +16,7 @@
   background:var(--w-paper);
 }
 #wisp-home *, #wisp-controls * {box-sizing:border-box}
-#wisp-home [hidden], #wisp-home[hidden], #wisp-controls[hidden] {display:none}
+#wisp-home [hidden], #wisp-home[hidden], #wisp-controls[hidden], #wisp-controls [hidden], #wisp-controls [data-resume] {display:none}
 #wisp-home {position:fixed; inset:0; z-index:2147483645; overflow:auto}
 #wisp-home::before {content:""; display:block; height:32px; -webkit-app-region:drag}
 .wisp-inner {width:min(840px,calc(100% - 72px)); margin:clamp(4px,3vh,36px) auto 56px}
@@ -38,7 +38,7 @@
 .wisp-heading, .wisp-catalogue-meta {display:flex; align-items:center; flex-wrap:wrap; gap:4px 16px}
 .wisp-heading {justify-content:space-between}
 #wisp-home h1 {font-size:clamp(24px,3vw,32px); font-weight:650; line-height:1.3; margin:0; outline:none}
-#wisp-home :is(button,summary), #wisp-controls button {
+:is(#wisp-home,#wisp-controls) :is(button,summary) {
   display:inline-flex; align-items:center; gap:9px; min-height:44px; padding:0; border:0;
   font:inherit; color:inherit; cursor:pointer; background:transparent; text-align:start;
 }
@@ -184,3 +184,156 @@ body.wisp-in-chat section[aria-label="目標確認"] summary {padding-block:4px}
 }
 #wisp-home [data-project-form] button {padding-inline:8px}
 #wisp-home [data-project-form] button[type=submit] {background:var(--w-ink); color:var(--w-paper); border-radius:6px}
+
+/* Project index and the session-scoped read-only review. */
+#wisp-home :is(.wisp-project-workspace,.wisp-conversations,[data-review]) {min-width:0}
+#wisp-home .wisp-project-workspace {display:grid; gap:20px; align-items:start}
+#wisp-home .wisp-project-workspace h2 {font-size:15px; margin:0; font-weight:650}
+#wisp-home .wisp-conversations > input {
+  width:100%; min-height:44px; margin:0 0 12px; background:var(--w-panel); color:var(--w-ink);
+  border:1px solid var(--w-rule); border-radius:10px; font:inherit; padding:8px 14px;
+}
+#wisp-home .wisp-conversations > input:focus {outline:2px solid var(--w-focus)}
+#wisp-home .wisp-conversations > [role=status]:not(:empty) {margin-bottom:10px; font-size:14px}
+#wisp-home .wisp-project-chat {display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center}
+#wisp-home .wisp-project-chat > button:first-child {grid-template-columns:12px minmax(0,1fr)}
+#wisp-home .wisp-project-chat > button:first-child::before {border-radius:50%}
+#wisp-home .wisp-project-chat [data-inspect] {
+  display:flex; font-size:14px; color:var(--w-signal); padding:4px 12px; border-radius:8px; min-height:44px;
+}
+#wisp-home .wisp-project-chat:has([aria-expanded=true]) {background:var(--w-panel)}
+#wisp-home .wisp-project-chat:has([aria-expanded=true]) > button:first-child::before {
+  border-color:var(--w-signal); background:var(--w-signal);
+}
+#wisp-home .wisp-project-chat button::after,
+#wisp-home .wisp-project-chat [data-inspect]::before,
+#wisp-home [data-project-rail] li button::after {display:none}
+#wisp-home [data-project-rail] {display:none}
+:is(#wisp-home,#wisp-controls) [data-review] {
+  grid-row:1; padding:8px 18px 16px; overflow-wrap:anywhere; background:var(--w-panel);
+  border:1px solid var(--w-rule); border-radius:14px; font-size:14px;
+}
+:is(#wisp-home,#wisp-controls) .wisp-review-header {
+  display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:14px;
+  border-bottom:1px solid var(--w-rule);
+}
+:is(#wisp-home,#wisp-controls) .wisp-review-header h2 {margin-right:auto}
+:is(#wisp-home,#wisp-controls) [data-review] button:hover {text-decoration:underline; text-underline-offset:4px}
+:is(#wisp-home,#wisp-controls) [data-review] h3 {margin:12px 0 4px; font-size:15px}
+:is(#wisp-home,#wisp-controls) [data-review-content] > h3 {font-size:18px}
+:is(#wisp-home,#wisp-controls) [data-review] :is(small,.wisp-review-hint,.wisp-review-counts,.wisp-review-header button) {
+  font-size:13px; color:var(--w-muted);
+}
+:is(#wisp-home,#wisp-controls) [data-review] p {margin:4px 0 12px}
+:is(#wisp-home,#wisp-controls) [data-review-content] > details {border-top:1px solid var(--w-rule); padding:6px 0}
+:is(#wisp-home,#wisp-controls) [data-review] summary {display:flex; width:100%; padding:4px 0; justify-content:flex-start}
+:is(#wisp-home,#wisp-controls) [data-review] summary::after {
+  content:""; width:7px; height:7px; border:solid currentColor; border-width:0 1px 1px 0;
+  transform:rotate(45deg); margin-inline: auto 4px; flex:none;
+}
+:is(#wisp-home,#wisp-controls) [data-review] details[open] > summary::after {transform:rotate(225deg)}
+:is(#wisp-home,#wisp-controls) [data-review] summary .wisp-review-state {
+  font-weight:650; color:var(--w-signal); flex:none; max-width:40%;
+}
+:is(#wisp-home,#wisp-controls) [data-review] code, :is(#wisp-home,#wisp-controls) [data-review] pre {
+  display:block; white-space:pre-wrap; font:13px/1.65 ui-monospace,monospace;
+}
+:is(#wisp-home,#wisp-controls) [data-review] pre {
+  padding:10px; margin:0 0 10px; max-height:36vh; overflow:auto; border-radius:6px; background:var(--w-paper);
+}
+:is(#wisp-home,#wisp-controls) [data-review] .wisp-review-header [data-resume] {
+  justify-content:center; color:var(--w-paper); padding-inline:12px;
+  background:var(--w-ink); border-radius:8px; font-weight:600;
+}
+:is(#wisp-home,#wisp-controls) [data-review] .wisp-review-header {padding-bottom:8px; gap:8px}
+@media (max-width:400px) {
+  :is(#wisp-home,#wisp-controls) .wisp-review-header h2 {flex-basis:100%}
+}
+#wisp-home.wisp-in-project h1 {overflow-wrap:anywhere; min-width:0}
+@media (min-width:1000px) {
+  #wisp-home .wisp-review-description {display:none}
+  #wisp-home.wisp-in-project .wisp-inner {position:relative; width:min(1420px,calc(100% - 80px)); margin-top:8px}
+  #wisp-home.wisp-in-project .wisp-monitor {
+    position:absolute; inset:0 auto auto 0; padding:4px 4px 10px; border-radius:11px; width:144px;
+  }
+  #wisp-home.wisp-in-project .wisp-monitor::after {height:3px; width:24px; bottom:4px; right:12px}
+  #wisp-home.wisp-in-project .wisp-screen {
+    height:44px; padding:0 6px 0 12px; border-radius:8px; border-width:2px;
+  }
+  #wisp-home.wisp-in-project .wisp-monitor svg {width:62px}
+  #wisp-home.wisp-in-project .wisp-heading {padding-inline-start:170px; min-height:58px}
+  #wisp-home.wisp-in-project .wisp-project-workspace {grid-template-columns:minmax(158px,19%) minmax(0,1fr)}
+  #wisp-home.wisp-in-project .wisp-project-workspace:has([data-review]:not([hidden])) {
+    grid-template-columns:minmax(158px,19%) minmax(0,1fr) minmax(330px,32%);
+  }
+  #wisp-home [data-project-rail]:not([hidden]) {display:block; border-right:1px solid var(--w-rule); padding-right:16px}
+  #wisp-home [data-project-rail] h2 {line-height:44px; color:var(--w-muted); font-weight:500}
+  #wisp-home [data-project-rail] li {border:none}
+  #wisp-home [data-project-rail] li button {
+    grid-template-columns:14px minmax(0,1fr); gap:10px; padding:10px;
+    font-size:15px; min-height:46px; border-radius:8px;
+  }
+  #wisp-home [data-project-rail] [aria-current] {background:var(--w-hover); color:var(--w-signal)}
+  #wisp-home [data-project-rail] [aria-current]::before {background:currentColor}
+  #wisp-home [data-review] {grid-column:3}
+  #wisp-home :is([data-review],[data-project-rail]) {
+    position:sticky; top:12px; max-height:calc(100vh - 40px); overflow:auto;
+  }
+}
+
+/* The native chat and review use the same review DOM and session boundary. */
+body.wisp-reading {--w-reader-width:clamp(320px,27vw,410px)}
+#wisp-controls [data-review] {
+  position:fixed; inset:8px 8px 53px auto; overflow:auto; overscroll-behavior:contain;
+  width:min(calc(100vw - 16px), var(--w-reader-width)); line-height:1.65;
+}
+#wisp-controls .wisp-review-header h2 {margin:0 auto 0 0; font-size:16px}
+#wisp-controls .wisp-review-header button {padding:0 6px}
+#wisp-controls > button[aria-controls] {margin-left:auto; color:var(--w-signal); font-weight:600}
+:is(#wisp-home,#wisp-controls) [data-review] details > small {display:block; margin-top:10px}
+@media (min-width:1150px) {
+  body.wisp-in-chat.wisp-reading #root {right:calc(var(--w-reader-width) + 16px)}
+}
+@media (max-width:1149px) {
+  #wisp-controls [data-review] {box-shadow:0 8px 28px #0002}
+}
+body.wisp-in-chat #root [data-role=assistant] .aui-md.prose {
+  line-height:1.78; letter-spacing:.008em; overflow-wrap:anywhere; line-break:strict;
+}
+body.wisp-in-chat #root [data-role=assistant] .aui-md.prose :is(p,li) {
+  line-height:1.78; max-width:43em;
+}
+body.wisp-in-chat #root [data-role=assistant] .aui-md.prose :is(h1,h2,h3) {
+  font-size:1.16em; line-height:1.45; font-weight:650; margin-block:1.1em .45em;
+}
+body.wisp-in-chat #root [data-role=assistant] .aui-md.prose pre {
+  max-width:100%; overflow-x:auto; line-height:1.55; letter-spacing:normal;
+}
+
+/* Hermes' full-screen app normally measures against the window. When docked,
+   use Wisp's chat column so neither the sidebar nor send controls get clipped. */
+body.wisp-in-chat #root [data-slot=sidebar-wrapper] .w-screen {width:100%; max-width:100%}
+body.wisp-in-chat #root [data-slot=aui_thread-content] {
+  max-width:min(100%,var(--composer-width,100%),56rem); padding-top:clamp(12px,3vh,34px);
+}
+body.wisp-in-chat #root [data-slot=composer-root] {max-width:56rem; margin-inline:auto}
+body.wisp-in-chat #root [data-slot=aui_user-bubble-actions] {
+  max-width:88%; width:fit-content; margin-left:auto;
+}
+body.wisp-in-chat #root [data-slot=aui_user-bubble-actions] .composer-human-message {
+  border-radius:18px; background:var(--w-hover); border:0; box-shadow:none;
+  padding:11px 17px; line-height:1.6;
+}
+body.wisp-in-chat #root [data-slot=aui_response-group] {margin-block:12px}
+body.wisp-in-chat #root [data-slot=aui_response-group]::before {
+  content:""; display:block; width:26px; height:26px; margin:0 0 6px 12px;
+  background:url("../assets/icon.png") center / contain no-repeat;
+}
+body.wisp-in-chat #root [data-slot=composer-surface] {border-radius:16px}
+:is(#wisp-home,#wisp-controls) [data-review] .wisp-review-origin {
+  margin-block:4px; font-size:13px; color:var(--w-muted);
+}
+:is(#wisp-home,#wisp-controls) [data-review] .wisp-review-state {font-size:14px}
+:is(#wisp-home,#wisp-controls) [data-review] pre span {display:block}
+:is(#wisp-home,#wisp-controls) [data-review] .wisp-added {color:var(--w-signal); background:light-dark(#e8f6ec,#182d21)}
+:is(#wisp-home,#wisp-controls) [data-review] .wisp-removed {color:light-dark(#942b25,#ffa89b); background:light-dark(#ffeded,#351e20)}

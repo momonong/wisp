@@ -205,10 +205,11 @@ export function canApply(task,preview){
     (!task.integration||task.integration.status==='ROLLED_BACK');
 }
 export function integrationMessage(task){
+  if(task.delivery?.result)return task.delivery.result+' '+task.delivery.next_step;
   if(task.integration?.kind==='profile_delivery'&&task.integration.status==='APPLIED')return '已簽核的交付物已保存，可從本卡重新開啟。';
   if(task.completion?.source_apply_required===false)return '交付已接受。';
   const state=task.integration?.status;
-  if(state==='APPLIED')return '已套回本機專案。備份與候選保留；尚未 Git 提交、推送或部署。';
+  if(state==='APPLIED')return '已套回本機專案。提交、推送與部署狀態需另行核對。';
   if(state==='ROLLED_BACK')return '本次套用已撤回，原檔與權限已恢復。候選和備份仍保留。';
   if(state==='RECOVERY_REQUIRED')return '套用／回復遇到衝突，已保留後來的修改與原檔備份。請先核對衝突檔案。';
   if(['APPLYING','ROLLING_BACK'].includes(state))return '套用／回復尚未確認完成。若程序已中斷，可用備份回復；不會強制覆寫後來的修改。';
@@ -1761,9 +1762,17 @@ function registerNativeProjectHome(ctx){
   const check=scope=>{
     if(scope!==caseNoticeScope())throw new Error('WISP_HOME_PROFILE_CHANGED');
   };
+  const checkSession=(scope,session)=>{
+    check(scope);
+    if(typeof session!=='string'||!session||session.length>256)throw new Error('WISP_HOME_SESSION_INVALID');
+  };
   let draft;
   const bridge=Object.freeze({
     scope:caseNoticeScope,
+    currentSession(){
+      const scope=currentScope();
+      return sameScope(scope)?scope.session:null;
+    },
     async list(scope,offset,archived){
       check(scope);
       if(!Number.isSafeInteger(offset)||offset<0)throw new Error('WISP_HOME_PAGE_INVALID');
@@ -1771,9 +1780,15 @@ function registerNativeProjectHome(ctx){
       check(scope);
       return page;
     },
-    async open(scope,session){
+    async review(scope,session){
+      checkSession(scope,session);
+      const result=await ctx.rest(`/conversation-review?session_id=${encodeURIComponent(session)}`);
       check(scope);
-      if(typeof session!=='string'||!session||session.length>256)throw new Error('WISP_HOME_SESSION_INVALID');
+      if(result?.session_id!==session||!Array.isArray(result.tasks))throw new Error('WISP_HOME_REVIEW_INVALID');
+      return result;
+    },
+    async open(scope,session){
+      checkSession(scope,session);
       await host.openSession(session,{profile:host.state.profile.get()||undefined});
     },
     async create(scope,target){
@@ -2155,9 +2170,10 @@ function Workflow({ctx,taskId,sessionId,openWorkspace}){
   if(taskId&&!current)return messages;
   if(taskId){
     const review=current.status==='REVIEW';
-    const state=review?'等你檢閱成果':labels[current.status]??current.status;
-    const next=review?(canAccept(current)?'請看這次的成果，決定是否採用或提出修改。':'打開任務卡，查看還有哪些驗收項目要完成。'):
-      current.status==='ACCEPTED'?integrationMessage(current):null;
+    const state=current.delivery?.label ?? (review?'等你檢閱成果':labels[current.status]??'狀態待確認');
+    const next=current.delivery?.next_step || (review?(canAccept(current)?'請看這次的成果，決定是否採用或提出修改。':'打開任務卡，查看還有哪些驗收項目要完成。'):
+      current.status==='ACCEPTED'?integrationMessage(current):
+      current.status==='TERMINATION_UNKNOWN'?'先核對原任務的執行紀錄，避免重複送出。':null);
     const trigger=h('section',{'aria-label':'Wisp 目標進度',style:{...box,...wrap,fontSize:'1rem',lineHeight:1.65}},
       h('strong',{style:{fontSize:'1.125rem'}},`Wisp · ${state}`),
       h('p',{style:{margin:'6px 0'}},objectivePreview(current.objective)),

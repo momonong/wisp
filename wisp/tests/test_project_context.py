@@ -35,6 +35,43 @@ class ProjectContextTests(unittest.TestCase):
         self.assertTrue(callable(getattr(self.service, 'project_context', None)), 'projects need source-attributed continuation')
         return self.service.project_context(session, self.repo)
 
+    def test_partial_change_includes_only_the_safe_attributed_previous_quote(self):
+        from wisp_test_core import history_evidence as history
+        from test_history_evidence import entry
+        ledger = {'entries':[entry(1), entry(2)],
+                  'revisions':[{'earlier':'H0001','later':'H0002','full_replacement':False}]}
+        current, = history.prepare(ledger, {'T07'})
+        self.assertEqual(current['prior'], dict(id='H0001', source='T07U001', quote='原句 1'))
+        ledger['entries'][0]['quote'] = 'author@example.invalid'
+        self.assertEqual(history.prepare(ledger, {'T07'}), [])
+
+    def test_ledger_needs_both_sharing_and_separate_chat_permission(self):
+        from wisp_test_core import history_evidence as history
+        from test_history_evidence import entry
+        private = dict(entry(2), quote='密碼是something')
+        ledger = {'entries':[entry(1),private,entry(3),entry(4)],
+                  'unresolved_revisions':[{'earlier':'H0003','later':'H0004'}]}
+        rows = history.prepare(ledger, {'T07'})
+        self.assertEqual([r['id'] for r in rows], ['H0001'])
+        task = self.proposal('chat-a')
+        repo = str(self.repo)
+        store = self.service.store
+        history.save(store, repo, rows, 'test')
+        self.assertEqual(history.recent(store, repo), [])
+        self.service.set_project_sharing('chat-a', task['objective_id'], 1, True)
+        self.assertEqual(history.recent(store, repo), rows)
+        self.assertNotIn('history_quotes', self.context('chat-b'))
+        with self.assertRaisesRegex(ValueError, 'ALREADY_IMPORTED'):
+            history.save(store, repo, rows, 'test', include_in_chat=True)
+        history.save(store, repo, rows, 'test', include_in_chat=True, replace=True)
+        ctx = self.context('chat-b')
+        self.assertEqual(ctx['history_quotes'], rows)
+        self.assertFalse(ctx['execution_authorized'])
+        self.assertNotIn('history_quotes', self.service.project_context('chat-b', self.other))
+        self.service.set_project_sharing('chat-a', task['objective_id'], 1, False)
+        self.assertNotIn('history_quotes', self.context('chat-b'))
+        self.assertEqual(history.recent(store, repo), [])
+
     def test_default_context_is_current_session_only(self):
         own = self.proposal('chat-a')
         self.proposal('chat-b')
@@ -131,7 +168,8 @@ class ProjectContextTests(unittest.TestCase):
         _,data=self.recall(project=False)
         row=data['current_session'][0]
         self.assertEqual(row['integration_status'],'APPLIED')
-        self.assertIn('已套回',row['next_step'])
+        self.assertIn('已套回',row['delivery']['result'])
+        self.assertIn('核對',row['next_step'])
         self.assertEqual(row['tests'],{'passed':0,'required':1})
 
     def test_recall_budget_bounds_sources_and_files_without_erasing_durable_receipts(self):

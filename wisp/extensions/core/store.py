@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 import time
 
-from . import conversation_briefs, general_goal, goal_alignment, memories
+from . import conversation_briefs, general_goal, goal_alignment, history_evidence, memories
 
 
 def _decode_task(body):
@@ -47,6 +47,7 @@ class Store:
                          "WHERE status='inflight'")
             conn.execute(memories.SCHEMA)
             conn.execute(goal_alignment.SCHEMA)
+            conn.execute(history_evidence.SCHEMA)
             if conn.execute('PRAGMA user_version').fetchone()[0] == 0:
                 self._upgrade_waiting_clocks(conn)
                 conn.execute('PRAGMA user_version=1')
@@ -169,6 +170,23 @@ class Store:
         with self.connection() as conn:
             rows = conn.execute('SELECT body FROM tasks WHERE session=? ORDER BY rowid DESC LIMIT 50', (session,)).fetchall()
             return [_decode_task(row[0]) for row in rows]
+
+    def conversation_tasks(self, sessions, limit):
+        # Read cards and their notes at one point in time, including pre-compaction
+        # sessions resolved by the server. Never reconcile or launch a worker here.
+        with self.connection(immediate=False) as conn:
+            rows = conn.execute("""SELECT id, session, body FROM tasks
+                WHERE session IN (SELECT value FROM json_each(?))
+                ORDER BY json_extract(body, '$.updated_at') DESC, rowid DESC LIMIT ?""",
+                (json.dumps(sessions), limit + 1)).fetchall()
+            tasks = []
+            for ident, session, body in rows[:limit]:
+                task = _decode_task(body)
+                if task['session_id'] != session or task['objective_id'] != ident:
+                    raise ValueError('TASK_SCOPE_CHANGED')
+                notes = conn.execute('SELECT body FROM task_notes WHERE task=? ORDER BY rowid', (ident,))
+                tasks.append({**task, 'notes': [json.loads(row[0]) for row in notes]})
+        return tasks, len(rows) > limit
 
     def open_draft(self, session):
         with self.connection() as conn:

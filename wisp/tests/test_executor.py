@@ -17,6 +17,22 @@ class ExecutorTests(unittest.TestCase):
     def setUpClass(cls):
         load_core()
 
+    def test_owner_inherits_gateway_import_root_and_profile_without_secrets(self):
+        import os
+        from wisp_test_core.executor import _owner_environment
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / 'hermes_cli').mkdir()
+            (root / 'hermes_cli/plugin_provider_requests.py').touch()
+            module = types.SimpleNamespace(__file__=str(root / 'hermes_constants.py'))
+            with patch.dict(sys.modules, {'hermes_constants':module}), patch.dict(os.environ,
+                    {'HERMES_HOME':'other', 'PYTHONPATH':'', 'OPENAI_API_KEY':'synthetic'}):
+                env = _owner_environment(root / 'profile')
+            self.assertEqual(env['HERMES_HOME'], str(root / 'profile'))
+            self.assertEqual(env['PYTHONPATH'], str(root))
+            self.assertEqual(env['HERMES_DISABLE_LAZY_INSTALLS'], '1')
+            self.assertNotIn('OPENAI_API_KEY', env)
+
     def test_provider_rejects_model_or_endpoint_override_without_call(self):
         from wisp_test_core.provider import CodexTransport
         called = []

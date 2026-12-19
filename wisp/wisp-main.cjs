@@ -29,7 +29,10 @@ function cards(home) {
       ? '(SELECT occurred_at FROM case_notice_events WHERE task_id=t.id ORDER BY case_version DESC LIMIT 1)'
       : (supportsCases ? "json_extract(c.body,'$.updated_at')" : 'NULL')
     return tasks.prepare(`SELECT t.session, json_extract(t.body,'$.objective') AS objective,
-        json_extract(t.body,'$.status') AS status, json_extract(t.body,'$.integration.status') AS applied,
+        json_extract(t.body,'$.status') AS status, CASE WHEN json_extract(t.body,'$.integration.status')='APPLIED' AND
+          (json_extract(t.body,'$.integration.kind')='profile_delivery'
+           OR json_type(t.body,'$.completion.source_apply_required')='false')
+          THEN 'DOCUMENT_SAVED' ELSE json_extract(t.body,'$.integration.status') END AS applied,
         ${lifecycle} AS lifecycle_state, ${noticeAt} AS notice_at
       FROM tasks t ${caseJoin} ORDER BY t.rowid DESC`).all().map(row => {
       const chat = session && session.get(row.session)

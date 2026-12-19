@@ -148,6 +148,25 @@ class ConversationBriefTests(unittest.TestCase):
         self.assertIsNone(self.prepare('natural-chat', 'unbound-choice', choice))
         self.assertIsNotNone(self.prepare('natural-chat', 'bound-choice', choice, options))
 
+    def test_delivery_replaces_only_unsettled_caption_and_preserves_human_title(self):
+        self.make_chats('work-chat', titles={'work-chat':'手機對話排版'},
+                        messages={'work-chat':[('user','可以在手機上看了嗎？')]})
+        with self.store.connection() as conn:
+            body = json.dumps({'integration':{'status':'APPLIED'},'updated_at':12})
+            conn.execute('INSERT INTO tasks VALUES (?,?,?)', ('a', 'work-chat', body))
+        def current():
+            from wisp_test_core.conversation_projects import describe, session_db
+            with session_db(self.store) as db:
+                rows = db.list_sessions_rich(compact_rows=True)
+            return describe(self.store, rows)[0]
+        item = current()
+        self.assertEqual(item['title'], '手機對話排版')
+        self.assertEqual(item['summary'], '修改已套回本機專案。')
+        with self.store.connection() as conn:
+            conn.execute('INSERT INTO tasks VALUES (?,?,?)', ('b', 'work-chat',
+                         json.dumps({'status':'RUNNING','updated_at':19})))
+        self.assertNotIn('已套回', current()['summary'])
+
     def test_offline_legacy_backfill_uses_direction_lock_semantic_title_and_provisional(self):
         self.make_chats('decided-chat', 'locked-chat', 'semantic-chat', 'provisional-chat', 'casual-chat',
             titles={'semantic-chat': 'Improve offline exports'}, messages={

@@ -1649,6 +1649,28 @@ test('the composer provides a workspace entry even before the first chat message
   assert.deepEqual(reveals,['wisp-core:workflow']);
 });
 
+test('native review sends only a session GET and rejects stale profile or mismatched scope',async()=>{
+  const {api,window,switchProfile}=await load({protocol:'file:',nativeHome:true});
+  let session='x & y',calls=0;
+  api.default.register({register(){},onDispose(){},rest:async(path,options)=>{
+    calls++;
+    assert.equal(path,'/conversation-review?session_id=x%20%26%20y');
+    assert.equal(options,undefined);
+    return {session_id:session,tasks:[]};
+  }});
+  const bridge=window.wispHomeProjects,scope=bridge.scope();
+  assert.equal(bridge.currentSession(),'chat-a');
+  await assert.rejects(bridge.review(scope,''),/SESSION_INVALID/);
+  assert.equal((await bridge.review(scope,session)).session_id,session);
+  session='other';
+  await assert.rejects(bridge.review(scope,'x & y'),/REVIEW_INVALID/);
+  const pending=bridge.review(scope,'x & y');
+  switchProfile('new-profile');
+  await assert.rejects(pending,/PROFILE_CHANGED/);
+  await assert.rejects(bridge.review(scope,session),/PROFILE_CHANGED/);
+  assert.equal(calls,3);
+});
+
 test('the native project bridge uses canonical pages and retries the same new chat after an assignment failure',async()=>{
   const opened=[],requests=[],assignments=[],paths=[],settings=[];
   const {api,window,switchProfile}=await load({protocol:'file:',nativeHome:true,

@@ -64,10 +64,28 @@ function render() {
           <button type="submit">建立對話</button>
           <button type="button" data-cancel>取消</button>
         </form>
-        <p role="status" aria-live="polite"></p>
-        <ul class="wisp-project-list" aria-label="專案資料夾"></ul>
-        <button type="button" data-more hidden>載入更多對話</button>
-        <button type="button" data-retry hidden>重新讀取</button>
+        <div class="wisp-project-workspace">
+          <aside data-project-rail hidden>
+            <h2>切換專案</h2>
+            <ul aria-label="切換專案"></ul>
+          </aside>
+          <div class="wisp-conversations">
+            <input type="search" aria-label="搜尋已載入的專案和對話" placeholder="搜尋專案或對話" autocomplete="off">
+            <p role="status" aria-live="polite"></p>
+            <ul class="wisp-project-list" aria-label="專案資料夾"></ul>
+            <button type="button" data-more hidden>載入更多對話</button>
+            <button type="button" data-retry hidden>重新讀取</button>
+          </div>
+          <aside data-review hidden aria-label="對話檢閱">
+            <div class="wisp-review-header">
+              <h2 tabindex="-1">對話檢閱</h2>
+              <button type="button" data-resume>回到原對話</button>
+              <button type="button" data-refresh-review>更新</button>
+              <button type="button" data-close-review>關閉</button>
+            </div>
+            <div data-review-content aria-live="polite"></div>
+          </aside>
+        </div>
       </div>
       <div data-tasks hidden>
         <div class="wisp-catalogue-meta">
@@ -87,7 +105,16 @@ function render() {
   const settings = home.querySelector('[data-settings]')
   const projectPanel = home.querySelector('[data-projects]')
   const projectStatus = projectPanel.querySelector('[role=status]')
-  const projectList = projectPanel.querySelector('ul')
+  const projectList = projectPanel.querySelector('.wisp-project-list')
+  const search = projectPanel.querySelector('input[type=search]')
+  const rail = projectPanel.querySelector('[data-project-rail]')
+  const review = projectPanel.querySelector('[data-review]')
+  const reviewContent = review.querySelector('[data-review-content]')
+  let selected = null
+  let reviewGeneration = 0
+  let followReview = false
+  let lastReview = null
+  let previewFirst = false
   const homeError = home.querySelector('[data-home-error]')
   const foldersButton = projectPanel.querySelector('[data-folders]')
   const archivedChats = projectPanel.querySelector('[data-archived-chats]')
@@ -110,6 +137,52 @@ function render() {
   const noticeList = notices.querySelector('ul')
   const noticeCount = notices.querySelector('[role=status]')
   const back = controls.querySelector('button')
+  const reviewHost = review.parentElement
+  const toggle = document.createElement('button')
+  toggle.type = 'button'
+  toggle.hidden = true
+  toggle.textContent = '檢閱進度'
+  review.id = 'wisp-review'
+  toggle.setAttribute('aria-controls', review.id)
+  toggle.setAttribute('aria-expanded', 'false')
+  controls.append(toggle)
+  let chatReview
+  function clearChatReview() {
+    chatReview = null
+    window.clearInterval(watchChat)
+    toggle.hidden = true
+    closeReview()
+    reviewHost.append(review)
+  }
+
+  // Never keep one conversation's decisions next to a different chat.
+  function checkChatReview() {
+    if (!chatReview) return
+    const {bridge, scope, row} = chatReview
+    if (window.wispHomeProjects !== bridge || scope !== bridge.scope()) return clearChatReview()
+    if (bridge.currentSession?.() !== row.id) {
+      if (!toggle.hidden) clearChatReview()
+      return
+    }
+    if (!toggle.hidden) return
+    toggle.hidden = false
+    controls.append(review)
+    if (window.matchMedia('(min-width: 1150px)').matches) inspect(row)
+  }
+  toggle.onclick = () => {
+    checkChatReview()
+    if (!chatReview || toggle.hidden) return
+    if (review.hidden) inspect(chatReview.row, true)
+    else closeReview(true)
+  }
+  review.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && chatReview) closeReview(true)
+  })
+  window.addEventListener('hashchange', checkChatReview)
+  window.addEventListener('focus', checkChatReview)
+  // Only watch the native host while the chat is open. Several desktop
+  // navigation actions switch the focused session without changing the URL.
+  let watchChat
   const archive = home.querySelector('[data-archive]')
   const attention = home.querySelector('[data-focus]')
   let pendingOnly = false
@@ -118,8 +191,9 @@ function render() {
   let listing = false
   let noticeKey = null
   const states = {DRAFT:'草稿', PROPOSED:'待批准', REVIEW:'待檢閱', ACCEPTED:'已接受',
-    APPLIED:'已套用', TERMINATION_UNKNOWN:'執行結果待確認', FAILED:'未完成', RUNNING:'執行中',
+    DOCUMENT_SAVED:'文件已保存', APPLIED:'已套回本機', TERMINATION_UNKNOWN:'執行結果待確認', FAILED:'未完成', RUNNING:'執行中',
     REJECTED:'已拒絕', ROLLED_BACK:'已撤回', VERIFYING:'驗證中', WAITING_APPROVAL:'待批准',
+    RECOVERY_REQUIRED:'待處理衝突', APPLYING:'套回中', ROLLING_BACK:'撤回中',
     WAITING_SCOPE_APPROVAL:'待批准範圍', WAITING_CHECKPOINT:'待確認階段', PROCESS_TERMINATED:'已停止',
     SCOPE_APPROVED:'可繼續', SCOPE_RECOVERY_REQUIRED:'待核對範圍', CANCEL_REQUESTED:'停止中'}
   const caseStates = {WAITING_EXTERNAL:'等待對方回覆', ACTION_REQUIRED_USER:'等待你確認',
@@ -131,6 +205,7 @@ function render() {
   let generation = 0
 
   function chat(session) {
+    clearChatReview()
     ++generation
     ++projectLoad
     projectReadPending = false
@@ -246,6 +321,191 @@ function render() {
     return row
   }
 
+  function openConversation(row) {
+    openFromProjects(bridge => bridge.open(projectScope, row.id), '無法開啟對話，請重新讀取後重試。', row)
+  }
+
+  function markSelection() {
+    for (const button of projectList.querySelectorAll('[data-inspect]')) {
+      const active = button.dataset.inspect === selected?.id
+      button.setAttribute('aria-expanded', String(active))
+      button.textContent = active ? '收合' : '檢閱'
+      button.setAttribute('aria-label', button.textContent + '「' + button.dataset.label + '」')
+    }
+  }
+
+  function closeReview(restoreFocus = false) {
+    if (restoreFocus) (chatReview ? toggle : projectList.querySelector('[aria-expanded=true]'))?.focus()
+    document.body.classList.remove('wisp-reading')
+    toggle.setAttribute('aria-expanded', 'false')
+    toggle.textContent = '檢閱進度'
+    ++reviewGeneration
+    selected = null
+    followReview = false
+    lastReview = null
+    review.hidden = true
+    reviewContent.replaceChildren()
+    markSelection()
+  }
+  review.querySelector('[data-close-review]').onclick = () => closeReview(true)
+  review.querySelector('[data-refresh-review]').onclick = () => inspect(selected)
+  review.querySelector('[data-resume]').onclick = () => openConversation(selected)
+  search.oninput = renderProjects
+  projectPanel.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !review.hidden && event.target !== search) closeReview(true)
+    if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey &&
+        !event.target.closest('input,textarea,[contenteditable]')) {
+      event.preventDefault()
+      search.focus()
+    }
+  })
+
+  function addText(parent, tag, value, className) {
+    const el = document.createElement(tag)
+    el.textContent = value
+    if (className) el.className = className
+    parent.append(el)
+    return el
+  }
+
+  function renderCard(parent, task, first) {
+    const card = document.createElement('details')
+    card.open = first
+    parent.append(card)
+    const title = document.createElement('summary')
+    card.append(title)
+    const status = task.integration_status || task.status
+    addText(title, 'small', task.delivery?.label || states[status] || '狀態待確認', 'wisp-review-state')
+    const local = task.delivery?.kind === 'local'
+    const engineeringTitle = local && !/[\u3400-\u9fff]/u.test(task.title) && /[\u3400-\u9fff]/u.test(selected?.title || '')
+    addText(title, 'strong', engineeringTitle ? '修改了 ' + task.file_count + ' 個檔案' : task.title)
+    if (!local) addText(card, 'p', task.next_step, 'wisp-review-next')
+    const checks = []
+    if (task.tests.required) checks.push(`檢查通過 ${task.tests.passed} / ${task.tests.required}`)
+    if (task.manual_acceptance?.required)
+      checks.push(`人工驗收 ${task.manual_acceptance.passed} / ${task.manual_acceptance.required}`)
+    if (checks.length) addText(card, 'p', checks.join('　'), 'wisp-review-counts')
+    for (const note of task.notes) {
+      const source = note.source === 'gui' ? '手動紀錄' : note.source === 'delegated-operator' ? '代理紀錄' : '來源未明'
+      addText(card, 'small', (note.kind === 'decision' ? '決定' : '待辦') + ' · ' + source)
+      addText(card, 'p', note.text)
+    }
+    if (task.notes_truncated) addText(card, 'small', '完整紀錄可在原任務卡查看。')
+    if (task.file_count) {
+      addText(card, 'h3', `變更檔案 · ${task.file_count}`)
+      for (const file of task.files) addText(card, 'code', file)
+      if (task.file_count > task.files.length) addText(card, 'small', '其餘檔案請見原任務卡。')
+    }
+    if (task.diff) {
+      const patch = document.createElement('details')
+      card.append(patch)
+      addText(patch, 'summary', task.diff_truncated ? '展開差異節錄' : '展開差異')
+      const diff = document.createElement('pre')
+      patch.append(diff)
+      for (const line of task.diff.split('\n')) {
+        const kind = line.startsWith('+') && !line.startsWith('+++') ? 'wisp-added' :
+          line.startsWith('-') && !line.startsWith('---') ? 'wisp-removed' : ''
+        addText(diff, 'span', line || ' ', kind)
+      }
+      if (task.diff_truncated) addText(patch, 'small', '僅列出前 8,000 字，完整差異請見原任務卡。')
+    }
+    if (local) {
+      const origin = document.createElement('details')
+      origin.className = 'wisp-review-origin'
+      addText(origin, 'summary', '查看原始任務和套回範圍')
+      if (engineeringTitle) addText(origin, 'p', task.title)
+      addText(origin, 'p', task.next_step)
+      card.append(origin)
+    }
+  }
+
+  function renderHistory(parent, rows) {
+    if (!rows?.length) return
+    const panel = document.createElement('details')
+    parent.append(panel)
+    addText(panel, 'summary', '專案記憶 · 本人原句')
+    addText(panel, 'small', '由模型分類，僅供回顧。請以最近的決定為準。')
+    for (const row of rows) {
+      const change = row.revises.length ? (row.partial ? ' · 部分修訂 ' : ' · 已取代 ') + row.revises.join('、') : ''
+      addText(panel, 'small', row.kind + ' · ' + row.source + ' · ' + row.id + change)
+      addText(panel, 'p', row.quote)
+      if (row.prior) {
+        const before = document.createElement('details')
+        panel.append(before)
+        addText(before, 'summary', '改口前的原句 · ' + row.prior.source)
+        addText(before, 'p', row.prior.quote)
+      }
+    }
+  }
+
+  const changing = new Set(['RUNNING','VERIFYING','CANCEL_REQUESTED','APPLYING','ROLLING_BACK'])
+  const readingReview = () => reviewContent.contains(document.activeElement) ||
+    Boolean(reviewContent.querySelector('details details[open]'))
+
+  async function inspect(row, focus = false, automatic = false) {
+    previewFirst = false
+    const current = ++reviewGeneration
+    const bridge = window.wispHomeProjects
+    const scope = projectScope
+    followReview = false
+    if (!automatic) {
+      selected = row
+      markSelection()
+      review.hidden = false
+      if (chatReview) {
+        document.body.classList.add('wisp-reading')
+        toggle.setAttribute('aria-expanded', 'true')
+        toggle.textContent = '收起檢閱'
+      }
+      review.scrollTop = 0
+      reviewContent.replaceChildren()
+      addText(reviewContent, 'h3', row.title || '未命名對話')
+      if (row.summary) addText(reviewContent, 'p', row.summary, 'wisp-review-description')
+      addText(reviewContent, 'p', '正在讀取任務卡…', 'wisp-review-hint')
+      if (focus) review.querySelector('h2').focus()
+    }
+    const hint = reviewContent.querySelector('.wisp-review-hint')
+    try {
+      const result = await bridge.review(scope, row.id)
+      if (current !== reviewGeneration) return
+      if (window.wispHomeProjects !== bridge || bridge.scope() !== scope || result.session_id !== row.id)
+        throw new Error('WISP_HOME_REVIEW_CHANGED')
+      // Keep an open patch or keyboard selection stable while its owner is reading.
+      if (automatic && readingReview()) { followReview = true; return }
+      const tasks = [...result.tasks].sort((a, b) => Number(needsAttention(b)) - Number(needsAttention(a)))
+      followReview = !archivedProjects && tasks.some(task => changing.has(task.integration_status || task.status))
+      const signature = JSON.stringify([tasks, result.history_quotes, result.more])
+      if (automatic && lastReview === signature) return
+      lastReview = signature
+      const cards = document.createDocumentFragment()
+      tasks.forEach((task, index) => renderCard(cards, task, index === 0))
+      for (const card of reviewContent.querySelectorAll(':scope > details')) card.remove()
+      const count = result.more ? '最近 6 張任務卡' : `任務卡 · ${tasks.length}`
+      hint.textContent = tasks.length ? count + (followReview ? ' · 自動更新中' : '') : '這段對話還沒有任務卡。'
+      renderHistory(cards, result.history_quotes)
+      const description = reviewContent.querySelector('.wisp-review-description')
+      if (description) description.hidden = tasks.length > 0 && (tasks[0].delivery?.result === row.summary || /方向待確認|尚無足夠內容/.test(row.summary))
+      reviewContent.append(cards)
+    } catch {
+      if (current !== reviewGeneration) return
+      followReview = false
+      if (bridge !== window.wispHomeProjects || bridge?.scope() !== scope) return projectBridgeChanged()
+      hint.textContent = automatic ? '更新中斷，以下是上次紀錄。請按更新重試。' :
+        '暫時無法讀取任務卡。可按更新重試，或回到原對話。'
+    }
+  }
+
+  function conversationRow(row) {
+    const label = row.title || '未命名對話'
+    const item = projectRow({label, summary:row.summary, onClick:() => openConversation(row)})
+    const button = addText(item, 'button', '檢閱')
+    button.type = 'button'
+    button.dataset.inspect = row.id
+    button.dataset.label = label
+    button.onclick = () => selected?.id === row.id && !review.hidden ? closeReview() : inspect(row, true)
+    return item
+  }
+
   function renderProjects() {
     if (view !== 'projects') return
     heading.textContent = folder?.project || (archivedProjects ? '已封存對話' : '專案')
@@ -260,20 +520,42 @@ function render() {
     for (const row of projectRows) {
       if (!groups.has(row.group)) groups.set(row.group, {group:row.group,project:row.project || '未分類'})
     }
-    const rows = folder ? projectRows.filter(row => row.group === folder.group) : [...groups.values()]
-      .sort((left, right) => Number(left.group === null) - Number(right.group === null))
-    projectList.replaceChildren(...rows.map(row => projectRow(folder ? {
-      label:row.title || '未命名對話', summary:row.summary,
-      onClick:() => openFromProjects(bridge => bridge.open(projectScope, row.id), '無法開啟對話，請重新讀取後重試。')
-    } : {label:row.project,isFolder:true,onClick:() => selectFolder(row)})))
+    home.classList.toggle('wisp-in-project', Boolean(folder))
+    rail.hidden = !folder
+    search.placeholder = folder ? '搜尋這個專案的對話' : '搜尋專案或對話'
+    const query = search.value.trim().toLocaleLowerCase()
+    const matches = text => text?.toLocaleLowerCase().includes(query)
+    const found = row => matches(row.title) || matches(row.summary)
+    const folders = [...groups.values()].sort((a,b) => Number(a.group === null) - Number(b.group === null))
+    const matchingGroups = new Set(query ? projectRows.filter(found).map(row => row.group) : [])
+    const rows = folder ? projectRows.filter(row => row.group === folder.group && (!query || found(row)))
+      : folders.filter(row => !query || matches(row.project) || matchingGroups.has(row.group))
+    const folderRow = row => {
+      const item = projectRow({label:row.project,isFolder:true,onClick:() => selectFolder(row)})
+      if (folder && row.group === folder.group) item.firstChild.setAttribute('aria-current','page')
+      return item
+    }
+    rail.querySelector('ul').replaceChildren(...(folder ? folders.map(folderRow) : []))
+    projectList.replaceChildren(...rows.map(folder ? conversationRow : folderRow))
+    markSelection()
     if (projectReadPending) projectStatus.textContent = '正在讀取專案對話…'
-    else if (retry.hidden) projectStatus.textContent = rows.length ? '' : nextPage !== null ?
-      '可載入更多對話。' : folder ? '這個專案還沒有對話。' : '目前沒有對話。'
+    else if (retry.hidden) projectStatus.textContent = query ?
+      (rows.length ? `已載入的${folder ? '對話' : '專案'}中有 ${rows.length} 筆符合` : '已載入的內容中沒有相符項目。')
+      : rows.length ? '' : nextPage !== null ? '可載入更多對話。' : folder ? '這個專案還沒有對話。' : '目前沒有對話。'
     more.hidden = nextPage === null
     more.disabled = projectReadPending
+    if (selected && !rows.some(row => row.id === selected.id)) closeReview()
+    if (folder && previewFirst && !projectReadPending && rows.length) {
+      previewFirst = false
+      if (!archivedProjects && window.matchMedia('(min-width: 1000px)').matches) inspect(rows[0])
+    }
   }
 
   function selectFolder(value) {
+    closeReview()
+    previewFirst = Boolean(value)
+    if (folder || !value || value.project.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase()))
+      search.value = ''
     folder = value
     form.hidden = true
     setError()
@@ -286,6 +568,8 @@ function render() {
     const bridge = window.wispHomeProjects
     retry.hidden = true
     if (!bridge) {
+      folder = null
+      search.value = ''
       projectRows = []
       projectFolders = []
       nextPage = null
@@ -296,6 +580,9 @@ function render() {
     const scope = bridge.scope()
     if (projectScope !== scope) {
       if (projectScope !== undefined) folder = null
+      search.value = ''
+      form.reset()
+      form.hidden = true
       projectScope = scope
       projectRows = []
       projectFolders = []
@@ -308,6 +595,7 @@ function render() {
     try {
       const page = await bridge.list(scope, offset, archivedProjects)
       if (projectLoad !== current) return
+      if (bridge !== window.wispHomeProjects || bridge.scope() !== scope) return projectBridgeChanged()
       const loaded = new Map((offset ? projectRows : []).map(row => [row.key,row]))
       for (const row of page.items) loaded.set(row.key, row)
       projectRows = [...loaded.values()]
@@ -330,7 +618,10 @@ function render() {
   }
 
   function projectBridgeChanged() {
-    if (home.hidden || view !== 'projects') return
+    if (home.hidden) return checkChatReview()
+    if (view !== 'projects') return
+    closeReview()
+    previewFirst = Boolean(folder)
     ++projectLoad
     projectReadPending = false
     loadProjects()
@@ -346,7 +637,7 @@ function render() {
   }
   let bridgeTimer
 
-  async function openFromProjects(run, error) {
+  async function openFromProjects(run, error, row = null) {
     if (actionPending) return
     const bridge = window.wispHomeProjects
     setError()
@@ -356,8 +647,15 @@ function render() {
     }
     actionPending = true
     try {
+      const scope = projectScope
       await run(bridge)
+      if (bridge !== window.wispHomeProjects || scope !== bridge.scope()) return projectBridgeChanged()
       chat(null)
+      if (row && bridge.currentSession) {
+        chatReview = {bridge, scope, row}
+        watchChat = window.setInterval(checkChatReview, 250)
+        checkChatReview()
+      }
       form.reset()
       form.hidden = true
     } catch {
@@ -391,6 +689,8 @@ function render() {
   }
 
   function changeView(value, focus = true) {
+    clearChatReview()
+    home.classList.remove('wisp-in-project')
     view = value
     document.body.classList.remove('wisp-in-chat')
     controls.hidden = true
@@ -434,6 +734,7 @@ function render() {
   foldersButton.onclick = () => selectFolder(null)
   archivedChats.onclick = () => {
     archivedProjects = !archivedProjects
+    search.value = ''
     projectRows = []
     projectFolders = []
     nextPage = null
@@ -468,8 +769,10 @@ function render() {
   back.onclick = () => changeView(view)
   window.setInterval(() => {
     refresh()
-    if (!home.hidden && view === 'projects' && window.wispHomeProjects?.scope() !== projectScope)
-      projectBridgeChanged()
+    if (home.hidden) checkChatReview()
+    if ((home.hidden && !chatReview) || view !== 'projects') return
+    if (window.wispHomeProjects?.scope() !== projectScope) projectBridgeChanged()
+    else if (selected && followReview && !document.hidden && !readingReview()) inspect(selected, false, true)
   }, 15000)
   changeView('projects', !location.hash)
   refresh()
