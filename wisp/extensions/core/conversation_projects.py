@@ -13,10 +13,14 @@ import unicodedata
 from fastapi import HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
+from .conversation_progress import LatestTasks, task_rows
 from .workspace_names import sensitive_component
 
 
 MAX_LABEL = 80
+REVIEW_PAGE_SIZE = 6
+CARD_READ_ERRORS = (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError,
+                    ImportError, RuntimeError, OverflowError)
 
 
 def project_label(value):
@@ -143,7 +147,8 @@ def describe(store, rows, native=None):
     ids = list(dict.fromkeys(session for row in rows for session in lineage(row)))
     owners, folders = native if native is not None else native_directory(store, rows)
     materialize(store, rows)
-    manual, choices, workspace, repos, latest = {}, {}, {}, {}, {}
+    manual, choices, workspace, repos = {}, {}, {}, {}
+    latest = LatestTasks()
     with store.connection(immediate=False) as conn:
         has_picker = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
                                   "AND name='workspace_selection'").fetchone()
@@ -155,14 +160,10 @@ def describe(store, rows, native=None):
             if has_picker:
                 workspace.update(conn.execute("SELECT session,json_extract(body,'$.primary') FROM workspace_selection "
                                               f'WHERE session IN ({keys})', chunk))
-            for sid, path, at, seq, status, kind, document in conn.execute(
-                    "SELECT session,json_extract(body,'$.repo'),coalesce(json_extract(body,'$.updated_at'),0),"
-                    "rowid,json_extract(body,'$.integration.status'),json_extract(body,'$.integration.kind'),"
-                    "json_type(body,'$.completion.source_apply_required')='false' FROM tasks "
-                    f"WHERE session IN ({keys}) ORDER BY 3 DESC, id DESC", chunk):
+            for sid, path, at, seq, status, integration, kind, document, review in task_rows(conn, chunk):
                 if path:
                     repos.setdefault(sid, path)
-                latest.setdefault(sid, (at, seq, status, kind, document))
+                latest.add(sid, at, seq, status, integration, kind, document, review)
 
     entries = []
     for row in rows:
@@ -189,7 +190,10 @@ def describe(store, rows, native=None):
         entries.append({'id': row['id'], 'key': key, 'title': (row.get('title') or '').strip()[:240],
                         'project': label, 'group': group, 'source': source, 'legacyLabel': legacy, 'project_schema': 2})
     from .conversation_briefs import enrich
-    enrich(store, rows, entries, latest_by_session=latest)
+    enrich(store, rows, entries, latest_by_session=latest.receipts)
+    for row, entry in zip(rows, entries):
+        if hint := latest.hint(lineage(row), entry['summary']):
+            entry['task_hint'] = hint
     return entries
 
 
@@ -201,6 +205,27 @@ class Assignment(BaseModel):
     group: str | None = Field(default=None, min_length=1, max_length=256)
     select: bool = False
     pending: bool = False
+
+
+def current_lineage(store, session_id):
+    with session_db(store) as db:
+        row = find_conversation(db, session_id) if db is not None else None
+    if row is None or row['id'] != session_id or row.get('source') == 'cron':
+        raise HTTPException(404, 'CONVERSATION_NOT_FOUND')
+    return lineage(row)
+
+
+def card_item(task):
+    from .service import Service
+    from .conversation_briefs import compact_heading
+
+    summary = Service.progress(task)
+    # Only the index carries the original, store-verified identity for exact-session APIs.
+    return {'objective_id': task['objective_id'], 'session_id': task['session_id'],
+            'title': compact_heading(summary['objective']) or '任務卡',
+            'status': summary['status'], 'integration_status': summary.get('integration_status'),
+            'tests': summary['tests'], 'next_step': summary['next_step'],
+            **{key: summary[key] for key in ('manual_acceptance', 'delivery') if key in summary}}
 
 
 def review_card(task):
@@ -221,22 +246,36 @@ def review_card(task):
 
 
 def mount(router, get_store):
-    @router.get('/conversation-review')
-    def conversation_review(session_id: str = Query(min_length=1, max_length=256)):
+    @router.get('/conversation-cards')
+    def conversation_cards(session_id: str = Query(min_length=1, max_length=256),
+                           offset: int = Query(default=0, ge=0), limit: int = Query(default=20, ge=1, le=40)):
         try:
             store = get_store()
-            with session_db(store) as db:
-                row = find_conversation(db, session_id) if db is not None else None
-            if row is None or row['id'] != session_id:
-                raise HTTPException(404, 'CONVERSATION_NOT_FOUND')
-            cards, more = store.conversation_tasks(lineage(row), limit=6)
-            from .history_evidence import recent
-            repos = {card.get('repo') for card in cards}
-            repo = next(iter(repos)) if len(repos) == 1 and not more else None
-            history = recent(store, repo) if repo else []
+            sessions = current_lineage(store, session_id)
+            cards, more = store.conversation_tasks(sessions, limit=limit, offset=offset, include_notes=False)
+            return {'session_id': session_id, 'items': [card_item(task) for task in cards],
+                    'next_offset': offset + limit if more else None}
+        except CARD_READ_ERRORS:
+            raise HTTPException(503, 'CONVERSATION_CARDS_UNAVAILABLE') from None
+
+    @router.get('/conversation-review')
+    def conversation_review(session_id: str = Query(min_length=1, max_length=256),
+                            offset: int = Query(default=0, ge=0)):
+        try:
+            store = get_store()
+            sessions = current_lineage(store, session_id)
+            cards, more = store.conversation_tasks(sessions, limit=REVIEW_PAGE_SIZE, offset=offset)
+            history = []
+            # A partial page cannot establish that the entire conversation has one repo.
+            if offset == 0 and not more:
+                repos = {card.get('repo') for card in cards}
+                if len(repos) == 1 and (repo := next(iter(repos))):
+                    from .history_evidence import recent
+                    history = recent(store, repo)
             return {'session_id': session_id, 'tasks': [review_card(task) for task in cards], 'more': more,
+                    'next_offset': offset + REVIEW_PAGE_SIZE if more else None,
                     **({'history_quotes': history} if history else {})}
-        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
+        except CARD_READ_ERRORS:
             raise HTTPException(503, 'CONVERSATION_REVIEW_UNAVAILABLE') from None
 
     @router.get('/task-catalogue')

@@ -148,10 +148,11 @@ async function run(input) {
         ? 'Complete only the authorized stage and report its result for human review. Use the files allowed for this stage.'
         : 'Complete the approved daily Goal and prepare its deliverables for human review.';
     const dailyHelp = ' Use wisp_workspace to save each deliverable in its exact approved path. For HTML, use semantic text, lists, and tables. Omit scripts, styles, links, forms, event attributes, and all external resources. Use placeholders for missing personal or case details. Do not execute commands, access external services, send messages, or record reviews. Each deliverable is reviewed by the user. Stay within the remaining budget and report missing items.'+readerHelp;
+    const checkReminder = ' 每次修改候選檔案都會清空先前的檢查結果。最後一次修改後，請只用本輪已核准的命令重驗。結案時只回報最後版本的實際結果，明說哪些尚未驗證，不可沿用先前的通過紀錄。結果不明時不要重送，也不要擴大範圍。';
     await host.sessions.prompt({sessionID:nativeSession,id:SessionMessage.ID.create(),text:general
       ? dailyInstruction+dailyHelp+referenceHelp+revisionInstruction+'\n'+JSON.stringify(brief)
       :
-      objective+' Use wisp_workspace to inspect the candidate before editing and run the listed checks. Plan within the remaining request/time budget; combine independent reads and use replace_many for related edits in one file. Reserve turns for checks and the final completion. Budget is never renewed by a tool call. No new goals, providers, retries on unknown results, or scope expansion. A denied tool is not permission to use another path. Return a concise completion and unresolved items.'+artifactHelp+referenceHelp+revisionInstruction+'\n'+JSON.stringify(brief)});
+      objective+' Use wisp_workspace to inspect the candidate before editing and run the listed checks. Plan within the remaining request/time budget; combine independent reads and use replace_many for related edits in one file. Reserve turns for checks and the final completion. Budget is never renewed by a tool call. No new goals, providers, retries on unknown results, or scope expansion. A denied tool is not permission to use another path. Return a concise completion and unresolved items.'+checkReminder+artifactHelp+referenceHelp+revisionInstruction+'\n'+JSON.stringify(brief)});
     await host.sessions.wait({sessionID:nativeSession});
     const info=await host.sessions.get({sessionID:nativeSession});
     const exported=await host.sessions.export({sessionID:nativeSession});

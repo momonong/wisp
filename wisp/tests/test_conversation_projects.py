@@ -1,3 +1,4 @@
+from contextlib import closing
 import importlib.util
 import json
 import sqlite3
@@ -76,16 +77,20 @@ class ConversationProjectsTests(unittest.TestCase):
         self.assertEqual(len(first['items']) + len(following['items']), 3)
         self.assertIsNone(following['next_offset'])
 
-    def test_review_tracks_compacted_conversation_and_only_current_evidence(self):
+    def propose(self, session='chat-root', objective='Verify the new project view'):
         from wisp_test_core.service import Service
         service = Service(self.store.root, launch=lambda _: self.fail('must not launch'))
         repo = self.home / 'private-repo'
         repo.mkdir()
         (repo / 'a.py').write_text('print(1)\n')
-        task = service.propose('chat-root', repo, {'objective': 'Verify the new project view',
+        task = service.propose(session, repo, {'objective': objective,
             'read_paths': ['a.py'], 'allowed_paths': ['a.py'],
             'allowed_commands': [{'id': 'test', 'argv': ['python3', '-B', 'a.py']}],
             'model': 'test-model', 'provider': 'hermes-openai-codex'})
+        return service, repo, task
+
+    def test_review_tracks_compacted_conversation_and_only_current_evidence(self):
+        service, repo, task = self.propose()
         ident = task['objective_id']
         service.record_note('chat-root', ident, 1, '1'*32, 'decision', 'show the portfolio first')
         service.record_note('chat-root', ident, 1, '2'*32, 'decision', 'stale decision')
@@ -100,6 +105,10 @@ class ConversationProjectsTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text[:100])
         self.assertIn('no-store', response.headers['cache-control'])
         card, = response.json()['tasks']
+        self.assertIsNone(response.json()['next_offset'])
+        self.assertFalse(response.json()['more'])
+        self.assertNotIn('session_id', card)
+        self.assertNotIn('objective_id', card)
         self.assertEqual(card['tests'], {'passed':0, 'required':1})
         self.assertEqual(card['files'], ['a.py'])
         self.assertTrue(card['diff_truncated'])
@@ -123,6 +132,100 @@ class ConversationProjectsTests(unittest.TestCase):
         self.assertNotIn('history_quotes', service.project_context('chat-tip', repo))
         service.set_project_sharing('chat-root', ident, 1, False)
         self.assertNotIn('history_quotes', review('chat-tip').json())
+
+    def cards(self, session='chat-tip', **params):
+        response = self.client.get('/conversation-cards', params={'session_id': session, **params})
+        self.assertEqual(response.status_code, 200, response.text[:100])
+        self.assertIn('no-store', response.headers['cache-control'])
+        return response.json()
+
+    def test_cards_recover_original_owner_without_exposing_task_details_or_writing(self):
+        service, _, task = self.propose(objective='Verify the new project view.\nprivate-objective')
+        ident = task['objective_id']
+        service.record_note('chat-root', ident, 1, '1'*32, 'decision', 'private-note')
+        self.store.update(ident, lambda t: t.update(candidate_fingerprint='private-latest', diff='+private-diff',
+            summary='private-summary', approval_token='private-token', changes=['a.py'],
+            checks=[{'id':'test', 'version':1, 'fingerprint':'old', 'exit_code':0, 'output':'private-log'}]))
+        with closing(sqlite3.connect(self.store.db)) as observer:
+            before = observer.execute('PRAGMA data_version').fetchone()
+            page = self.cards(lineage='chat-old')
+            self.assertEqual(observer.execute('PRAGMA data_version').fetchone(), before)
+        item, = page['items']
+        self.assertEqual(page, {'session_id': 'chat-tip', 'items': [item], 'next_offset': None})
+        required = {'objective_id', 'session_id', 'title', 'status', 'integration_status', 'tests', 'next_step'}
+        self.assertTrue(required <= item.keys() <= required | {'manual_acceptance', 'delivery'})
+        self.assertEqual((item['objective_id'], item['session_id']), (ident, 'chat-root'))
+        self.assertEqual(item['title'], 'Verify the new project view')
+        self.assertEqual(item['tests'], {'passed': 0, 'required': 1})
+        for secret in ('private-', 'a.py', 'python3', 'approval_version', str(self.home)):
+            self.assertNotIn(secret, json.dumps(page))
+        self.store.update(ident, lambda t: t['checks'][0].update(fingerprint='private-latest'))
+        self.assertEqual(self.cards()['items'][0]['tests']['passed'], 1)
+        with patch.object(self.api, 'get_service', return_value=service):
+            tip = self.client.get('/tasks?session_id=chat-tip')
+            root = self.client.get('/tasks?session_id=chat-root')
+        self.assertEqual((tip.status_code, root.status_code), (200, 200))
+        self.assertNotIn(ident, tip.text)
+        self.assertIn(ident, root.text)
+        with self.assertRaisesRegex(ValueError, 'SESSION_MISMATCH'):
+            self.store.load(ident, 'chat-tip')
+
+    def test_cards_and_review_page_by_update_then_rowid_without_partial_history(self):
+        from wisp_test_core import history_evidence
+        from test_history_evidence import entry
+        service, repo, task = self.propose()
+        ident = task['objective_id']
+        history_evidence.save(self.store, str(repo), history_evidence.prepare({'entries':[entry(1)]}, {'T07'}), 'test')
+        service.set_project_sharing('chat-root', ident, 1, True)
+        seed = self.store.load(ident)
+        # The earliest insert has the newest update; all others tie across segments.
+        expected = [(ident, 'chat-root', 'Verify the new project view')]
+        with self.store.connection() as conn:
+            for n in range(20, 0, -1):
+                key, owner, title = f'card-{n}', 'chat-tip' if n % 2 else 'chat-root', f'Card {n}'
+                clone = dict(seed, objective_id=key, session_id=owner, objective=title, updated_at=10)
+                if n == 9:
+                    clone['repo'] = '/fixture/another-project'
+                conn.execute('INSERT INTO tasks VALUES (?,?,?)', (key, owner, json.dumps(clone)))
+                expected.insert(1, (key, owner, title))
+        first = self.cards()
+        self.assertEqual((len(first['items']), first['next_offset']), (20, 20))
+        last = self.cards(offset=first['next_offset'])
+        self.assertIsNone(last['next_offset'])
+        self.assertEqual([(i['objective_id'], i['session_id'], i['title']) for i in first['items'] + last['items']],
+                         expected)
+        self.assertEqual(self.cards(offset=1, limit=1)['next_offset'], 2)
+        self.assertIsNone(self.cards(limit=40)['next_offset'])
+        for offset in (0, 6, 12, 18):
+            response = self.client.get('/conversation-review', params={'session_id':'chat-tip', 'offset':offset})
+            self.assertEqual(response.status_code, 200)
+            page = response.json()
+            self.assertEqual([c['title'] for c in page['tasks']], [t for _, _, t in expected[offset:offset+6]])
+            self.assertEqual(page['more'], offset < 18)
+            self.assertEqual(page['next_offset'], offset + 6 if offset < 18 else None)
+            self.assertNotIn('history_quotes', page)
+
+    def test_cards_require_current_identity_and_allow_archived_conversations(self):
+        _, _, task = self.propose('chat-alone')
+        with sqlite3.connect(self.home / 'state.db') as fixture:
+            fixture.execute('UPDATE sessions SET archived=1 WHERE id=?', ('chat-alone',))
+        self.assertEqual(self.cards('chat-alone')['items'][0]['objective_id'], task['objective_id'])
+        self.assertEqual(self.cards(lineage='chat-alone'), {'session_id':'chat-tip', 'items':[], 'next_offset':None})
+        for session in ('chat-root', 'cron-job', 'missing'):
+            self.assertEqual(self.client.get('/conversation-cards', params={'session_id':session}).status_code, 404)
+        for params in ({'offset':-1}, {'limit':0}, {'limit':41}):
+            response = self.client.get('/conversation-cards', params={'session_id': 'chat-tip', **params})
+            self.assertEqual(response.status_code, 422)
+        self.assertEqual(self.client.get('/conversation-review?session_id=chat-tip&offset=-1').status_code, 422)
+        with patch.object(self.api, 'get_service', side_effect=sqlite3.OperationalError('private-error')):
+            response = self.client.get('/conversation-cards?session_id=chat-tip')
+            self.assertEqual(response.status_code, 503)
+            self.assertNotIn('private-error', response.text)
+        ident = task['objective_id']
+        for owner, key in (('chat-root', ident), ('chat-alone', 'wrong-id')):
+            self.store.update(ident, lambda t: t.update(session_id=owner, objective_id=key))
+            for path in ('/conversation-cards', '/conversation-review'):
+                self.assertEqual(self.client.get(path, params={'session_id':'chat-alone'}).status_code, 503)
 
     def test_task_catalogue_retains_cards_without_an_active_conversation(self):
         with self.store.connection() as conn:

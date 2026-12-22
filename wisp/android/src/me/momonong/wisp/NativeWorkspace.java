@@ -79,6 +79,8 @@ final class NativeWorkspace {
     private WorkspaceApi api;
     private Page page = Page.HOME;
     private JSONObject card, document;
+    private String cardTitle;
+    private final ArrayList<Integer> cardOffsets = new ArrayList<>();
     private Project project;
     private String sid = "", title = "", draft = "", transcript = "";
     private int turn, next = -1, messageLimit = 60;
@@ -353,6 +355,10 @@ final class NativeWorkspace {
                                     if (!active || current != turn) return;
                                     if (e instanceof WorkspaceApi.SignedOut)
                                         error("登入已到期。請用指紋再開啟工作區。", unlock);
+                                    else if (page == Page.CARDS)
+                                        error(
+                                                "無法讀取這段對話的任務卡。請重新讀取，或回首頁查看「我的任務」。",
+                                                retry);
                                     else error("目前無法讀取 4090 的資料。", retry);
                                 });
                     }
@@ -395,6 +401,13 @@ final class NativeWorkspace {
                     if (onComplete != null) onComplete.run();
                 },
                 () -> loadProjects(offset, onComplete));
+    }
+
+    private static String conversationSummary(JSONObject entry) {
+        String hint = str(entry, "task_hint", "");
+        String summary = str(entry, "summary", "");
+        if (hint.isEmpty()) return summary.isEmpty() ? "尚無摘要" : summary;
+        return summary.isEmpty() ? hint : hint + " · " + summary;
     }
 
     private static String str(JSONObject o, String k, String fallback) {
@@ -449,7 +462,7 @@ final class NativeWorkspace {
                 item(
                         body,
                         chatTitle(entry),
-                        str(entry, "summary", "尚無摘要"),
+                        conversationSummary(entry),
                         true,
                         () -> selectChat(entry, false));
             }
@@ -838,6 +851,8 @@ final class NativeWorkspace {
     private void openConversationCards() {
         rememberDraft();
         cardFromCatalogue = false;
+        cardOffsets.clear();
+        cardOffsets.add(0);
         page = Page.CARDS;
         draw();
     }
@@ -1114,7 +1129,7 @@ final class NativeWorkspace {
                         item(
                                 group,
                                 chatTitle(entry),
-                                str(entry, "summary", "尚無摘要"),
+                                conversationSummary(entry),
                                 true,
                                 () -> selectChat(entry, true));
                     }
@@ -1144,20 +1159,7 @@ final class NativeWorkspace {
                     if (offset == 0 && items.length() == 0)
                         body.addView(text("工作區還沒有任務卡。", 16, false));
                     for (int i = 0; i < items.length(); i++) {
-                        JSONObject task = items.getJSONObject(i);
-                        String name = str(task, "title", str(task, "objective", "任務卡"));
-                        item(
-                                body,
-                                name,
-                                str(task, "summary", state(task)),
-                                true,
-                                () -> {
-                                    cardFromCatalogue = true;
-                                    card = task;
-                                    title = name;
-                                    page = Page.CARD;
-                                    draw();
-                                });
+                        cardItem(items.optJSONObject(i), true);
                     }
                     int after = result.optInt("next_offset", -1);
                     if (after >= 0) {
@@ -1173,40 +1175,163 @@ final class NativeWorkspace {
                 this::draw);
     }
 
-    private String cardSession() {
-        return cardFromCatalogue ? card.optString("session_id") : sid;
+    private static boolean validCardId(Object value) {
+        if (!(value instanceof String)) return false;
+        String id = (String) value;
+        return !id.isEmpty() && id.equals(id.trim()) && !id.equals(".") && !id.equals("..");
+    }
+
+    private void cardItem(JSONObject task, boolean fromCatalogue) {
+        if (task == null
+                || !validCardId(task.opt("session_id"))
+                || !validCardId(task.opt("objective_id"))) {
+            body.addView(text("這張任務卡缺少原對話或任務識別資料，無法開啟。", 15, false));
+            return;
+        }
+        String name =
+                fromCatalogue
+                        ? str(task, "title", str(task, "objective", "任務卡"))
+                        : brief(str(task, "title", "任務卡"));
+        int current = turn;
+        item(
+                body,
+                name,
+                fromCatalogue ? str(task, "summary", state(task)) : cardSummary(task),
+                fromCatalogue,
+                () -> {
+                    if (current != turn) return;
+                    cardFromCatalogue = fromCatalogue;
+                    card = task;
+                    cardTitle = name;
+                    if (fromCatalogue) title = name;
+                    page = Page.CARD;
+                    draw();
+                });
+    }
+
+    private static int nextCardOffset(JSONObject result, int offset) {
+        Object cursor = result.opt("next_offset");
+        if (cursor == JSONObject.NULL) return -1;
+        if (!(cursor instanceof Integer || cursor instanceof Long)) throw new IllegalStateException();
+        long nextOffset = ((Number) cursor).longValue();
+        if (nextOffset <= offset || nextOffset > Integer.MAX_VALUE) throw new IllegalStateException();
+        return (int) nextOffset;
     }
 
     private void cards() {
-        heading(body, "任務卡");
+        heading(body, "這段對話的任務卡");
+        int current = turn;
+        int index = cardOffsets.size() - 1;
+        int offset = cardOffsets.get(index);
+        if (index > 0)
+            body.addView(
+                    button(
+                            "較新的任務卡",
+                            () -> {
+                                if (current != turn) return;
+                                cardOffsets.remove(index);
+                                draw();
+                            }));
         WorkspaceApi connection = api;
-        String key = Uri.encode(sid);
+        String expectedSession = sid;
+        String path =
+                WorkspaceApi.PLUGIN
+                        + "conversation-cards?session_id="
+                        + Uri.encode(expectedSession)
+                        + "&offset="
+                        + offset
+                        + "&limit=20";
         fetch(
-                () -> connection.read(WorkspaceApi.PLUGIN + "tasks?session_id=" + key),
+                () -> connection.read(path),
                 result -> {
-                    JSONArray rows = result.getJSONArray("tasks");
-                    if (rows.length() == 0) body.addView(text("這段對話還沒有任務卡。", 16, false));
-                    for (int i = 0; i < rows.length(); i++) {
-                        JSONObject task = rows.getJSONObject(i);
-                        item(
-                                body,
-                                str(task, "objective", "任務"),
-                                state(task),
-                                () -> {
-                                    card = task;
-                                    page = Page.CARD;
-                                    draw();
-                                });
+                    if (!expectedSession.equals(sid)) return;
+                    if (!expectedSession.equals(result.opt("session_id")))
+                        throw new IllegalStateException();
+                    JSONArray rows = result.getJSONArray("items");
+                    int after = nextCardOffset(result, offset);
+                    if (rows.length() == 0) {
+                        if (after != -1) throw new IllegalStateException();
+                        String empty = offset == 0 ? "這段對話還沒有任務卡。" : "沒有更早的任務卡。";
+                        body.addView(text(empty, 16, false));
+                        return;
                     }
+                    body.addView(text("點選任務卡，查看最新檢查結果與 Goal 文件。", 15, false));
+                    for (int i = 0; i < rows.length(); i++) cardItem(rows.optJSONObject(i), false);
+                    if (after > offset)
+                        body.addView(
+                                button(
+                                        "較早的任務卡",
+                                        () -> {
+                                            if (current != turn) return;
+                                            cardOffsets.add(after);
+                                            draw();
+                                        }));
                 },
                 this::draw);
+    }
+
+    private static String brief(String value) {
+        String line = value.replaceAll("\\s+", " ").trim();
+        if (line.codePointCount(0, line.length()) <= 48) return line;
+        return line.substring(0, line.offsetByCodePoints(0, 48)) + "…";
+    }
+
+    // Only show localized hints, never a raw workflow code or serialized object.
+    private static String cardHint(JSONObject source, String key) {
+        if (source == null || !(source.opt(key) instanceof String)) return "";
+        String hint = source.optString(key).trim();
+        return hint.matches("(?s).*[\u4e00-\u9fff].*") ? hint : "";
+    }
+
+    private static String cardStatus(JSONObject task) {
+        String label = cardHint(task.optJSONObject("delivery"), "label");
+        if (!label.isEmpty()) return brief(label);
+        String integration =
+                str(task, "integration_status", str(task.optJSONObject("integration"), "status", ""));
+        return statusText(integration, statusText(task.optString("status"), "狀態待確認"));
+    }
+
+    private static String progress(JSONObject checks, String label) {
+        if (checks == null) return "";
+        int required = checks.optInt("required", -1);
+        int passed = checks.optInt("passed", -1);
+        if (required <= 0 || passed < 0 || passed > required) return "";
+        return " · " + label + " " + passed + "/" + required;
+    }
+
+    private static String cardSummary(JSONObject task) {
+        String summary = cardStatus(task);
+        switch (task.optString("status")) {
+            case "DRAFT":
+            case "PROPOSED":
+            case "WAITING_APPROVAL":
+            case "PENDING":
+            case "REJECTED":
+                return summary;
+            default:
+                return summary
+                        + progress(task.optJSONObject("tests"), "檢查通過")
+                        + progress(task.optJSONObject("manual_acceptance"), "人工確認");
+        }
     }
 
     private static String state(JSONObject task) {
         String label = str(task.optJSONObject("delivery"), "label", "");
         if (!label.isEmpty()) return label;
         String s = str(task.optJSONObject("integration"), "status", task.optString("status"));
+        return statusText(s, s);
+    }
+
+    private static String statusText(String s, String fallback) {
         switch (s) {
+            case "PENDING":
+                return "待處理";
+            case "APPROVED":
+                return "已批准";
+            case "COMPLETED":
+                return "已完成";
+            case "PASSED":
+                return "已通過";
             case "DRAFT":
                 return "草稿";
             case "PROPOSED":
@@ -1239,33 +1364,65 @@ final class NativeWorkspace {
             case "TERMINATION_UNKNOWN":
                 return "執行結果待確認";
             default:
-                return s;
+                return fallback;
         }
     }
 
+    private void originalGoal(String objective, String specObjective) {
+        String content = objective.equals(cardTitle) ? "" : objective;
+        if (!specObjective.isEmpty() && !specObjective.equals(objective)
+                && !specObjective.equals(cardTitle)) {
+            if (!content.isEmpty()) content += "\n\n規格目標\n";
+            content += specObjective;
+        }
+        if (content.isEmpty()) return;
+        TextView fullGoal = text(content, 16, false);
+        fullGoal.setVisibility(View.GONE);
+        Button toggle = button("查看原始目標", () -> {});
+        toggle.setOnClickListener(
+                v -> {
+                    boolean expand = fullGoal.getVisibility() == View.GONE;
+                    fullGoal.setVisibility(expand ? View.VISIBLE : View.GONE);
+                    toggle.setText(expand ? "收合原始目標" : "查看原始目標");
+                });
+        body.addView(toggle);
+        body.addView(fullGoal);
+    }
+
     private void details() {
+        int current = turn;
         WorkspaceApi connection = api;
+        String session = card.optString("session_id");
+        String objectiveId = card.optString("objective_id");
         String query =
                 WorkspaceApi.PLUGIN
                         + "tasks/"
-                        + Uri.encode(card.optString("objective_id"))
+                        + Uri.encode(objectiveId)
                         + "?session_id="
-                        + Uri.encode(cardSession());
+                        + Uri.encode(session);
         fetch(
                 () -> connection.read(query),
                 task -> {
+                    if (!session.equals(task.opt("session_id"))
+                            || !objectiveId.equals(task.opt("objective_id")))
+                        throw new IllegalStateException();
                     card = task;
-                    heading(body, str(task, "objective", "任務"));
-                    body.addView(text(state(task), 16, true));
-                    String next = str(task.optJSONObject("delivery"), "next_step", "");
+                    heading(body, cardFromCatalogue ? str(task, "objective", "任務") : cardTitle);
+                    body.addView(text(cardFromCatalogue ? state(task) : cardStatus(task), 16, true));
+                    JSONObject delivery = task.optJSONObject("delivery");
+                    String next =
+                            cardFromCatalogue
+                                    ? str(delivery, "next_step", "")
+                                    : cardHint(delivery, "next_step");
+                    if (!cardFromCatalogue && next.isEmpty()) next = cardHint(task, "next_step");
                     if (!next.isEmpty()) body.addView(text(next, 15, false));
                     JSONObject spec = task.optJSONObject("locked_spec");
                     if (spec == null) spec = task.optJSONObject("spec");
-                    if (spec != null) {
-                        String objective = str(spec, "objective", "");
-                        if (!objective.isEmpty() && !objective.equals(task.optString("objective")))
-                            body.addView(text(objective, 16, false));
-                    }
+                    String objective = str(task, "objective", "");
+                    String specObjective = str(spec, "objective", "");
+                    if (!cardFromCatalogue) originalGoal(objective, specObjective);
+                    else if (!specObjective.isEmpty() && !specObjective.equals(objective))
+                        body.addView(text(specObjective, 16, false));
                     JSONObject checkpoint = task.optJSONObject("checkpoint");
                     if (checkpoint != null) {
                         String decision = str(checkpoint, "decision_prompt", "");
@@ -1316,6 +1473,7 @@ final class NativeWorkspace {
                                     label,
                                     f.optString("path"),
                                     () -> {
+                                        if (current != turn) return;
                                         document = f;
                                         page = Page.DOCUMENT;
                                         draw();
@@ -1331,7 +1489,7 @@ final class NativeWorkspace {
         WorkspaceApi connection = api;
         Uri.Builder q =
                 new Uri.Builder()
-                        .appendQueryParameter("session_id", cardSession())
+                        .appendQueryParameter("session_id", card.optString("session_id"))
                         .appendQueryParameter("task_id", card.optString("objective_id"))
                         .appendQueryParameter("version", card.optString("approval_version"))
                         .appendQueryParameter("path", f.optString("path"))

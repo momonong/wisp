@@ -16,6 +16,7 @@ from .workspace_names import safe_entry
 _MAX_ENTRIES = 2048
 _MAX_SCAN_BYTES = 2 * 1024 * 1024
 _MAX_RESULTS = 6
+_MAX_TEST_PROBES = 96
 _SKIP = {'node_modules', 'vendor', 'vendors', 'third_party', 'third-party', 'venv',
          '__pycache__', 'bower_components', 'coverage', 'dist', 'build'}
 _SOURCE_EXTENSIONS = {'c', 'cc', 'cpp', 'cs', 'css', 'go', 'h', 'html', 'java', 'js', 'jsx',
@@ -183,17 +184,127 @@ def _rank(hit):
     return -(8 * hit.filename_hits + min(len(hit.terms), 6)), hit.path
 
 
+def _test_neighbors(path):
+    """Probe conventional locations nearest first, independent of directory order."""
+    if path.suffix == '.py':
+        names = (f'test_{path.stem}.py', f'{path.stem}_test.py')
+        folders = ('tests', 'test', 'spec')
+    elif path.suffix in ('.js', '.mjs', '.cjs'):
+        names = (f'{path.stem}.test{path.suffix}', f'{path.stem}.spec{path.suffix}')
+        folders = ('test', 'tests', '__tests__', 'spec')
+    else:
+        return
+    for name in names:
+        yield str(path.parent / name)
+    for base in path.parents:
+        subdir = path.parent.relative_to(base)
+        for folder in folders:
+            root = base / folder
+            if subdir.parts:
+                for name in names:
+                    yield str(root / subdir / name)
+            for name in names:
+                yield str(root / name)
+
+
+def _probe_size(repo, name):
+    # Match the workspace's mount, reference and single-link checks even for
+    # metadata. Never join an fd-based selection to a process-relative path.
+    if isinstance(repo, workspace_context.PrimaryWorkspace):
+        with repo._parent(name) as (parent, leaf), repo._file(parent, leaf) as fd:
+            return os.fstat(fd).st_size if fd is not None else None
+    return ws.file_path(repo, name).stat().st_size
+
+
+def _focused_lookup(repo, name):
+    """An exact path is an anchor, not a bag of directory and extension terms."""
+    scoped = isinstance(repo, workspace_context.PrimaryWorkspace)
+    if not scoped:
+        repo = Path(repo).absolute()
+        if not repo.is_dir() or repo.resolve() != repo:
+            raise ValueError('CANONICAL_REPO_REQUIRED')
+    remaining = _MAX_SCAN_BYTES
+    truncated = False
+
+    def read(candidate):
+        nonlocal remaining, truncated
+        try:
+            safe_entry(candidate)
+            length = _probe_size(repo, candidate)
+            if length is None:
+                return None
+            if length > ws.MAX_FILE or length > remaining:
+                truncated = True
+                return None
+            # Charge even files rejected during decoding.
+            remaining -= length
+            content = repo.current(candidate)[0] if scoped else ws.read(repo, candidate)
+            if content is not None:
+                remaining -= max(0, len(content.encode()) - length)
+                if remaining < 0:
+                    truncated = True
+                    return None
+            return content
+        except (ValueError, OSError):
+            return None
+
+    content = read(name)
+    if content is None:
+        return [], [], truncated
+    argv = _test_command(name, content)
+    if argv:
+        return [], [(name, argv, '指定的測試檔已確認可讀。')], truncated
+
+    tests = []
+    seen = set()
+    for candidate in _test_neighbors(PurePosixPath(name)):
+        if candidate in seen:
+            continue
+        if len(seen) >= min(_MAX_TEST_PROBES, _MAX_ENTRIES - 1) or len(tests) >= _MAX_RESULTS:
+            truncated = True
+            break
+        seen.add(candidate)
+        content = read(candidate)
+        if content is not None and (argv := _test_command(candidate, content)):
+            tests.append((candidate, argv, f'與 {name} 同名，位於相鄰目錄或對應測試目錄。'))
+    return [name], tests, truncated
+
+
 def discover(repo, query):
-    """Rank up to six repo-relative source and test paths. Return exact argv hints for
-    recognized test filenames and a flag when the bounded scan ended early.
-    Results are evidence for a proposal and never modify the task or repository.
-    """
-    if not isinstance(query, str) or not 0 < len(query.strip()) <= 8000:
+    """Read-only evidence for a proposal; never infer approval or test results."""
+    if not isinstance(query, str) or len(query) > 8000 or not query.strip():
         raise ValueError('INVALID_PROJECT_QUERY')
-    ((sources, tests),), truncated = _lookup(repo, [query], check_name=safe_entry)
-    tests = tests[:_MAX_RESULTS]
-    return {'source_paths': [hit.path for hit in sources[:_MAX_RESULTS]], 'test_paths': [hit.path for hit in tests],
-            'allowed_commands': [_command(hit.argv) for hit in tests], 'truncated': truncated}
+    text = query.strip()
+    quoted = _QUOTED.fullmatch(text)
+    if quoted:
+        text = quoted.group(1) or quoted.group(2)
+    single_path = quoted or not re.search(r'\s', text) or re.match(r'\S+/', text)
+    exact = bool(single_path) and PurePosixPath(text).suffix.lower()[1:] in _SOURCE_EXTENSIONS
+    if exact:
+        sources, tests, truncated = _focused_lookup(repo, text.removeprefix('./'))
+    else:
+        ((files, hits),), truncated = _lookup(repo, [query], check_name=safe_entry)
+        sources = [hit.path for hit in files[:_MAX_RESULTS]]
+        tests = [(hit.path, hit.argv, '測試檔名符合查詢關鍵字。' if hit.filename_hits else '測試內容符合查詢關鍵字。')
+                 for hit in hits[:_MAX_RESULTS]]
+
+    # A path passed to a runner must not be interpreted as an option or response file.
+    checks = [{'test_path': path, 'argv': argv, 'reason': reason}
+              for path, argv, reason in tests if not path.startswith(('-', '@'))]
+    review = []
+    if truncated:
+        review.append('查詢已截斷，可能還有其他相關測試。')
+    if not checks:
+        if exact and not sources:
+            review.append('無法確認指定檔案，請核對所選工作區及相對路徑。')
+        review.append('未找到可確認的相關測試，請補上能重現問題並核對預期行為的回歸測試。')
+    else:
+        if exact and len(checks) > 1:
+            review.append('有多個同名測試，請比對各自引用的模組。')
+        review.append('請核對測試是否涵蓋本次變更，並確認執行環境與參數。')
+    return {'source_paths': sources, 'test_paths': [check['test_path'] for check in checks],
+            'allowed_commands': [_command(check['argv']) for check in checks], 'truncated': truncated,
+            'check_plan': {'checks': checks, 'needs_review': review}}
 
 
 def _path_mentions(clause):

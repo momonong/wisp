@@ -299,7 +299,7 @@ function render() {
     homeError.hidden = !message
   }
 
-  function projectRow({label, summary, isFolder, onClick}) {
+  function projectRow({label, taskHint, summary, isFolder, onClick}) {
     const row = document.createElement('li')
     const action = document.createElement('button')
     const caption = document.createElement('span')
@@ -307,10 +307,10 @@ function render() {
     title.textContent = label
     caption.className = 'wisp-project-caption'
     caption.append(title)
-    if (summary) {
+    if (taskHint || summary) {
       const detail = document.createElement('span')
       detail.className = 'wisp-project-summary'
-      detail.textContent = summary
+      detail.textContent = [taskHint, summary].filter(Boolean).join(' · ')
       caption.append(detail)
     }
     row.className = isFolder ? 'wisp-project-folder' : 'wisp-project-chat'
@@ -442,6 +442,69 @@ function render() {
   const readingReview = () => reviewContent.contains(document.activeElement) ||
     Boolean(reviewContent.querySelector('details details[open]'))
 
+  function activeReview(row, bridge, scope) {
+    if (review.hidden || selected !== row) return false
+    if (window.wispHomeProjects !== bridge || bridge?.scope() !== scope || projectScope !== scope) {
+      projectBridgeChanged()
+      return false
+    }
+    if (chatReview && bridge.currentSession?.() !== row.id) {
+      clearChatReview()
+      return false
+    }
+    return true
+  }
+
+  const reviewCount = (count, more) => more ? `已讀取 ${count} 張任務卡，還有更多` : `已讀取全部 ${count} 張任務卡`
+
+  function addReviewPager(parent, offset, hint, row, bridge, scope) {
+    const pager = document.createElement('div')
+    pager.dataset.reviewPager = ''
+    parent.append(pager)
+    const label = '載入較早的任務卡'
+    const button = addText(pager, 'button', label)
+    button.type = 'button'
+    const status = addText(pager, 'p', '', 'wisp-review-hint')
+    const paused = '已暫停自動更新。按「更新」回到最新。'
+    button.onclick = async () => {
+      if (button.disabled || !reviewContent.contains(button) || !activeReview(row, bridge, scope)) return
+      // Invalidate an in-flight first-page poll before it can replace the list.
+      const current = ++reviewGeneration
+      followReview = false
+      const focused = document.activeElement === button
+      button.disabled = true
+      button.textContent = '正在讀取較早的任務卡…'
+      hint.textContent = reviewCount(offset, true)
+      status.textContent = paused
+      try {
+        const result = await bridge.review(scope, row.id, offset)
+        if (current !== reviewGeneration || !activeReview(row, bridge, scope)) return
+        if (result.session_id !== row.id) throw new Error('WISP_HOME_REVIEW_CHANGED')
+        const cards = document.createDocumentFragment()
+        for (const task of result.tasks) renderCard(cards, task, false)
+        const first = cards.querySelector('summary')
+        // The reader may have scrolled or opened a diff while waiting.
+        const top = review.scrollTop
+        pager.before(cards)
+        hint.textContent = reviewCount(offset + result.tasks.length, result.more)
+        status.textContent = hint.textContent + '。' + paused
+        if (result.more) {
+          offset = result.next_offset
+          button.textContent = label
+          button.disabled = false
+        } else button.remove()
+        if (focused && document.activeElement === document.body) first?.focus({preventScroll:true})
+        review.scrollTop = top
+      } catch {
+        if (current !== reviewGeneration || !activeReview(row, bridge, scope)) return
+        status.textContent = '暫時無法讀取較早的任務卡。' + paused
+        button.textContent = '重試' + label
+        button.disabled = false
+        if (focused && document.activeElement === document.body) button.focus({preventScroll:true})
+      }
+    }
+  }
+
   async function inspect(row, focus = false, automatic = false) {
     previewFirst = false
     const current = ++reviewGeneration
@@ -467,29 +530,32 @@ function render() {
     const hint = reviewContent.querySelector('.wisp-review-hint')
     try {
       const result = await bridge.review(scope, row.id)
-      if (current !== reviewGeneration) return
-      if (window.wispHomeProjects !== bridge || bridge.scope() !== scope || result.session_id !== row.id)
-        throw new Error('WISP_HOME_REVIEW_CHANGED')
+      if (current !== reviewGeneration || !activeReview(row, bridge, scope)) return
+      if (result.session_id !== row.id) throw new Error('WISP_HOME_REVIEW_CHANGED')
       // Keep an open patch or keyboard selection stable while its owner is reading.
       if (automatic && readingReview()) { followReview = true; return }
       const tasks = [...result.tasks].sort((a, b) => Number(needsAttention(b)) - Number(needsAttention(a)))
       followReview = !archivedProjects && tasks.some(task => changing.has(task.integration_status || task.status))
-      const signature = JSON.stringify([tasks, result.history_quotes, result.more])
+      const signature = JSON.stringify([tasks, result.history_quotes, result.more, result.next_offset])
       if (automatic && lastReview === signature) return
       lastReview = signature
       const cards = document.createDocumentFragment()
       tasks.forEach((task, index) => renderCard(cards, task, index === 0))
-      for (const card of reviewContent.querySelectorAll(':scope > details')) card.remove()
-      const count = result.more ? '最近 6 張任務卡' : `任務卡 · ${tasks.length}`
+      const count = reviewCount(tasks.length, result.more)
       hint.textContent = tasks.length ? count + (followReview ? ' · 自動更新中' : '') : '這段對話還沒有任務卡。'
+      if (result.more) {
+        if (result.next_offset == null) hint.textContent += '。請更新工作區以讀取較早的任務卡。'
+        else addReviewPager(cards, result.next_offset, hint, row, bridge, scope)
+      }
       renderHistory(cards, result.history_quotes)
+      for (const card of reviewContent.querySelectorAll(':scope > details')) card.remove()
+      reviewContent.querySelector('[data-review-pager]')?.remove()
       const description = reviewContent.querySelector('.wisp-review-description')
       if (description) description.hidden = tasks.length > 0 && (tasks[0].delivery?.result === row.summary || /方向待確認|尚無足夠內容/.test(row.summary))
       reviewContent.append(cards)
     } catch {
-      if (current !== reviewGeneration) return
+      if (current !== reviewGeneration || !activeReview(row, bridge, scope)) return
       followReview = false
-      if (bridge !== window.wispHomeProjects || bridge?.scope() !== scope) return projectBridgeChanged()
       hint.textContent = automatic ? '更新中斷，以下是上次紀錄。請按更新重試。' :
         '暫時無法讀取任務卡。可按更新重試，或回到原對話。'
     }
@@ -497,7 +563,7 @@ function render() {
 
   function conversationRow(row) {
     const label = row.title || '未命名對話'
-    const item = projectRow({label, summary:row.summary, onClick:() => openConversation(row)})
+    const item = projectRow({label, taskHint:row.task_hint, summary:row.summary, onClick:() => openConversation(row)})
     const button = addText(item, 'button', '檢閱')
     button.type = 'button'
     button.dataset.inspect = row.id

@@ -1649,6 +1649,59 @@ test('the composer provides a workspace entry even before the first chat message
   assert.deepEqual(reveals,['wisp-core:workflow']);
 });
 
+test('native review pages by session GET, supports legacy first pages and rejects stale pages',async()=>{
+  const {api,window,switchProfile}=await load({protocol:'file:',nativeHome:true});
+  const session='a & b',calls=[];
+  const tasks=Array.from({length:6},(_,i)=>({title:`Task ${i}`}));
+  let page={session_id:session,tasks,more:true};
+  api.default.register({register(){},onDispose(){},rest:async(path,options)=>{
+    assert.equal(options,undefined);
+    calls.push(path);
+    return page;
+  }});
+  const bridge=window.wispHomeProjects,scope=bridge.scope();
+  const path='/conversation-review?session_id=a%20%26%20b';
+  const legacy=await bridge.review(scope,session);
+  assert.equal(legacy.more,true);
+  assert.equal(legacy.next_offset,undefined);
+  page={...page,next_offset:6};
+  const first=await bridge.review(scope,session,0);
+  assert.equal(first.next_offset,6);
+  page={...page,next_offset:12};
+  const second=await bridge.review(scope,session,first.next_offset);
+  assert.equal(second.next_offset,12);
+  page={session_id:session,tasks:[{title:'Oldest'}],more:false,next_offset:null};
+  const last=await bridge.review(scope,session,second.next_offset);
+  assert.equal(last.tasks[0].title,'Oldest');
+  assert.equal(last.next_offset,null);
+  assert.deepEqual(calls,[path,path,path+'&offset=6',path+'&offset=12']);
+  const pending=bridge.review(scope,session,12);
+  switchProfile('another');
+  await assert.rejects(pending,/PROFILE_CHANGED/);
+  await assert.rejects(bridge.review(scope,session,12),/PROFILE_CHANGED/);
+  assert.equal(calls.length,5);
+});
+
+test('native review rejects invalid offsets and inconsistent pagination responses',async()=>{
+  const {api,window}=await load({protocol:'file:',nativeHome:true});
+  const session='review',tasks=Array.from({length:6},()=>({}));
+  let page,calls=0;
+  api.default.register({register(){},onDispose(){},rest:async()=>{calls++;return page;}});
+  const bridge=window.wispHomeProjects,scope=bridge.scope();
+  for(const offset of [-1,1.5,'6',null,NaN,Infinity,Number.MAX_SAFE_INTEGER+1])
+    await assert.rejects(bridge.review(scope,session,offset),/PAGE_INVALID/);
+  assert.equal(calls,0);
+  const full={session_id:session,tasks,more:true,next_offset:12};
+  page=full;
+  await assert.rejects(bridge.review(scope,session),/REVIEW_INVALID/);
+  for(page of [
+    {...full,session_id:'other'}, {...full,tasks:null}, {...full,tasks:tasks.slice(1)},
+    {...full,tasks:[...tasks,{}]}, {...full,more:'true'}, {...full,more:false},
+    {session_id:session,tasks,more:true}, {session_id:session,tasks,more:false},
+    ...[null,0,6,7,13,12.5,'12',Number.MAX_SAFE_INTEGER+1].map(next_offset=>({...full,next_offset}))
+  ]) await assert.rejects(bridge.review(scope,session,6),/REVIEW_INVALID/);
+});
+
 test('native review sends only a session GET and rejects stale profile or mismatched scope',async()=>{
   const {api,window,switchProfile}=await load({protocol:'file:',nativeHome:true});
   let session='x & y',calls=0;

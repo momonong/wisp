@@ -1780,11 +1780,24 @@ function registerNativeProjectHome(ctx){
       check(scope);
       return page;
     },
-    async review(scope,session){
+    async review(scope,session,offset=0){
       checkSession(scope,session);
-      const result=await ctx.rest(`/conversation-review?session_id=${encodeURIComponent(session)}`);
+      if(!Number.isSafeInteger(offset)||offset<0)throw new Error('WISP_HOME_PAGE_INVALID');
+      const path=`/conversation-review?session_id=${encodeURIComponent(session)}`;
+      const result=await ctx.rest(offset?`${path}&offset=${offset}`:path);
       check(scope);
-      if(result?.session_id!==session||!Array.isArray(result.tasks))throw new Error('WISP_HOME_REVIEW_INVALID');
+      const pageSize=6;
+      if(result?.session_id!==session||!Array.isArray(result.tasks)||result.tasks.length>pageSize)
+        throw new Error('WISP_HOME_REVIEW_INVALID');
+      // Older workspaces may omit pagination fields, but only on the initial GET.
+      const legacy=offset===0&&!Object.hasOwn(result,'next_offset');
+      if(typeof result.more!=='boolean'&&!(legacy&&!Object.hasOwn(result,'more')))
+        throw new Error('WISP_HOME_REVIEW_INVALID');
+      if(!legacy){
+        const next=result.next_offset;
+        if(result.more ? result.tasks.length!==pageSize||!Number.isSafeInteger(next)||next!==offset+pageSize : next!==null)
+          throw new Error('WISP_HOME_REVIEW_INVALID');
+      }
       return result;
     },
     async open(scope,session){

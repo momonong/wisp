@@ -7,7 +7,7 @@ import time
 import uuid
 
 from .store import Store
-from .progress_text import describe_delivery
+from .progress_text import check_progress, check_reset_notice, describe_delivery
 from . import artifacts, checkpoints, general_goal, goal_alignment, manual_reviews, model_ledger
 from . import collaboration as collab
 from . import workspace as ws
@@ -27,6 +27,11 @@ def require(condition, code):
 def needs_reverification(task):
     return (task['status'] == 'ACCEPTED' and 'baseline_modes' not in task and
             (task.get('integration') or {}).get('status') in (None, 'ROLLED_BACK'))
+
+
+def _check_progress(task, manual):
+    intermediate = task['status'] == 'REVIEW' and checkpoints.intermediate(task)
+    return check_progress(task, manual=bool(manual), intermediate=intermediate)
 
 
 class Service:
@@ -470,6 +475,11 @@ class Service:
             result['delivery_history'] = history
         if needs_reverification(task):
             result['verification_upgrade_required'] = True
+        if task['status'] == 'REVIEW' and task.get('allowed_commands'):
+            _, notice = _check_progress(task, list(manual_reviews.criteria(task)))
+            if notice:
+                original = result.get('summary')
+                result['summary'] = f'主機提醒：{notice}' + (f'\n\n執行器原摘要：\n{original}' if original else '')
         return result
 
     def snapshot(self, session_id, task_id=None):
@@ -565,11 +575,10 @@ class Service:
         delivery = describe_delivery(task)
         if delivery:
             next_step = delivery['next_step']
-        fingerprint = task.get('candidate_fingerprint')
-        passed = sum(any(c.get('id') == command['id'] and c.get('exit_code') == 0 and
-            c.get('version') == task['approval_version'] and fingerprint and c.get('fingerprint') == fingerprint
-            for c in task['checks']) for command in task['allowed_commands'])
         manual = [manual_reviews.result(task, item) for item in manual_reviews.criteria(task)]
+        tests, notice = _check_progress(task, manual)
+        if notice:
+            next_step = notice
         signed = sum(row['result'] == 'passed' for row in manual)
         if state == 'REVIEW' and signed < len(manual):
             next_step = '從任務卡打開交付物，確認內容或直接回覆要改的地方。'
@@ -584,7 +593,7 @@ class Service:
                 'requests_used': task['requests_used'], 'max_requests': task['limits']['max_requests'],
                 'updated_at': task['updated_at'], 'source': copy.deepcopy(task['source']),
                 'changed_files': task.get('changes', []),
-                'tests': {'passed': passed, 'required': len(task['allowed_commands'])},
+                'tests': tests,
                 **({'manual_acceptance': {'passed': signed, 'required': len(manual)}} if manual else {}),
                 'integration_status': applied, 'next_step': next_step,
                 **({'delivery': delivery} if delivery else {}),
@@ -796,6 +805,8 @@ class Service:
         if action in ('edit', 'replace', 'replace_many'):
             require(name in checkpoints.allowed_paths(task), 'WRITE_NOT_ALLOWED')
             # The SQLite lock also serializes cancellation against writes.
+            reply = {'path': name, 'written': True}
+
             def edit(t):
                 require(t['status'] == 'RUNNING' and time.time() < t['deadline'], 'NOT_RUNNING')
                 require(name in checkpoints.allowed_paths(t), 'WRITE_NOT_ALLOWED')
@@ -821,9 +832,11 @@ class Service:
                     require(sum(len((value or '').encode()) for value in planned.values()) <= artifacts.MAX_CAPTURE_BYTES,
                             'ARTIFACT_CAPTURE_SIZE_LIMIT')
                 ws.write(directory, name, content)
+                if notice := check_reset_notice(t):
+                    reply['warning'] = notice
                 t['checks'] = []
             self.store.update(ident, edit, version=version, event='candidate-edited')
-            return {'path': name, 'written': True}
+            return reply
         raise ValueError('TOOL_ACTION_NOT_ALLOWED')
 
     def request_check(self, ident, version, command_id):
