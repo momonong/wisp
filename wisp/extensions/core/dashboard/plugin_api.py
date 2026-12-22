@@ -36,6 +36,7 @@ router = APIRouter(dependencies=[Depends(private_response)], lifespan=case_push_
 memory_api.mount(router, lambda: get_service())
 workspace_picker_api.mount(router, lambda: get_service())
 importlib.import_module(name + '.conversation_projects').mount(router, lambda: get_service().store)
+importlib.import_module(name + '.subscription_api').mount(router, lambda: get_service())
 importlib.import_module(name + '.case_api').mount(router, lambda: get_service())
 case_push_api.mount(router, lambda: get_service().store, plugin_root=root)
 

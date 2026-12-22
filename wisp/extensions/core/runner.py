@@ -33,7 +33,11 @@ if __name__ == '__main__':
             if task['provider'] == 'hermes-openai-codex':
                 prepare_codex()
             started = True
-            run_task(service, sys.argv[2], int(sys.argv[3]), runtime)
+            if task.get('_team_auth'):
+                from _wisp_worker.team_development import run_team
+                run_team(service, sys.argv[2], int(sys.argv[3]))
+            else:
+                run_task(service, sys.argv[2], int(sys.argv[3]), runtime)
     except Exception as error:
         service.store.append(sys.argv[2], 'runner-start-error', {'code':type(error).__name__})
         task = service.store.load(sys.argv[2])

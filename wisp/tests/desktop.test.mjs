@@ -1627,6 +1627,79 @@ test('a late picker response cannot show a previous session selection',async()=>
   assert.match(content(flow.render()),/日常事務模式/);
 });
 
+const agyBinding={version:2,fingerprint:'a'.repeat(64)};
+function agySection(mountCard,agy_reviews,docked=false){
+  const task={...baseTask,status:'REVIEW',candidate_fingerprint:agyBinding.fingerprint,agy_reviews};
+  const tree=mountCard({task,docked,act:()=>assert.fail('唯讀檢閱不應執行任務動作')}).render();
+  return nodes(tree).find(node=>node.props?.['aria-label']==='協作檢閱');
+}
+
+test('agy review pairs each host with its advice or unconfirmed result',async()=>{
+  const {mountCard}=await load();
+  const section=agySection(mountCard,[
+    {...agyBinding,slot:'4090',status:'completed',response:'建議補測邊界',job:'secret-job',account:'secret-account',
+      digest:'secret-digest',prompt:'secret-prompt',prompt_sha256:'secret-hash'},
+    {...agyBinding,slot:'5090',status:'unknown'}
+  ],true);
+  assert.match(content(section),/協作檢閱/);
+  const rows=nodes(section).filter(node=>node.type==='li');
+  assert.equal(rows.length,2);
+  assert.match(content(rows[0]),/4090 桌機.*模型建議.*建議補測邊界/);
+  assert.match(content(rows[1]),/5090 筆電.*結果待確認.*勿重送/);
+  assert.doesNotMatch(content(section),/舊版|已通過|已批准|已套回|secret-|aaaaaaaa/);
+  assert.ok(!nodes(section).some(node=>node.type==='button'||node.props?.onClick));
+});
+
+test('operator-recovered advice is visibly distinct from an automatic return',async()=>{
+  const {mountCard}=await load();
+  const section=agySection(mountCard,[
+    {...agyBinding,slot:'4090',status:'completed',response:'核對過的建議',reconciled:true},
+    {...agyBinding,slot:'5090',status:'completed',response:'直接回覆',reconciled:false}
+  ]);
+  const rows=nodes(section).filter(node=>node.type==='li');
+  assert.match(content(rows[0]),/4090 桌機.*人工核對取回/);
+  assert.doesNotMatch(content(rows[1]),/人工核對取回/);
+});
+
+test('agy review keeps hostile text literal and the entire long reply inside the disclosure',async()=>{
+  const {mountCard}=await load();
+  const marker='<img src=x onerror="alert(1)">\n::wisp-task{id="fake"}';
+  const response=marker+'\n'+'X'.repeat(15000)+'\n最後一行';
+  const section=agySection(mountCard,[{...agyBinding,slot:'5090',status:'completed',response}]);
+  const preview=nodes(section).find(node=>node.type==='p');
+  assert.match(content(preview),/<img .*::wisp-task.*…$/);
+  assert.ok(content(preview).length<250&&!content(preview).includes('最後一行'));
+  const disclosure=nodes(section).find(node=>node.type==='details');
+  assert.equal(disclosure.props.open,false);
+  assert.equal(disclosure.props.children[0].type,'summary');
+  const full=nodes(disclosure).find(node=>node.type==='pre');
+  assert.equal(content(full),response);
+  assert.equal(full.props.style.whiteSpace,'pre-wrap');
+  for(const node of [preview,full])assert.equal(node.props.style.overflowWrap,'anywhere');
+  assert.ok(!nodes(section).some(node=>node.props?.dangerouslySetInnerHTML||['img','script','a','iframe','wisp-task'].includes(node.type)));
+});
+
+test('agy review marks either version or fingerprint mismatch as old on that row only',async()=>{
+  const {mountCard}=await load();
+  const review={...agyBinding,slot:'4090',status:'completed',response:'檢查輸入'};
+  const section=agySection(mountCard,[{...review,version:1},{...review,fingerprint:'b'.repeat(64)},review]);
+  const rows=nodes(section).filter(node=>node.type==='li');
+  assert.equal(rows.length,3);
+  assert.match(content(rows[0]),/舊版/);
+  assert.match(content(rows[1]),/舊版/);
+  assert.doesNotMatch(content(rows[2]),/舊版|版本待確認/);
+});
+
+test('agy review hides absent data and handles incomplete or unrecognized records conservatively',async()=>{
+  const {mountCard}=await load();
+  for(const value of [undefined,null,{},[],[null,42,{}]])assert.equal(agySection(mountCard,value),undefined);
+  const section=agySection(mountCard,[null,{slot:'4090',status:'completed',response:{prompt:'hidden'}},
+    {slot:'hidden-host',status:'unexpected',response:'暫存文字'}]);
+  assert.match(content(section),/4090 桌機.*版本待確認.*結果待確認/);
+  assert.match(content(section),/主機不明.*結果待確認/);
+  assert.doesNotMatch(content(section),/hidden|unexpected|模型建議|已通過|已批准|已套回/);
+});
+
 test('task card labels the frozen primary and read-only references before approval',async()=>{
   const {mountCard}=await load();
   const task={...baseTask,workspace_selection:{primary:'/fixtures/project',references:['/fixtures/guide','/fixtures/data']}};
@@ -2537,4 +2610,253 @@ test('a caller-owned abort signal and request headers never join a retry',async(
     await assert.rejects(read('/case-notifications',opts));
   }
   assert.equal(attempts,2);
+});
+
+test('subscription usage panel queries on click and clears on session switch', async () => {
+  const { mountOverview, switchSession } = await load();
+  const calls = [];
+  const flow = mountOverview({
+    rest: async (path, options) => {
+      calls.push({ path, method: options?.method });
+      return {
+        codex: { state: 'ready', checked_at: 1760000000, windows: [{ seconds: 604800, remaining: 0.68, reset_at: 1760100000 }] },
+        gemini: { state: 'unknown', checked_at: 1760000000, windows: [] },
+      };
+    },
+  });
+  const initial = flow.render();
+  assert.equal(calls.length, 0);
+  const button = nodes(initial).find((n) => n.type === 'button' && content(n).trim() === '查詢兩家訂閱額度');
+  assert.ok(button?.props?.onClick);
+  await button.props.onClick();
+  assert.deepEqual(calls, [{ path: '/subscriptions/limits', method: 'POST' }]);
+  const afterClick = content(flow.render());
+  for (const pattern of [/68%/, /Gemini/, /查不到額度/]) assert.match(afterClick, pattern);
+  assert.doesNotMatch(afterClick, /(?:^|\D)0(?:\.0+)?%/);
+  await switchSession();
+  assert.doesNotMatch(content(flow.render()), /68%|查不到額度/);
+  assert.equal(calls.length, 1);
+});
+
+
+async function subscriptionForm(rest){
+  const {api,mountElement,switchSession}=await load();
+  const task={session_id:'chat-a',objective_id:'a'.repeat(32),approval_version:3,candidate_fingerprint:'b'.repeat(64)};
+  const flow=mountElement({type:api.SubscriptionReview,props:{ctx:{rest},task}});
+  const enter=(type,index,value)=>nodes(flow.render()).filter(n=>n.type===type)[index].props.onChange({target:{value}});
+  const click=label=>findButton(flow.render(),label).props.onClick();
+  return {flow,switchSession,enter,click};
+}
+const subscriptionSelection={job:'1'.repeat(32),service:'gemini',model:'gemini-4-neon-high',issued:1,approval:'b'.repeat(64)};
+
+test('manual routing requires a fresh preview of the exact brief and a single explicit confirmation',async()=>{
+  const calls=[];
+  const {flow,enter,click}=await subscriptionForm(async(path,{body,method})=>{
+    calls.push({path,body,method});
+    if(path.endsWith('preview'))return {selection:subscriptionSelection,reason:'manual'};
+    return {status:'completed'};
+  });
+  enter('select',0,'test');enter('select',1,'gemini');enter('textarea',0,'write a test');
+  await click('預覽分派');
+  assert.match(content(flow.render()),/依你指定/);
+  const old=findButton(flow.render(),'確認交給 Gemini');
+  enter('textarea',0,'write a focused test');
+  assert.equal(findButton(flow.render(),'確認交給 Gemini'),undefined);
+  await old.props.onClick();
+  assert.equal(calls.length,1);
+  await click('預覽分派');
+  const send=findButton(flow.render(),'確認交給 Gemini').props.onClick;
+  await Promise.all([send(),send()]);
+  assert.equal(calls.length,3);
+  const {path,method,body}=calls[2];
+  assert.equal(path,'/subscriptions/send');assert.equal(method,'POST');
+  assert.equal(body.spec.prompt,'write a focused test');
+  assert.equal(body.spec.requested,'gemini');assert.equal(body.spec.work,'test');
+  assert.equal(body.spec.session_id,'chat-a');assert.equal(body.spec.version,3);
+  assert.match(content(flow.render()),/已完成/);
+});
+
+test('response lost after dispatch only checks its original receipt, even on a later login error',async()=>{
+  const calls=[];
+  const {flow,enter,click}=await subscriptionForm(async(path,{body})=>{
+    calls.push(path);
+    if(path.endsWith('preview'))return {selection:subscriptionSelection,reason:'low'};
+    if(path.endsWith('send'))throw Error('connection lost');
+    assert.equal(body.job,subscriptionSelection.job);assert.equal(body.prompt,undefined);
+    if(calls.length===3)throw Object.assign(Error(),{status:401});
+    return {status:calls.length===4?'inflight':'unknown'};
+  });
+  enter('textarea',0,'a small job');
+  await click('預覽分派');
+  assert.match(content(flow.render()),/10%/);
+  await click('確認交給 Gemini');
+  assert.match(content(flow.render()),/登入已失效/);
+  await click('查詢原工作');
+  assert.match(content(flow.render()),/正在等候回覆/);
+  await click('查詢原工作');
+  assert.match(content(flow.render()),/結果待確認/);
+  assert.equal(findButton(flow.render(),'預覽分派'),undefined);
+  assert.deepEqual(calls.map(p=>p.split('/').at(-1)),['preview','send','receipt','receipt','receipt']);
+});
+
+test('a late subscription selection never leaves its original chat',async()=>{
+  let complete;
+  const {flow,switchSession,enter,click}=await subscriptionForm(()=>new Promise(resolve=>{complete=resolve;}));
+  enter('textarea',0,'public text');
+  const request=click('預覽分派');
+  switchSession();
+  complete({selection:subscriptionSelection,reason:'preferred'});
+  await request;
+  assert.equal(flow.render(),null);
+});
+
+test('subscription ledger separates missing counts from zero reported tokens',async()=>{
+  const {mountOverview}=await load();
+  const row={worker_requests:1,assignments:0,with_total_tokens:1,total_tokens:0,unconfirmed:0};
+  const rows={codex:row,gemini:{...row,assignments:2,worker_requests:0,unconfirmed:1,with_total_tokens:0,total_tokens:null}};
+  const total={tokens:{total_tokens:null},requests:0,requests_with_total_tokens:0,worker_requests:0};
+  const ledger={subscriptions:{profile:rows,current_session:rows},totals:total,current_session:total,by_task:[],by_date:[]};
+  const flow=mountOverview({rest:async()=>({...overviewFixture,ledger})});
+  await findButton(flow.render(),'讀取來源與用量').props.onClick();
+  assert.match(content(flow.render()),/Codex.*開發請求 1 次.*0 tokens.*Gemini.*協作 2 件.*1 筆待確認.*2 筆未回報 tokens/);
+});
+
+test('draft only uses approved goals and expected outcomes, without contacting a service',async()=>{
+  const {api,mountElement}=await load();
+  const calls=[];
+  const task={...baseTask,status:'REVIEW',objective:'打開專案後顯示舊工作',
+    diff:'PRIVATE_DIFF',notes:[{text:'PRIVATE_NOTE'}],locked_spec:{acceptance:[{
+      steps:'PRIVATE_STEPS',expected:'能看見前次紀錄',command_id:'PRIVATE_COMMAND'}]}};
+  const form=props=>mountElement({type:api.SubscriptionReview,props:{ctx:{rest:async(...args)=>calls.push(args)},task:props}});
+  const flow=form(task);
+  const select=nodes(flow.render()).find(n=>n.type==='select');
+  select.props.onChange({target:{value:'test'}});
+  findButton(flow.render(),'從本卡起草').props.onClick();
+  const draft=nodes(flow.render()).find(n=>n.type==='textarea').props.value;
+  assert.match(draft,/離線測試.*打開專案後顯示舊工作.*能看見前次紀錄/s);
+  assert.doesNotMatch(draft,/PRIVATE|fixture|app\.py/);
+  assert.equal(findButton(flow.render(),'從本卡起草'),undefined);
+  for(const objective of ['登入 /private/path','a@b.org','token=private','x'.repeat(3501)]){
+    const protectedForm=form({...task,objective});
+    findButton(protectedForm.render(),'從本卡起草').props.onClick();
+    assert.match(content(protectedForm.render()),/自行撰寫/);
+    assert.equal(nodes(protectedForm.render()).find(n=>n.type==='textarea').props.value,'');
+  }
+  assert.equal(calls.length,0);
+});
+
+const teamCard={...baseTask,team_available:true,provider:'hermes-openai-codex',model:'gpt-6.3-astra',
+  reasoning_effort:'high',allowed_paths:['app.py','view.py'],read_paths:['test.py'],
+  allowed_commands:[{id:'unit',argv:['python3','-B','test.py']}]};
+const teamPlan={plan:[{work:'implementation',paths:['app.py'],service:'codex'},
+  {work:'implementation',paths:['view.py'],service:'gemini'}],
+  confirmation:{services:['codex','gemini'],proof:'opaque'}};
+async function mountTeam(rest){
+  const {api,mountElement,switchSession}=await load();
+  const card=mountElement({type:api.TaskCard,props:{ctx:{rest},task:teamCard}});
+  const element=nodes(card.render()).find(node=>node.type===api.TeamDevelopment);
+  assert.equal(element.props.enabled,true);
+  const flow=mountElement(element);
+  return {flow,click:label=>findButton(flow.render(),label).props.onClick(),switchSession};
+}
+
+test('team previews both services and sends one version-bound approval, without sending source via the client',async()=>{
+  const calls=[];
+  const {flow,click}=await mountTeam(async(path,{method,body})=>{
+    calls.push([path,method,body]);
+    return path.endsWith('/preview')?teamPlan:{status:'RUNNING'};
+  });
+  assert.equal(calls.length,0);
+  assert.equal(findButton(flow.render(),'批准整批開發'),undefined);
+  await click('預覽分工');
+  assert.match(content(flow.render()),/Codex.*app.py.*Gemini.*view.py.*test.py.*python3 -B test.py/s);
+  const approve=findButton(flow.render(),'批准整批開發').props.onClick;
+  await Promise.all([approve(),approve()]);
+  const scope={session_id:'chat-a',task_id:'fixture',version:2};
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)),[
+    ['/subscriptions/team/preview','POST',{...scope,requested:null}],
+    ['/subscriptions/team/approve','POST',{...scope,confirmation:teamPlan.confirmation}]]);
+  assert.match(content(flow.render()),/已開始分工/);
+  assert.equal(findButton(flow.render(),'批准整批開發'),undefined);
+});
+
+test('manual override or a conversation change invalidates the old team confirmation',async()=>{
+  const calls=[];
+  const {flow,click,switchSession}=await mountTeam(async(path,{body})=>{calls.push(body);return teamPlan;});
+  await click('預覽分工');
+  const approve=findButton(flow.render(),'批准整批開發').props.onClick;
+  nodes(flow.render()).find(n=>n.type==='select').props.onChange({target:{value:'gemini'}});
+  await approve();
+  assert.equal(calls.length,1);
+  await click('預覽分工');
+  assert.equal(calls[1].requested,'gemini');
+  const second=findButton(flow.render(),'批准整批開發').props.onClick;
+  await switchSession();await second();
+  assert.equal(calls.length,2);
+  assert.equal(flow.render(),null);
+});
+
+test('lost team response cannot resubmit using the same button',async()=>{
+  let count=0;
+  const {flow,click}=await mountTeam(async path=>{
+    if(path.endsWith('/preview'))return teamPlan;
+    count++;throw Error('unknown');
+  });
+  await click('預覽分工');
+  const approve=findButton(flow.render(),'批准整批開發').props.onClick;
+  await approve();await approve();
+  assert.equal(count,1);
+  assert.match(content(flow.render()),/勿重送/);
+  assert.equal(findButton(flow.render(),'預覽分工'),undefined);
+});
+
+test('team results expose actual assignments and the independent check on the card',async()=>{
+  const {api,mountElement}=await load();
+  const parts=teamPlan.plan.map(part=>({...part,state:'received'}));
+  parts[1].results=[{id:'unit',exit_code:0}];
+  const task={...teamCard,team_available:false,status:'REVIEW',team:{state:'verified',parts,fingerprint:'a'.repeat(64)},
+    candidate_fingerprint:'a'.repeat(64),team_summary:'兩家協作完成',team_verified:true,changes:teamCard.allowed_paths,diff:''};
+  const card=mountElement({type:api.TaskCard,props:{ctx:{},task}});
+  assert.match(content(card.render()),/兩家協作完成.*Gemini 啟動 unit.*重跑指定檢查/s);
+  task.status='RUNNING';
+  assert.doesNotMatch(content(card.render()),/OpenCode 開發中/);
+});
+
+test('team card never accepts an incomplete worker receipt or mistakes a queued job for dispatch',async()=>{
+  const {api,mountElement}=await load();
+  const digest='d'.repeat(64);
+  const task={...teamCard,team_available:false,status:'REVIEW',candidate_fingerprint:digest,
+    checks:[{id:'unit',version:teamCard.approval_version,exit_code:0,fingerprint:digest}],
+    team:{state:'verified',parts:teamPlan.plan,fingerprint:digest},team_verified:false};
+  assert.equal(api.canAccept(task),false);
+  assert.equal(api.canAccept({...task,team_verified:true}),true);
+  task.status='RUNNING';task.team.state='started';
+  const card=mountElement({type:api.TaskCard,props:{ctx:{},task}});
+  assert.match(content(card.render()),/等待主機執行.*尚未送出模型請求/s);
+});
+
+test('one project goal exposes the test-first budget and only one batch approval',async()=>{
+  const {api,mountElement}=await load();
+  const project_plan={indexed:32,checks:['test.py'],regression:'test_goal.py',max_repairs:2};
+  const task={...teamCard,project_plan,limits:{max_seconds:1200,max_requests:5}};
+  const calls=[];
+  const ctx={rest:async path=>{calls.push(path);return teamPlan;}};
+  const card=mountElement({type:api.TaskCard,props:{ctx,task}});
+  const screen=card.render();
+  assert.equal(findButton(screen,'批准開發'),undefined);
+  assert.equal(findButton(screen,'切換協作層級'),undefined);
+  const flow=mountElement(nodes(screen).find(n=>n.type===api.TeamDevelopment));
+  assert.equal(flow.render().props.open,true);
+  assert.match(content(flow.render()),/32.*預留.*2.*修正.*5.*重現問題/s);
+  assert.equal(calls.length,0);
+  await findButton(flow.render(),'預覽分工').props.onClick();
+  assert.match(content(flow.render()),/可分派修改.*20 分鐘/s);
+  assert.ok(findButton(flow.render(),'批准整批開發'));
+  const done={...task,status:'REVIEW',team_available:false,team_verified:true,
+    team_summary:'合併重驗完成',team:{parts:teamPlan.plan,planner:{service:'codex',state:'received'},
+      regression:{original_count:3,count:4},baseline_checks:[{exit_code:0}],
+      repairs:[{service:'gemini',paths:['view.py'],state:'received'}]}};
+  const result=mountElement({type:api.TaskCard,props:{ctx,task:done}});
+  assert.match(content(result.render()),/已排定步驟.*新增測試.*3.*4.*次修正.*Gemini.*已收回/s);
+  assert.equal(calls.length,1);
 });

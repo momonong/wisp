@@ -189,7 +189,10 @@ export function canAccept(task){
   const manual=spec?.acceptance?.filter(item=>item.type==='manual_review')??[];
   const results=task.acceptance_results??[];
   const artifacts=task.artifacts??[];
-  return task.status==='REVIEW' && (task.allowed_commands.length>0||manual.length>0) &&
+  const rechecked=task.verification?.status==='PASSED'&&task.verification.approval_version===task.approval_version&&
+    task.verification.fingerprint===task.candidate_fingerprint;
+  return task.status==='REVIEW' && (!task.team||task.team_verified===true||(!task.project_plan&&rechecked)) &&
+    (task.allowed_commands.length>0||manual.length>0) &&
     !task.requests.some(r=>['unknown','inflight','reserved'].includes(r.status)) &&
     task.allowed_commands.every(command=>task.checks.some(c=>c.id===command.id && c.version===task.approval_version &&
       c.exit_code===0 && c.fingerprint===task.candidate_fingerprint)) &&
@@ -293,6 +296,7 @@ function details(title,children,open=false){return h('details',{open,style:{marg
 function sourceLabel(provider){
   if(provider==='hermes-openai-codex')return 'Hermes 的 ChatGPT／Codex 訂閱';
   if(provider==='hermes-openai-api')return 'OpenAI API';
+  if(provider==='agy')return 'Gemini／agy 訂閱';
   return `尚未辨識的來源：${provider??'未指定'}`;
 }
 function draftSubscriptionControl(task,act,busy){
@@ -330,11 +334,84 @@ function ledgerView(ledger){
       h('ul',null,...ledger.by_task.map(row=>h('li',{key:row.task_id},
         h('strong',{title:row.task_id},`任務 ${row.task_id.slice(0,12)}`),h('p',null,ledgerCounts(row))))):
       h('p',{style:muted},'這個對話沒有已派送的任務請求。')),
-    h('p',{style:muted},'統計使用本機收據。供應商帳戶餘額、費用及底層傳輸重試未查詢。'));
+    h('p',{style:muted},'這份帳本只計開發請求。供應商費用及底層傳輸重試未查詢。'));
 }
+
+const subscriptionNames={codex:'Codex',gemini:'Gemini'};
+const workNames={implementation:'實作',test:'測試',documentation:'文件',review:'檢閱'};
+const quotaGrid={display:'grid',gap:'10px',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,175px),1fr))',
+  marginBlock:'10px',alignItems:'start'};
+function quotaTime(unix){
+  return new Date(unix*1000).toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
+}
+
+function remainingText(fraction){
+  const pct=fraction*100;
+  return pct>0&&pct<0.1?'不足 0.1%':(Math.floor(pct*10+1e-8)/10)+'%';
+}
+
+function quotaView(limits){
+  if(!limits)return null;
+  return h('div',{'aria-label':'訂閱剩餘額度',style:quotaGrid},...Object.keys(subscriptionNames).filter(id=>limits[id]).map(id=>{
+    const row=limits[id],usable=row.state==='ready',windows=Array.isArray(row.windows)?row.windows:[];
+    const label=usable?'可用':row.state==='exhausted'?'暫無可用額度':'查不到額度';
+    return h('section',{key:id,style:{...wrap,minWidth:0,padding:'12px',border:'1px solid var(--ui-stroke-secondary)',borderRadius:'12px'}},
+      h('strong',null,subscriptionNames[id]),h('small',{style:muted},' · '+label),
+      ...windows.map(win=>{
+        const left=remainingText(win.remaining);
+        const period=win.seconds===604800?'每週':win.seconds%3600===0?(win.seconds/3600)+' 小時':win.seconds+' 秒';
+        return h('div',{key:win.seconds,style:{marginTop:'10px'}},
+          h('div',null,period+'剩餘 ',h('strong',null,left)),
+          h('progress',{value:win.remaining,max:1,'aria-label':subscriptionNames[id]+' '+period+'剩餘額度',
+            style:{display:'block',height:'7px',width:'100%',marginBlock:'6px',accentColor:win.remaining<=0.1?'#b27522':'#25856e'}}),
+          h('small',{style:muted},quotaTime(win.reset_at)+' 重置'));
+      }),
+      h('small',{style:{...muted,display:'block',marginTop:'8px'}},quotaTime(row.checked_at)+' 查詢'));
+  }));
+}
+
+function subscriptionCounts(group){
+  const count=group.worker_requests+group.assignments;
+  if(!count)return '尚無派送';
+  const missing=count-group.with_total_tokens;
+  const parts=[];
+  if(group.worker_requests)parts.push('開發請求 '+group.worker_requests+' 次');
+  if(group.assignments)parts.push('協作 '+group.assignments+' 件');
+  if(group.unconfirmed)parts.push(group.unconfirmed+' 筆待確認');
+  if(group.total_tokens!=null)parts.push(group.total_tokens.toLocaleString()+' tokens');
+  if(missing)parts.push(missing+' 筆未回報 tokens');
+  return parts.join(' · ');
+}
+
+function subscriptionLedger(rows){
+  if(!rows)return null;
+  return h('section',{'aria-label':'兩家訂閱的本機紀錄',style:{marginBlock:'14px'}},
+    h('strong',null,'Wisp 訂閱用量'),
+    ...Object.keys(subscriptionNames).map(id=>h('div',{key:id,style:{marginTop:'10px'}},
+      h('b',null,subscriptionNames[id]),
+      h('div',null,'這個對話 · '+subscriptionCounts(rows.current_session[id])),
+      h('div',{style:muted},'工作區累計 · '+subscriptionCounts(rows.profile[id])))),
+    h('p',{style:muted},'開發請求按次計，協作按件計。每件可能有多次底層請求，帳戶額度以各家回報為準。'));
+}
+
 
 export function SourceOverview({ctx}){
   const scope=useScope();
+  const [quota,setQuota]=useState(null),reading=useRef(null);
+  const live=quota?.key===scope.key?quota:null;
+  const lookup=async()=>{
+    if(!sameScope(scope)||reading.current===scope.key)return;
+    reading.current=scope.key;
+    setQuota({key:scope.key,loading:true});
+    try{
+      const limits=await ctx.rest('/subscriptions/limits',{method:'POST',body:{}});
+      if(!limits?.codex||!limits?.gemini)throw Error();
+      if(sameScope(scope))setQuota({key:scope.key,limits});
+    }catch{
+      if(sameScope(scope))setQuota({key:scope.key,failed:true});
+    }finally{if(reading.current===scope.key)reading.current=null;}
+  };
+
   const chatUsage=host.state.focusedUsage?useValue(host.state.focusedUsage):null;
   const [data,setData]=useState(null),[pending,setPending]=useState(null),[error,setError]=useState(null);
   const busy=pending?.key===scope.key;
@@ -361,7 +438,13 @@ export function SourceOverview({ctx}){
     h('p',{style:muted},chatUsage&&(Number.isFinite(chatUsage.input)||Number.isFinite(chatUsage.output))
       ?`Hermes 聊天用量 · 輸入 ${chatUsage.input??'未回報'} · 輸出 ${chatUsage.output??'未回報'} tokens`
       :'Hermes 聊天用量 · 尚未回報'),
-    control(busy?'讀取中…':value?'重新整理來源與用量':'讀取來源與用量',read,{disabled:busy}),
+    h('div',{style:actionsRow},
+      control(busy?'讀取中…':value?'重新整理來源與用量':'讀取來源與用量',read,{disabled:busy}),
+      control(live?.loading?'查詢中…':live?.limits?'更新訂閱額度':'查詢兩家訂閱額度',lookup,{disabled:!!live?.loading})),
+    h('small',{style:muted},'查詢額度會連線到 Codex 與 Gemini，不會送出對話或開發工作。'),
+    live?.failed&&h('p',{role:'alert'},'查詢沒有完成，請確認工作區連線。'),
+    quotaView(live?.limits),
+    subscriptionLedger(value?.ledger?.subscriptions),
     error?.key===scope.key&&h('p',{role:'alert'},`無法更新：${error.message}。若已有數值，仍是上次讀取結果。`),
     value&&h('div',null,
       h('p',{style:muted},`讀取時間：${data.at}`),
@@ -377,7 +460,8 @@ export function SourceOverview({ctx}){
       h('p',null,`離線驗收前置條件：${capabilityMessage(sources.capabilities?.verification)}`),
       h('p',{style:muted},'此檢查不啟動程序；核心隔離政策尚未由此檢查實測，執行驗收仍須通過原有隔離。'),
       h('ul',null,...sources.development_sources.map(source=>h('li',{key:source.id},`${source.label}：開發接點已實作`))),
-      h('p',null,'要交給 agy 的工作，可在對話中請 Wisp 整理成目標文件，再由你下載並交給 agy。'),
+      h('p',null,value.ledger?.subscriptions?'開工前可用「訂閱分工開發」。檢閱時可用「用訂閱協作」徵詢建議。':
+        '要交給 agy 的工作，可在對話中請 Wisp 整理成目標文件，再由你下載並交給 agy。'),
       h('p',null,'API Quota Broker 開發接點尚未接通。'),
       h('strong',null,'這個對話的開發用量'),
       h('p',null,`${usage.task_count} 個任務 · 已用 ${usage.requests_used} 次請求名額 · ${usage.dispatch_committed} 次已進入派送階段`),
@@ -387,7 +471,7 @@ export function SourceOverview({ctx}){
       ...usage.by_model.map(row=>h('div',{key:JSON.stringify([row.provider,row.model]),style:{borderTop:'1px solid var(--ui-stroke-secondary)',padding:'8px 0'}},
         h('strong',null,row.model),h('p',{style:muted},sourceLabel(row.provider)),h('p',null,`${row.task_count} 個任務 · ${row.requests_used} 次名額 · ${row.dispatch_committed} 次進入派送`))),
       h('p',{style:muted},'這是本對話 Wisp 工作者的本地紀錄，不是供應商帳戶剩餘額度。保留／取消仍計入原任務上限；已進入派送不代表實際計費。'),
-      h('p',{style:muted},'帳戶餘額、到期時間與費用未查詢。')));
+      h('p',{style:muted},'供應商費用未查詢。')));
 }
 
 export function TaskNotes({task,act,busy}){
@@ -821,7 +905,303 @@ function checkpointEvidence(checkpoint,open,docked,general){
     !general&&checkDetails(checkpoint.checks??[],open));
 }
 
-export function TaskCard({task,act,busy,copyPatch,loadArtifact,docked=false,before,casePanel}){
+const briefTasks={
+  implementation:'請提供可供檢閱的最小實作建議和驗證方式。',
+  review:'請找出最可能漏掉的邊界情況，並說明影響和修正方式。',
+  test:'請設計離線測試，列出操作、輸入與預期結果。',
+  documentation:'請起草簡短操作說明，包含如何確認成功。'
+};
+
+function draftAssignment(task,work){
+  const goal=task.objective?.trim();
+  if(!goal)return '';
+  const lines=[goal];
+  const criteria=task.locked_spec?.acceptance;
+  if(Array.isArray(criteria)){
+    for(const entry of criteria){
+      const expected=typeof entry?.expected==='string'?entry.expected.trim():'';
+      if(expected&&!lines.includes(expected))lines.push(expected);
+    }
+  }
+  const body=lines.join('\n');
+  // Do not substitute a partial goal or quietly include a path or code block.
+  if(body.length>3500||/[\x00-\x08\x0b-\x1f]|::wisp-|@|```|(?:^|[\s(])(?:\/|[A-Za-z]:\\)|https?:\/\/|(?:password|token|api[_-]?key)\s*[:=]|(?:github_pat_|ghp_|sk-)[\w-]{10,}|PRIVATE KEY|bearer\s+\S/i.test(body))return '';
+  return [briefTasks[work],'工作目標',goal,...(lines.length>1?['預期結果',...lines.slice(1).map(line=>'・'+line)]:[])].join('\n');
+}
+
+
+const routingReason={
+  manual:'依你指定的服務派送',
+  preferred:'依工作類型選擇',
+  low:'首選服務剩餘不超過 10%，另一家額度較充足',
+  exhausted:'首選服務暫無可用額度',
+  unknown:'查不到首選服務的額度'
+};
+const blockReason={
+  public_text_only:'請移除帳號、密碼、識別資料或控制指令，只保留能分享的工作內容。',
+  preview_changed:'預覽已失效，請確認登入及內容後重新預覽。',
+  quota_changed:'額度已改變，請重新預覽。',
+  duplicate:'這張卡已經有相同工作，請查看原本的協作紀錄。',
+  pending:'這家服務還有一筆工作待確認，請先查看原本的協作紀錄。'
+};
+const subscriptionReceiptLabel={
+  completed:'已完成。回覆保存在這張卡的協作檢閱。',
+  inflight:'正在等候回覆，請勿重送。',
+  absent:'尚未查到派送紀錄，請稍後查詢原工作。',
+  unknown:'結果待確認，請勿重送。'
+};
+
+export function SubscriptionReview({ctx,task}){
+  const scope=useScope();
+  const [work,setWork]=useState('review'),[requested,setRequested]=useState(''),[prompt,setPrompt]=useState('');
+  const [plan,setPlan]=useState(null),[note,setNote]=useState(''),[busy,setBusy]=useState(false);
+  const [pending,setPending]=useState(null),lock=useRef(false),approved=useRef(null);
+  const current=()=>sameScope(scope)&&scope.session===task.session_id;
+  const post=(path,body)=>ctx.rest('/subscriptions/'+path,{method:'POST',body});
+  const change=(set,value)=>{
+    if(lock.current||!current())return;
+    approved.current=null;setPlan(null);setNote('');set(value);
+  };
+  const fillGoal=()=>{
+    if(!current()||lock.current||prompt)return;
+    const draft=draftAssignment(task,work);
+    if(!draft){setNote('原目標過長或可能含私人資料，請自行撰寫可分享的內容。');return;}
+    change(setPrompt,draft);
+    setNote('已帶入原卡目標與可用的預期結果。分享前請檢查並移除私人內容。');
+  };
+  const run=async(action)=>{
+    if(!current()||lock.current)return;
+    lock.current=true;setBusy(true);setNote('');
+    try{await action();}
+    catch(error){
+      if(current())setNote(error?.status===401?'登入已失效，請重新登入後查看原卡。':'無法確認狀態，請核對原卡的協作紀錄。');
+    }finally{
+      lock.current=false;
+      if(current())setBusy(false);
+    }
+  };
+  const preview=()=>run(async()=>{
+    approved.current=null;setPlan(null);
+    const spec={task_id:task.objective_id,session_id:scope.session,version:task.approval_version,
+      fingerprint:task.candidate_fingerprint,work,requested:requested||null,prompt:prompt.trim()};
+    const data=await post('preview',spec);
+    if(!current())return;
+    if(data.blocked){setNote(blockReason[data.blocked]||'任務狀態已改變，請重新開啟原卡。');return;}
+    const fresh={...data,spec};
+    setPlan(fresh);
+    if(data.selection)approved.current=fresh;
+    else setNote('目前選擇的服務沒有可確認的額度，工作尚未送出。');
+  });
+  const finish=(job,result)=>{
+    if(!current())return;
+    const status=result?.status;
+    if(status==='completed'){setPending(null);setPrompt('');}
+    else setPending(job);
+    setNote(subscriptionReceiptLabel[status]||subscriptionReceiptLabel.unknown);
+  };
+  const check=async job=>finish(job,await post('receipt',{session_id:scope.session,task_id:task.objective_id,job}));
+  const send=()=>run(async()=>{
+    if(!plan?.selection||approved.current!==plan)return;
+    const {spec,selection}=plan;
+    approved.current=null;setPlan(null);setPending(selection.job);
+    let result;
+    try{result=await post('send',{spec,selection});}
+    catch(error){
+      if(!current())return;
+      if(error?.status===401)throw error;
+      return check(selection.job);
+    }
+    if(!current())return;
+    if(result.blocked&&result.blocked!=='unconfirmed'){
+      setPending(null);setNote(blockReason[result.blocked]||'任務已改變，請核對原卡。');return;
+    }
+    finish(selection.job,result);
+  });
+  if(!current())return null;
+  const locked=busy||!!pending,selection=plan?.selection;
+  const windows=plan?.limits?.[selection?.service]?.windows;
+  const lowest=windows?.length?Math.min(...windows.map(win=>win.remaining)):null;
+  const select=(label,options,value,set)=>h('label',null,label,h('select',{style:selectStyle,value,disabled:locked,
+    onChange:e=>change(set,e.target.value)},...Object.entries(options).map(([id,name])=>h('option',{key:id,value:id},name))));
+  return details('用訂閱協作',h('section',{'aria-label':'用訂閱協作',style:{...wrap,paddingBlock:'8px'}},
+    h('p',{style:muted},'只分享下方文字。回覆留在原卡，不會改檔或代你批准。'),
+    h('div',{style:quotaGrid},select('工作類型',workNames,work,setWork),
+      select('服務',{'':'依額度自動選擇',...subscriptionNames},requested,setRequested)),
+    !requested&&!selection&&h('p',{style:muted},'實作與檢閱優先用 Codex，測試與文件優先用 Gemini。'),
+    h('label',null,'可以交給服務的內容',h(Textarea,{rows:4,maxLength:12000,value:prompt,disabled:locked,
+      style:{...wrap,width:'100%',boxSizing:'border-box',marginBlock:'6px'},placeholder:'寫下獨立的小工作，請移除機密和個人資料',
+      onChange:e=>change(setPrompt,e.target.value)})),
+    selection&&h('div',{role:'status',style:{marginTop:'8px'}},
+      h('strong',null,subscriptionNames[selection.service]+' 負責'+workNames[work]),
+      lowest!==null&&h('span',null,' · 最低剩餘 '+remainingText(lowest)),
+      h('div',{style:muted},selection.model),
+      h('div',null,routingReason[plan.reason]+'。預覽有效兩分鐘，確認後不再改派。')),
+    h('div',{style:actionsRow},
+      !prompt&&!locked&&task.objective&&control('從本卡起草',fillGoal),
+      pending?control(busy?'等待回覆…':'查詢原工作',()=>run(()=>check(pending)),{disabled:busy}):
+        control(busy?'查詢中…':selection?'重新預覽':'預覽分派',preview,{disabled:busy||!prompt.trim()}),
+      selection&&control('確認交給 '+subscriptionNames[selection.service],send,{disabled:busy,primary:true})),
+    note&&h('p',{role:'status'},note),
+    plan?.limits&&(selection?details('額度與重置時間',quotaView(plan.limits)):quotaView(plan.limits))));
+}
+
+
+function agyReviews(task){
+  if(!Array.isArray(task.agy_reviews))return null;
+  const hasText=value=>typeof value==='string'&&value.trim().length>0;
+  const reviews=task.agy_reviews.filter(row=>row&&[row.slot,row.status,row.response].some(hasText));
+  if(!reviews.length)return null;
+  return h('section',{'aria-label':'協作檢閱',style:{...wrap,minWidth:0,marginTop:'12px'}},
+    h('strong',null,'協作檢閱'),
+    h('ul',{style:{paddingInlineStart:'20px'}},...reviews.map((row,index)=>{
+      const host=row.slot==='local'&&subscriptionNames[row.provider]?
+        subscriptionNames[row.provider]+' · '+(workNames[row.work]||'協作'):row.slot==='4090'?'4090 桌機':row.slot==='5090'?'5090 筆電':'主機不明';
+      const hasVersion=Number.isInteger(row.version)&&Number.isInteger(task.approval_version);
+      const hasFingerprint=hasText(row.fingerprint)&&hasText(task.candidate_fingerprint);
+      const stale=(hasVersion&&row.version!==task.approval_version)||
+        (hasFingerprint&&row.fingerprint!==task.candidate_fingerprint);
+      const version=stale?' · 舊版':hasVersion&&hasFingerprint?'':' · 版本待確認';
+      const text=typeof row.response==='string'?row.response:'';
+      const chars=Array.from(text.trim().replace(/\s+/g,' '));
+      const preview=chars.length>120?chars.slice(0,120).join('')+'…':chars.join('');
+      const recovered=row.reconciled===true?' · 人工核對取回':'';
+      const status=row.status==='inflight'?'正在等候回覆':row.status==='completed'&&preview?'模型建議（僅供參考）'+recovered:'結果待確認，請勿重送';
+      return h('li',{key:index,style:{marginTop:'8px'}},
+        h('strong',null,`${host}${version} · ${status}`),
+        preview&&h('p',{style:{...wrap,margin:'4px 0'}},preview),
+        preview&&details('查看完整回覆',h('pre',{style:{...wrap,whiteSpace:'pre-wrap'}},text)));
+    })));
+}
+
+const teamIssue={
+  TEAM_PRIVATE_CONTENT:'內容可能含有私人資料，請先縮小範圍或移除敏感資料。',
+  TEAM_CARD_REQUIRED:'請先確認專案、訂閱模型、檔案與測試範圍。',
+  TEAM_SOURCE_TYPE:'這張卡含有不支援的檔案格式，請改用小型文字檔。',
+  TEAM_CONTEXT_LIMIT:'檔案與目標超過 64 KB，請縮小本次範圍。',
+  TEAM_REQUEST_LIMIT:'這份分工超過原卡的請求上限。'
+};
+
+function assignmentList(parts){
+  const state={running:'處理中',received:'已收回',stopped:'已停止',unknown:'結果待確認'};
+  return h('ol',{style:{...wrap,paddingInlineStart:'1.4em',marginBlock:'8px'}},
+    ...parts.map((part,i)=>h('li',{key:i,style:{paddingBlock:'3px'}},
+      h('strong',null,subscriptionNames[part.service]||'待分派'), ' · ',workNames[part.work],
+      part.state&&' · '+(state[part.state]||'待確認'),
+      part.remaining?.[part.service]!=null&&' · 派送時最低剩餘 '+remainingText(part.remaining[part.service]),
+      part.goal&&(part.goal.length>84
+        ?details('查看步驟目標',h('p',{style:wrap},part.goal))
+        :h('div',{style:wrap},part.goal)),
+      ...part.paths.map(path=>h('div',{key:path,style:{...muted,...wrap}},path)))));
+}
+
+function taskStatusLabel(task){
+  if(task.team){
+    if(task.status==='RUNNING')return task.team.state==='started'?'等待主機執行':'訂閱分工中';
+    if(task.status==='ACCEPTED'&&task.integration?.status==='APPLIED')return '已套回專案';
+  }
+  return labels[task.status]??task.status;
+}
+
+function goalProgress(task){
+  if(!task.project_plan)return null;
+  const team=task.team,planner=team.planner,checks=team.baseline_checks||[],red=team.regression;
+  const failed=checks.filter(r=>r.exit_code!==0).length;
+  return h('div',{style:{...wrap,marginBlock:'8px'}},
+    h('div',null,'本機檢索 '+task.project_plan.indexed+' 個程式與測試檔',
+      planner?.service&&' · '+subscriptionNames[planner.service]+(planner.state==='received'?' 已排定步驟':' 負責規劃')),
+    checks.length>0&&h('div',{style:muted},failed?'修改前有 '+failed+' 項檢查失敗。':'原有檢查未發現錯誤。'),
+    red&&h('div',null,'新增測試已重現問題，測試數從 '+red.original_count+' 增至 '+red.count+'。'),
+    team.format_errors?.length>0&&h('div',{style:muted},'已要求修正回覆格式 '+team.format_errors.length+' 次。'),
+    ...(team.repairs||[]).map((repair,i)=>h('div',{key:i},
+      '第 '+(i+1)+' 次修正 · ',subscriptionNames[repair.service]||'待分派',
+      ' · ',repair.state==='received'?'已收回':repair.state==='running'&&task.status==='RUNNING'?'處理中':'待核對',
+      h('div',{style:muted},(repair.paths||[]).join('、')))));
+}
+
+function teamReceipt(task){
+  const parts=task.team.parts||[];
+  return h('section',{'aria-label':'訂閱分工結果',style:{...wrap,marginBlock:'12px'}},
+    h('strong',null,task.status==='RUNNING'&&task.team.state==='started'?
+      '正在等候主機負載檢查，尚未送出模型請求。':task.team_summary||'訂閱分工開發'),
+    details('查看實際分工',h('div',null,goalProgress(task),
+      (!task.project_plan||task.team.planner?.state==='received')&&assignmentList(parts),
+      ...parts.flatMap(part=>(part.results||[]).map(result=>
+        h('div',{key:result.id},subscriptionNames[part.service]+' 啟動 '+(task.project_plan?'離線測試':result.id),
+          result.exit_code===0?' · 通過':' · 未通過'))),
+      task.team_verified===true&&task.team.fingerprint===task.candidate_fingerprint&&
+        h('p',{style:muted},'Wisp 已在同一份合併結果重跑指定檢查。'))));
+}
+
+export function TeamDevelopment({ctx,task,busy,enabled}){
+  const scope=useScope(),lock=useRef(false),preview=useRef(null),sent=useRef(false);
+  const [requested,setRequested]=useState(''),[plan,setPlan]=useState(null),[note,setNote]=useState('');
+  const [working,setWorking]=useState(false);
+  const current=()=>sameScope(scope)&&scope.session===task.session_id;
+  if(!current())return null;
+  const post=(action,data)=>ctx.rest('/subscriptions/team/'+action,{method:'POST',body:{
+    session_id:scope.session,task_id:task.objective_id,version:task.approval_version,...data}});
+  const locked=busy||!enabled||working||sent.current;
+  async function perform(confirm){
+    if(locked||lock.current||sent.current||!current())return;
+    if(confirm&&(!plan?.confirmation||preview.current!==plan))return;
+    lock.current=true;setWorking(true);setNote('');preview.current=null;
+    try{
+      if(confirm){
+        sent.current=true;
+        const result=await post('approve',{confirmation:plan.confirmation});
+        if(!current())return;
+        setPlan(null);
+        setNote(result?.status==='RUNNING'?'已開始分工，進度會更新在原卡。':'請從原卡核對執行結果。');
+      }else{
+        setPlan(null);
+        const result=await post('preview',{requested:requested||null});
+        if(!current())return;
+        if(result?.blocked){setNote(teamIssue[result.blocked]||'任務已變更，請核對原卡。');return;}
+        if(!result?.confirmation)setNote('目前沒有可用的訂閱額度，未派送工作。');
+        preview.current=result;setPlan(result);
+      }
+    }catch(error){
+      if(!current())return;
+      setPlan(null);
+      if(confirm&&error?.status===409){
+        sent.current=false;setNote('預覽已失效或任務已變更，請先核對原卡。');
+      }else setNote(confirm?'送出結果待確認，請查原卡，勿重送。':'無法預覽分工，請核對連線與任務狀態。');
+    }finally{
+      lock.current=false;if(current())setWorking(false);
+    }
+  }
+  const confirmation=plan?.confirmation;
+  const project=task.project_plan;
+  return details('訂閱分工開發',h('section',{'aria-label':'訂閱分工開發',style:{...wrap,paddingBlock:'8px'}},
+    project?h('div',null,
+      h('strong',null,'已在本機檢索 '+project.indexed+' 個程式與測試檔'),
+      h('p',null,'整批批准後，Wisp 會先測原版，再規劃、分工、合併重驗。最後由你檢閱。'),
+      h('p',{style:muted},'規劃 1 次，預留 '+project.max_repairs+' 次修正。所有步驟共用 '+task.limits.max_requests+' 次請求。'),
+      project.regression&&h('p',{style:muted},'若原有測試全部成功，先補一份能重現問題的測試。'))
+      :h('p',{style:muted},'整張卡批准一次。Wisp 依剩餘用量分工，合併重驗後交給你檢閱。'),
+    h('label',null,'分派方式',h('select',{style:selectStyle,value:requested,disabled:locked,
+      onChange:e=>{
+        if(locked||lock.current||!current())return;
+        preview.current=null;setRequested(e.target.value);setPlan(null);setNote('');
+      }},h('option',{value:''},'自動分工'),h('option',{value:'codex'},'只用 Codex'),h('option',{value:'gemini'},'只用 Gemini'))),
+    quotaView(plan?.limits),
+    confirmation&&h('div',null,
+      h('strong',null,project?'以下檔案可分派修改':'預計分工'),assignmentList(plan.plan),
+      h('p',null,'可接手的服務為 ',confirmation.services.map(key=>subscriptionNames[key]+(plan.models?.[key]?'（'+plan.models[key]+'）':'')).join('、'),'。各服務都能讀取本卡目標、規格與驗收預期、下列檔案及前一步的改動。'),
+      !project&&h('div',{style:muted},'可修改 · '+task.allowed_paths.join('、')),
+      h('div',{style:muted},'唯讀 · '+((task.read_paths||[]).filter(p=>!task.allowed_paths.includes(p)).join('、')||'無')),
+      h('p',null,project?'測試在離線環境執行，失敗時會分享必要的錯誤摘要。原專案維持不變。':'指定檢查會在隔離環境跑兩次，原專案保持不變。'),
+      ...task.allowed_commands.map(c=>h('code',{key:c.id,style:{display:'block',...wrap}},c.argv.map(arg=>/^[\w./-]+$/.test(arg)?arg:JSON.stringify(arg)).join(' '))),
+      h('p',{style:muted},project?'實際步驟依規劃決定。限時 '+Math.floor(task.limits.max_seconds/60)+' 分鐘，預覽有效兩分鐘。':
+        '本批預計 '+plan.plan.length+' 次模型請求，原卡上限 '+task.limits.max_requests+' 次、'+task.limits.max_seconds+' 秒。預覽有效兩分鐘。',
+        requested?'只用指定服務。':'派送前重查額度，只調整還沒送出的工作。')),
+    h('div',{style:actionsRow},
+      !sent.current&&control(working?'查詢中…':confirmation?'重新預覽':'預覽分工',()=>perform(false),{disabled:locked}),
+      confirmation&&control('批准整批開發',()=>perform(true),{primary:true,disabled:locked})),
+    note&&h('p',{role:'status'},note)),Boolean(project));
+}
+
+export function TaskCard({task,ctx,act,busy,copyPatch,loadArtifact,docked=false,before,casePanel}){
   const [feedback,setFeedback]=useState('');
   const [loadedPreview,setPreview]=useState(null),[project,setProject]=useState(null),[confirmUndo,setConfirmUndo]=useState(null),[loadedVerify,setVerifyPreview]=useState(null);
   const [modeVersion,setModeVersion]=useState(null),[discussionVersion,setDiscussionVersion]=useState(null),[revisionVersion,setRevisionVersion]=useState(null);
@@ -983,10 +1363,10 @@ export function TaskCard({task,act,busy,copyPatch,loadArtifact,docked=false,befo
       if(updated)setDiscussionVersion(updated.approval_version);
     },{key:'discuss',disabled:busy||alignment.unsavedPreference}),
     draftSubscriptionControl(task,act,busy),
-    proposed&&control('批准開發',()=>act(task,'approve'),{key:'approve',primary:true,disabled:busy||development?.ready!==true}),
+    proposed&&!task.project_plan&&control('批准開發',()=>act(task,'approve'),{key:'approve',primary:true,disabled:busy||development?.ready!==true}),
     proposed&&control('拒絕提案',()=>act(task,'reject'),{key:'reject',disabled:busy}),
     draft&&general&&control('放棄草稿',()=>act(task,'switch_mode',{mode:'daily'}),{key:'discard',disabled:busy}),
-    !general&&control(selectingMode&&docked?'返回任務操作':'切換協作層級',()=>setModeVersion(selectingMode?null:task.approval_version),
+    !general&&!task.project_plan&&control(selectingMode&&docked?'返回任務操作':'切換協作層級',()=>setModeVersion(selectingMode?null:task.approval_version),
       {key:'mode',disabled:busy||alignment.unsavedPreference,'aria-expanded':selectingMode})];
   const modeActions=selectingMode&&Object.entries(modes).filter(([value])=>value!==mode).map(([value,label])=>
     control(label,async()=>{if(await act(task,'switch_mode',{mode:value}))setModeVersion(null);},{disabled:busy||alignment.unsavedPreference,key:value}));
@@ -1017,10 +1397,10 @@ export function TaskCard({task,act,busy,copyPatch,loadArtifact,docked=false,befo
   },{disabled:busy||!rollbackEnabled});
   const body=h('div',{style:box},casePanel,
     h('div',{style:{display:'flex',justifyContent:'space-between',gap:'12px',alignItems:'baseline'}},
-      h('strong',null,deliveryAccepted?'交付已接受':general&&task.status==='RUNNING'?'正在準備交付':labels[task.status]??task.status),h('span',{style:muted},`批准版本 ${task.approval_version}`)),
+      h('strong',null,deliveryAccepted?'交付已接受':general&&task.status==='RUNNING'?'正在準備交付':taskStatusLabel(task)),h('span',{style:muted},`批准版本 ${task.approval_version}`)),
     h('p',{style:{...wrap,fontSize:'15px',margin:'10px 0'}},objectivePreview(task.objective)),
     task.objective.length>180&&details('完整交辦與限制',h('p',{style:{...wrap,whiteSpace:'pre-wrap'}},task.objective)),
-    h('p',{style:muted},general?`日常事務 · ${modes[mode]??mode}`:modes[mode]??mode),
+    h('p',{style:muted},task.project_plan?'專案自主開發':general?`日常事務 · ${modes[mode]??mode}`:modes[mode]??mode),
     task.workspace_selection&&h('section',{'aria-label':'任務卡工作區',style:{...wrap,margin:'8px 0 12px'}},
       h('strong',null,'任務卡工作區'),
       workspaceRoles(task.workspace_selection)),
@@ -1029,8 +1409,12 @@ export function TaskCard({task,act,busy,copyPatch,loadArtifact,docked=false,befo
     draft&&discussionVersion===task.approval_version&&h('p',{role:'status'},'請在原對話輸入要補充或修改的規格。'),
     alignment.content,
     alignment.unsavedActions&&unsavedGoalActionsHint(),
+    task.team&&teamReceipt(task),
+    ctx&&task.team_available&&(proposed||draft)&&h(TeamDevelopment,{ctx,task,busy,
+      enabled:draft?readyToLock:development?.ready===true,
+      key:JSON.stringify([task.session_id,task.objective_id,task.approval_version])}),
     details('執行細節',h('div',null,
-      h('p',{style:{...muted,margin:'4px 0'}},`OpenCode · ${task.model}${task.reasoning_effort?` · 推理 ${task.reasoning_effort}`:''} · 請求額度 ${task.requests_used} / ${task.limits.max_requests}（含已保留）`),
+      h('p',{style:{...muted,margin:'4px 0'}},`${task.team||task.project_plan?'訂閱分工':`OpenCode · ${task.model}${task.reasoning_effort?` · 推理 ${task.reasoning_effort}`:''}`} · 請求額度 ${task.requests_used} / ${task.limits.max_requests}（含已保留）`),
       !checkpointWaiting&&executionTime(task))),
     !checkpointWaiting&&currentStage&&h('p',{style:wrap},`第 ${task.stage_index+1} / ${stages.length} 階段 · ${currentStage.title}`),
     checkpointWaiting&&h('section',{'aria-label':'階段檢查點暫停卡',style:{background:'var(--ui-bg-quaternary)',padding:'12px',marginTop:'12px'}},
@@ -1093,13 +1477,17 @@ export function TaskCard({task,act,busy,copyPatch,loadArtifact,docked=false,befo
     task.error && h('p',{role:'alert',style:wrap},failureMessage(task)),
     task.verification && h('p',{role:'status',style:wrap},verificationMessage(task)),
     task.summary && details('執行器摘要',h('p',{style:{...wrap,whiteSpace:'pre-wrap'}},task.summary)),
+    ctx&&task.repo&&!general&&!task.case_only&&task.candidate_fingerprint&&
+      (task.status==='REVIEW'||(task.status==='ACCEPTED'&&task.integration?.status==='APPLIED'))&&
+      h(SubscriptionReview,{ctx,task,key:JSON.stringify([task.session_id,task.objective_id,task.approval_version,task.candidate_fingerprint])}),
+    agyReviews(task),
     (review||task.completion||task.diff||task.checks.length>0||history.length>0)&&
       h('section',{'aria-label':general?'交付物的版本差異':'Diff 驗收',style:{marginTop:'12px'}},
-        h('h3',{style:{margin:'0 0 6px',fontSize:'15px'}},`Round ${task.round??1}`),
+        h('h3',{style:{margin:'0 0 6px',fontSize:'15px'}},task.project_plan?'修改與驗收':`Round ${task.round??1}`),
         !checkpointWaiting&&currentStage&&typeof task.stage_diff==='string'&&details(
           general?`第 ${task.stage_index+1} 階段文件差異`:`第 ${task.stage_index+1} 階段 Diff`,task.stage_diff?patchPreview(task.stage_diff,docked):
             h('p',{style:muted},'本階段沒有檔案變更。'),review),
-        roundDetails(task,review||task.status==='ACCEPTED'||scopeWaiting,task.feedback?.at(-1)?.text??'',docked,general),
+        roundDetails(task,review||(!task.project_plan&&task.status==='ACCEPTED')||scopeWaiting,task.feedback?.at(-1)?.text??'',docked,general),
         !general&&task.diff&&control('複製候選 Patch',()=>copyPatch(task),{disabled:busy}),
         review&&h('div',null,!docked&&h('div',{style:actionsRow},reviewActions),
           !canAccept(task)&&h('p',{style:muted},general?'請完成本版本的逐項簽核。':'目前候選尚未通過全部驗收。'),
@@ -2126,7 +2514,7 @@ function Workflow({ctx,taskId,sessionId,openWorkspace}){
       tasks?.length===0&&h('div',{style:box},h('p',null,'這個對話還沒有 Wisp 任務。'),
         daily&&h('p',{style:muted},'在聊天中描述要處理的日常事務，或建立日常 Goal 安排交付與簽核。'),
         activeSelection?.primary&&!workspace.state.selection_unavailable&&h('p',{style:muted},
-          '在聊天中描述主寫入資料夾要修正的問題。Wisp 會先列出可修改檔案與驗收方式，等你批准後再交給 OpenCode。'))):
+          '在聊天中描述主寫入資料夾要修正的問題。Wisp 會先列出可修改檔案與驗收方式，批准時可選擇原本流程，符合條件的卡也能用「訂閱分工開發」。'))):
     (taskId||scope.session)&&h('p',{style:box},'請開啟任務所屬的對話與 profile。');
   const current=permitted&&(tasks?.find(task=>selection?.key===key&&selection.id===task.objective_id)??tasks?.[0]);
   const alignment=useGoalAlignment(taskId&&current?.workspace_mode==='general'?current:null,act,busy||!!readError,key);
@@ -2134,7 +2522,7 @@ function Workflow({ctx,taskId,sessionId,openWorkspace}){
     h(CaseWorkflow,{key:task.objective_id,ctx,taskId:task.objective_id,sessionId:task.session_id,
       canStart:!task.case_only,inTask:!task.case_only}):null;
   const renderCard=(task,docked,before)=>task.case_only?h('div',{key:task.objective_id,style:box},before,relatedCase(task)):
-    h(TaskCard,{key:JSON.stringify([scope.key,task.objective_id]),
+    h(TaskCard,{ctx,key:JSON.stringify([scope.key,task.objective_id]),
     task,act,busy,copyPatch,loadArtifact:(current,artifact)=>performArtifactRead(ctx,scope,current,artifact),
     docked,before,casePanel:relatedCase(task)});
   if(taskId&&current?.case_only)return relatedCase(current);
@@ -2214,7 +2602,7 @@ function Workflow({ctx,taskId,sessionId,openWorkspace}){
       h('select',{'aria-label':'選擇任務',value:current?.objective_id,disabled:busy,style:selectStyle,
         onChange:e=>setSelection({key,id:e.target.value})},
       ...tasks.map(task=>h('option',{key:task.objective_id,value:task.objective_id},
-        `${labels[task.status]??task.status} · ${objectivePreview(task.objective)}`)))));
+        `${taskStatusLabel(task)} · ${objectivePreview(task.objective)}`)))));
   if(compact&&current)return h('div',{style:{...taskLayout,...workflowStyle}},picker,
     h('div',{style:{...taskLayout,flex:'1 1 0'}},renderCard(current,true,h('div',null,header,messages))));
   return h('div',{style:{height:'100%',overflow:'auto',...workflowStyle}},header,messages,

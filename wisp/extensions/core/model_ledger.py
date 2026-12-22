@@ -64,9 +64,30 @@ def _date(value):
     return None
 
 
-def summary(store, session):
+def _subscriptions():
+    return {key: {'worker_requests': 0, 'assignments': 0, 'unconfirmed': 0,
+                  'with_total_tokens': 0, 'total_tokens': None} for key in ('codex', 'gemini')}
+
+
+def _subscription_entry(bucket, row, kind):
+    bucket[kind] += 1
+    bucket['unconfirmed'] += row.get('status') in ('inflight', 'unknown')
+    tokens = token_usage(row.get('usage')) or {}
+    if 'total_tokens' in tokens:
+        bucket['total_tokens'] = (bucket['total_tokens'] or 0) + tokens['total_tokens']
+        bucket['with_total_tokens'] += 1
+
+
+def summary(store, session, *, current_only=False):
     """Profile-level aggregates and a task breakdown for the focused chat only."""
     totals, current, dates, tasks = _counters(), _counters(), {}, {}
+
+    subscriptions = {'profile': _subscriptions(), 'current_session': _subscriptions()}
+
+    def track(owner, provider, row, kind):
+        _subscription_entry(subscriptions['profile'][provider], row, kind)
+        if owner == session:
+            _subscription_entry(subscriptions['current_session'][provider], row, kind)
 
     def record(owner, provider, timestamp, usage, task_id):
         date = _date(timestamp)
@@ -78,10 +99,20 @@ def summary(store, session):
             _add(tasks.setdefault(task_id, _counters()), provider, usage)
 
     with store.connection(immediate=False) as db:
-        cards = db.execute("SELECT id, session, json_extract(body,'$.provider'), "
-                           "json_extract(body,'$.requests_used'), json_extract(body,'$.requests') "
-                           "FROM tasks ORDER BY rowid").fetchall()
-    for task_id, owner, provider, used, raw in cards:
+        query = ("SELECT id, session, json_extract(body,'$.provider'), "
+                 "json_extract(body,'$.requests_used'), json_extract(body,'$.requests'), "
+                 "json_extract(body,'$.agy_reviews') FROM tasks")
+        if current_only:
+            query += " WHERE session=?"
+        cards = db.execute(query + " ORDER BY rowid", (session,) if current_only else ()).fetchall()
+    for task_id, owner, provider, used, raw, reviews in cards:
+        for review in json.loads(reviews or '[]'):
+            if not isinstance(review, dict) or review.get('status') not in ('completed', 'unknown'):
+                continue
+            # Legacy machine slots only ever represented agy.
+            key = 'gemini' if review.get('slot') in ('4090', '5090') else review.get('provider')
+            if key in ('codex', 'gemini'):
+                track(owner, key, review, 'assignments')
         records = json.loads(raw or '[]')
         missing = max(0, (used or 0) - len(records))
         totals['legacy_unattributed_slots'] += missing
@@ -89,7 +120,10 @@ def summary(store, session):
             current['legacy_unattributed_slots'] += missing
         for entry in records:
             if 'committed_at' in entry:
+                if provider == SUBSCRIPTION:
+                    key = 'gemini' if entry.get('service') == 'gemini' else 'codex'
+                    track(owner, key, entry, 'worker_requests')
                 record(owner, provider, entry['committed_at'], token_usage(entry.get('usage')), task_id)
-    return {'totals': totals, 'current_session': current, 'date_timezone': 'UTC',
+    return {'subscriptions': subscriptions, 'totals': totals, 'current_session': current, 'date_timezone': 'UTC',
             'by_date': [{'date': date, **dates[date]} for date in sorted(dates, key=lambda key: key or '', reverse=True)],
             'by_task': [{'task_id': ident, **counts} for ident, counts in reversed(list(tasks.items()))]}

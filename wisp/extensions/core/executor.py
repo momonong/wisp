@@ -219,7 +219,17 @@ def _owner_environment(hermes_home):
 def _launch_owner(service, task, runtime, *, hermes_home):
     runner = Path(__file__).with_name('runner.py')
     env = _owner_environment(hermes_home)
-    child = subprocess.Popen([sys.executable, '-B', str(runner), str(service.root), task['objective_id'], str(task['approval_version']), json.dumps(runtime)],
+    command = [sys.executable, '-B', str(runner), str(service.root), task['objective_id'],
+               str(task['approval_version']), json.dumps(runtime)]
+    if task.get('_team_auth') and runtime.get('mode') != 'verify':
+        gate = Path.home()/'.local/bin/playbook-heavy'
+        require(sys.platform == 'linux' and gate.is_file(), 'TEAM_HOST_GUARD_REQUIRED')
+        for key in ('HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'):
+            if key in os.environ:
+                env[key] = os.environ[key]
+        command = [str(gate), 'run', '--wait', '120', '--timeout', str(task['limits']['max_seconds']),
+                   'test', '--', *command]
+    child = subprocess.Popen(command,
         env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     try:
         start = identity(child.pid)

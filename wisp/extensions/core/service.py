@@ -203,7 +203,17 @@ class Service:
         self._reject_goal_authority(brief)
         selection, identities = (workspace_context.freeze(workspace_selection, self.root.absolute())
                                  if workspace_selection is not None else (None, None))
+        project_plan = None
+        if brief.get('auto_develop') is True:
+            from . import project_goal
+            brief, project_plan = project_goal.prepare(brief, selection, identities)
         task = self._proposal(session_id, cwd, brief, source, selection, identities)
+        if project_plan:
+            from .team_development import eligible
+            require(eligible(task), 'PROJECT_SUBSCRIPTION_REQUIRED')
+            require(ws.fingerprint(task['baseline']) == project_plan['snapshot'], 'SOURCE_CHANGED')
+            task['project_plan'] = project_plan
+            task['route'] = {'executor':'subscriptions', 'reason':'從專案檔案與測試規劃，自動分工與修正。'}
         if alignment:
             task['_goal_alignment_required'] = True
         if alignment and task['status'] == 'DRAFT':
@@ -242,6 +252,14 @@ class Service:
         require(brief.get('workspace_mode', workspace_mode) == workspace_mode, 'WORKSPACE_MODE_IMMUTABLE')
         if workspace_mode == 'repo' and selection is None:
             require(current['repo'] == str(Path(cwd).absolute()), 'PROJECT_MISMATCH')
+        if current.get('project_plan'):
+            require(current['status'] == 'PROPOSED' and current['approval_version'] == version, 'STATE_CONFLICT')
+            from . import project_goal
+            require(set(brief) <= {'auto_develop','objective','objective_id','version'},
+                    'PROJECT_AUTOMATIC_SCOPE')
+            spec, plan = project_goal.prepare({'auto_develop':True, 'objective':brief.get('objective')},
+                                              selection, current['_workspace_identities'])
+            brief = spec
         selected = brief.get('mode', current.get('mode'))
         require(selected in collab.FIELDS or selected == collab.QUICK, 'INVALID_MODE')
         # A model may recommend a larger spec. Only a human changes a Goal into a quick fix.
@@ -270,6 +288,9 @@ class Service:
         seed = goal_alignment.private_seed(self.root) if needs_alignment else {}
         def edit(task, conn=None):
             require(task['status'] in ('DRAFT','PROPOSED') and not task.get('locked_spec'), 'STATE_CONFLICT')
+            if task.get('project_plan'):
+                require(ws.fingerprint(proposal['baseline']) == plan['snapshot'], 'SOURCE_CHANGED')
+                task['project_plan'] = plan
             if task.get('manual_mode'):
                 require(selected == task['mode'], 'MODE_SWITCH_REQUIRES_HUMAN')
             if needs_alignment and not aligned:
@@ -379,6 +400,7 @@ class Service:
     def switch_mode(self, session, ident, version, mode):
         require(isinstance(mode, str) and (mode in collab.FIELDS or mode in (collab.QUICK,'daily')), 'INVALID_MODE')
         def switch(task, conn):
+            require(not task.get('project_plan'), 'PROJECT_AUTOMATIC_SCOPE')
             require(task['status'] in ('DRAFT','PROPOSED') and not task.get('locked_spec'), 'STATE_CONFLICT')
             if task.get('workspace_mode') == 'general':
                 require(mode in collab.FIELDS or mode == 'daily', 'GENERAL_GOAL_MODE_REQUIRED')
@@ -452,7 +474,30 @@ class Service:
     def public(task):
         result = {key: copy.deepcopy(value) for key, value in task.items() if not key.startswith('_artifact_')
                   and key not in ('baseline', 'baseline_modes', 'review_input', 'scope_seed', 'round_start_files',
-                                  '_workspace_identities', '_goal_alignment_required')}
+                                  '_workspace_identities', '_goal_alignment_required', '_team_auth')}
+        if task.get('team'):
+            from .team_summary import brief
+            from .team_evidence import verified
+            result['team_verified'] = verified(task)
+            result['team_summary'] = brief(task)
+        elif task.get('status') in ('PROPOSED', 'DRAFT'):
+            from .team_development import eligible
+            result['team_available'] = eligible(task)
+        # Expose the advice, never the worker's account binding or transport metadata.
+        if 'agy_reviews' in result:
+            fields = ('slot', 'version', 'fingerprint', 'status', 'response', 'provider', 'work')
+            reviews = []
+            for row in result['agy_reviews']:
+                if not isinstance(row, dict):
+                    continue
+                item = {k: row[k] for k in fields if k in row}
+                item['reconciled'] = bool(row.get('reconciliation_sha256'))
+                if row.get('slot') == 'local' and row.get('status') == 'unknown':
+                    from .subscriptions import in_flight
+                    if in_flight(task['session_id'], task['objective_id'], row.get('job')):
+                        item['status'] = 'inflight'
+                reviews.append(item)
+            result['agy_reviews'] = reviews
         for key, default in (('scope_history', []), ('scope_request', None), ('checkpoint', None),
                              ('artifacts', []), ('manual_reviews', [])):
             result.setdefault(key, default)
@@ -539,15 +584,30 @@ class Service:
         total=counters();groups={}
         for provider,model,status,used,raw in self.store.usage_rows(session):
             records=json.loads(raw or '[]')
-            group=groups.setdefault((provider,model),counters())
-            for value in (total,group):
-                value['task_count']+=1;value['requests_used']+=used
-                value['unknown_tasks']+=status=='TERMINATION_UNKNOWN'
-                value['unattributed_requests']+=max(0,used-len(records))
-                for record in records:
+            # Team calls share the card's request ceiling but have distinct providers.
+            missing=max(0,used-len(records))
+            total['task_count']+=1
+            total['requests_used']+=used
+            total['unknown_tasks']+=status=='TERMINATION_UNKNOWN'
+            total['unattributed_requests']+=missing
+            per_model={}
+            for record in records:
+                route = ('agy',record['model']) if record.get('service') == 'gemini' else (provider,model)
+                per_model.setdefault(route,[]).append(record)
+            if missing or not records:
+                per_model.setdefault((provider,model),[])
+            for key,rows in per_model.items():
+                group=groups.setdefault(key,counters())
+                group['task_count']+=1
+                group['requests_used']+=len(rows)+(missing if key==(provider,model) else 0)
+                group['unknown_tasks']+=status=='TERMINATION_UNKNOWN'
+                if key==(provider,model):
+                    group['unattributed_requests']+=missing
+                for record in rows:
                     state=record.get('status')
-                    value['request_states'][state if state in value['request_states'] else 'unrecognized']+=1
-                    value['dispatch_committed']+='committed_at' in record
+                    for value in (group,total):
+                        value['request_states'][state if state in value['request_states'] else 'unrecognized']+=1
+                        value['dispatch_committed']+='committed_at' in record
         return {**total,'scope':'current-session','account_quota':None,'tokens':None,'cost':None,'expires_at':None,
             'by_model':[{'provider':provider,'model':model,**value} for (provider,model),value in groups.items()]}
 
@@ -570,6 +630,8 @@ class Service:
                 'CANCEL_REQUESTED': '正在確認工作是否已停止。',
                 'PROCESS_TERMINATED': '程序已停止，核對保留的候選與結果。',
                 'REJECTED': '提案已拒絕，不會執行。'}.get(state, '核對持久任務狀態。')
+        if state == 'PROPOSED' and task.get('project_plan'):
+            next_step = '在任務卡預覽分工，核對檔案與用量後按「批准整批開發」。'
         if task.get('error') == 'REQUEST_LIMIT' and state == 'FAILED':
             next_step = '這次用量已到上限。改動仍保留在任務卡，請先查看成果。'
         delivery = describe_delivery(task)
@@ -679,9 +741,12 @@ class Service:
     def lock_goal(self, session, ident, version, *, actor='human'):
         return self._approve(session, ident, version, actor, lock=True)
 
-    def _approve(self, session, ident, version, actor, *, lock):
+    def _approve(self, session, ident, version, actor, *, lock, authorize=None):
         def approved(t):
             require(not t.get('case_only'), 'CASE_MAIL_APPROVAL_REQUIRED')
+            require(not t.get('project_plan') or authorize is not None, 'PROJECT_TEAM_PREVIEW_REQUIRED')
+            if authorize is not None:
+                authorize(t)
             if lock:
                 require(t['status'] == 'DRAFT', 'STATE_CONFLICT')
                 if t.get('_goal_alignment_required'):
@@ -889,6 +954,9 @@ class Service:
             require(t['status'] in ACTIVE | {'CANCEL_REQUESTED'}, 'STATE_CONFLICT')
             self._settle_development_time(t)
             after, changes, fingerprint = self.candidate_state(t)
+            if success and t.get('_team_auth'):
+                require(t['team'].get('fingerprint') == fingerprint
+                        and t['team'].get('state') == 'verified', 'TEAM_CANDIDATE_CHANGED')
             t.update(self.round_diff_fields(t, after))
             unknown = any(r['status'] in ('inflight', 'unknown') for r in t['requests'])
             if t['status'] == 'CANCEL_REQUESTED':
@@ -958,6 +1026,12 @@ class Service:
                 t['seconds_used'] < t['limits']['max_seconds'], 'BUDGET_EXHAUSTED')
 
     def _begin_revision(self, t, feedback, channel, actor, start_files, manual_source=None):
+        if t.pop('_team_auth', None):
+            history = t.pop('team')
+            if plan := t.pop('project_plan', None):
+                history['project_plan'] = plan
+            t.setdefault('team_history', []).append(history)
+            t['route'] = {'executor': 'opencode', 'reason': '本次修改沿用原卡的開發模型。'}
         document = t.get('document_revision')
         if t.get('workspace_mode') == 'general' and manual_source:
             paths = manual_source['artifact_paths']
@@ -1145,6 +1219,9 @@ class Service:
             verification = t.get('verification') or {}
             verified = (verification.get('status') == 'PASSED' and
                 verification.get('approval_version') == version and verification.get('fingerprint') == fingerprint)
+            if t.get('team') and (t.get('project_plan') or not verified):
+                from .team_evidence import verified as team_verified
+                require(team_verified(t), 'TEAM_EVIDENCE_REQUIRED')
             delivery = bool(t.get('artifacts'))
             source_apply_required = bool(t['changes']) and t.get('workspace_mode') != 'general'
             open_items = [] if delivery and not source_apply_required else ['原始專案尚未套用；其他待決事項請核對執行器摘要。']
