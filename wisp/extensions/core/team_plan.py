@@ -106,3 +106,57 @@ def assign(parts, snapshots, *, now, requested=None, completed=()):
         part['service'] = service
         counts[service] += 1
     return plan
+
+
+def batches(parts, dependencies):
+    """Partition single-file parts into dependency-safe waves of at most four."""
+    if type(parts) is not list or not 1 <= len(parts) <= 8:
+        raise ValueError('invalid_parts')
+    if type(dependencies) is not dict:
+        raise ValueError('invalid_dependencies')
+
+    seen = set()
+    index = {}
+    result = []
+    for i, part in enumerate(parts):
+        if (type(part) is not dict or part.keys() != {'work', 'paths'}
+                or type(part['work']) is not str
+                or type(part['paths']) is not list or len(part['paths']) != 1):
+            raise ValueError('invalid_part')
+        _check_paths(part['paths'], seen)
+        work = part['work']
+        if i == 0 and work == 'test':
+            result.append([0])
+        elif work == 'implementation':
+            index[part['paths'][0]] = i
+        else:
+            raise ValueError('invalid_part')
+
+    if dependencies.keys() != index.keys() or any(type(k) is not str for k in dependencies):
+        raise ValueError('invalid_dependencies')
+
+    requires = {}
+    for path, uses in dependencies.items():
+        if type(uses) is not list:
+            raise ValueError('invalid_dependencies')
+        deps = set()
+        for dep in uses:
+            if type(dep) is not str or dep not in index or dep == path:
+                raise ValueError('invalid_dependencies')
+            dep_index = index[dep]
+            if dep_index in deps:
+                raise ValueError('invalid_dependencies')
+            deps.add(dep_index)
+        requires[index[path]] = deps
+
+    done = set()
+    pending = sorted(requires)
+    while pending:
+        ready = [i for i in pending if requires[i] <= done]
+        if not ready:
+            raise ValueError('dependency_cycle')
+        wave = ready[:4]
+        result.append(wave)
+        done.update(wave)
+        pending = [i for i in pending if i not in done]
+    return result

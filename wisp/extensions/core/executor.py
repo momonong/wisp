@@ -184,13 +184,18 @@ def launch_verifier(service, task, *, hermes_home):
 
 def observe_owner_exit(service, task, child, owner):
     """A hard runner exit still has a parent to record it at the time it occurs."""
-    child.wait()
+    exit_code = child.wait()
     def unsettled(current):
         return current.get('worker') == owner and current['status'] in ACTIVE | {'VERIFYING', 'CANCEL_REQUESTED'}
     current = service.store.load(task['objective_id'])
     if current['approval_version'] == task['approval_version'] and unsettled(current):
         try:
-            service.terminated(task['objective_id'], task['approval_version'], confirmed=False, guard=unsettled)
+            # A supervised, exited process may have a complete subscription checkpoint.
+            # A missing supervisor, host hold, or unknown remote request is never sufficient.
+            confirmed = (exit_code in (0, 1) and bool(current.get('project_plan'))
+                         and bool((current.get('_team_auth') or {}).get('progress'))
+                         and all(r['status'] == 'completed' for r in current['requests']))
+            service.terminated(task['objective_id'], task['approval_version'], confirmed=confirmed, guard=unsettled)
         except ValueError as error:
             if str(error) not in ('VERSION_CONFLICT', 'TERMINATION_OBSERVATION_STALE'):
                 raise

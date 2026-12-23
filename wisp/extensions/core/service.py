@@ -118,7 +118,7 @@ class Service:
         return {'round_diff': ws.diff(before, after),
                 'round_changes': [name for name, value in after.items() if before[name] != value]}
 
-    def _proposal(self, session_id, cwd, brief, source, selection=None, identities=None):
+    def _proposal(self, session_id, cwd, brief, source, selection=None, identities=None, *, automatic=False):
         require(isinstance(session_id, str) and 0 < len(session_id) <= 256, 'SESSION_REQUIRED')
         # Trusted operator callers can attribute an explicit user delegation.
         # This keyword is deliberately absent from the model tool / GUI payload.
@@ -162,8 +162,9 @@ class Service:
             before, baseline_modes = workspace_context.read_source({**scope, 'repo': str(repo)}, paths)
             require(all(before[name] is not None for name in read_paths), 'READ_FILE_MISSING')
         limits = {'max_requests': 16 if general else 8, 'max_seconds': 600, **brief.get('limits', {})}
+        max_seconds = 3600 if automatic and len(allowed_paths) > 4 else 1800
         require(set(limits) == {'max_requests', 'max_seconds'} and type(limits['max_requests']) is int and 1 <= limits['max_requests'] <= 32
-                and type(limits['max_seconds']) is int and 30 <= limits['max_seconds'] <= 1800, 'INVALID_LIMITS')
+                and type(limits['max_seconds']) is int and 30 <= limits['max_seconds'] <= max_seconds, 'INVALID_LIMITS')
         provider = brief.get('provider', '')
         require(supports_provider(provider), 'PROVIDER_NOT_AVAILABLE')
         model = brief.get('model', '')
@@ -207,7 +208,8 @@ class Service:
         if brief.get('auto_develop') is True:
             from . import project_goal
             brief, project_plan = project_goal.prepare(brief, selection, identities)
-        task = self._proposal(session_id, cwd, brief, source, selection, identities)
+        task = self._proposal(session_id, cwd, brief, source, selection, identities,
+                              automatic=project_plan is not None)
         if project_plan:
             from .team_development import eligible
             require(eligible(task), 'PROJECT_SUBSCRIPTION_REQUIRED')
@@ -284,7 +286,8 @@ class Service:
                     merged['spec']['fields'] = {**previous['fields'], **partial['fields']}
         if workspace_mode == 'general' and 'allowed_paths' not in brief:
             merged.pop('allowed_paths', None)
-        proposal = self._proposal(session, cwd, merged, None, selection, current.get('_workspace_identities'))
+        proposal = self._proposal(session, cwd, merged, None, selection, current.get('_workspace_identities'),
+                                  automatic=bool(current.get('project_plan')))
         seed = goal_alignment.private_seed(self.root) if needs_alignment else {}
         def edit(task, conn=None):
             require(task['status'] in ('DRAFT','PROPOSED') and not task.get('locked_spec'), 'STATE_CONFLICT')
@@ -478,6 +481,8 @@ class Service:
         if task.get('team'):
             from .team_summary import brief
             from .team_evidence import verified
+            from .team_resume import eligible as can_resume
+            result['team_can_resume'] = can_resume(task)
             result['team_verified'] = verified(task)
             result['team_summary'] = brief(task)
         elif task.get('status') in ('PROPOSED', 'DRAFT'):
@@ -632,6 +637,8 @@ class Service:
                 'REJECTED': '提案已拒絕，不會執行。'}.get(state, '核對持久任務狀態。')
         if state == 'PROPOSED' and task.get('project_plan'):
             next_step = '在任務卡預覽分工，核對檔案與用量後按「批准整批開發」。'
+        if task.get('team_can_resume'):
+            next_step = '從原卡接續剩餘工作，沿用原有檔案範圍、時限及請求額度。'
         if task.get('error') == 'REQUEST_LIMIT' and state == 'FAILED':
             next_step = '這次用量已到上限。改動仍保留在任務卡，請先查看成果。'
         delivery = describe_delivery(task)
@@ -1311,6 +1318,10 @@ class Service:
                 if record.get('retry_of') and record['status'] == 'reserved':
                     record['status'] = 'cancelled'
             unknown = any(r['status'] in ('inflight', 'unknown') for r in t['requests'])
+            # Never turn an explicit stop, verifier exit or uncertain dispatch into a resume action.
+            if (confirmed and not unknown and t['status'] == 'RUNNING' and t.get('project_plan')
+                    and (t.get('_team_auth') or {}).get('progress') and t.get('team', {}).get('state') == 'running'):
+                t['team']['interrupted'] = True
             t['process_status'] = 'PROCESS_TERMINATED' if confirmed else 'TERMINATION_UNKNOWN'
             t['status'] = 'PROCESS_TERMINATED' if confirmed and not unknown else 'TERMINATION_UNKNOWN'
             if verifying:

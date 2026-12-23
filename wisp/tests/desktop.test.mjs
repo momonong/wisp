@@ -2860,3 +2860,26 @@ test('one project goal exposes the test-first budget and only one batch approval
   assert.match(content(result.render()),/已排定步驟.*新增測試.*3.*4.*次修正.*Gemini.*已收回/s);
   assert.equal(calls.length,1);
 });
+
+test('a saved project run continues only from its original card and never on render',async()=>{
+  const {api,mountElement}=await load();
+  const calls=[],scope=api.currentScope();
+  const ctx={rest:async (path,{body})=>{calls.push({path,body});return {status:'RUNNING'};}};
+  const task={...teamCard,status:'PROCESS_TERMINATED',team_available:false,team_can_resume:true,
+    team:{state:'running',batches:[[0],[1]],parts:[{...teamPlan.plan[0],state:'received'},teamPlan.plan[1]]},
+    project_plan:{indexed:20,checks:['test.py']},requests_used:2};
+  const act=(t,action)=>api.performAction(ctx,scope,t,action);
+  const render=t=>mountElement({type:api.TaskCard,props:{ctx,task:t,act}}).render();
+  const screen=render(task);
+  assert.match(content(screen),/已完成 1 \/ 2 批/);
+  const button=findButton(screen,'接續剩餘工作');
+  assert.ok(button);
+  assert.equal(findButton(render({...task,team_can_resume:false}),'接續剩餘工作'),undefined);
+  assert.equal(findButton(render({...task,status:'TERMINATION_UNKNOWN'}),'接續剩餘工作'),undefined);
+  assert.equal(calls.length,0);
+  await button.props.onClick();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)),[{path:'/subscriptions/team/resume',
+    body:{session_id:'chat-a',task_id:'fixture',version:2}}]);
+  await assert.rejects(act({...task,session_id:'other'},'resume_team'),/對話/);
+  assert.equal(calls.length,1);
+});

@@ -149,6 +149,15 @@ async function composerDraft(ctx,draft){
 
 export async function performAction(ctx,scope,task,action,extra={}){
   if(!sameScope(scope))throw new Error('對話或連線已切換，請回到原對話後操作。');
+  if(action==='resume_team'){
+    if(task.session_id!==scope.session||!task.team_can_resume)throw new Error('請核對原對話的任務狀態。');
+    const body={session_id:scope.session,task_id:task.objective_id,version:task.approval_version};
+    try{await ctx.rest('/subscriptions/team/resume',{method:'POST',body});}
+    catch(error){
+      throw new Error(error?.status===409?'原卡已變更或無法接續，請核對檔案和請求紀錄。':'接續結果待確認，請先查原卡，勿重送。');
+    }
+    return null; // the existing poll reloads the whole card, including progress and checks
+  }
   const result=await ctx.rest('/action',{method:'POST',body:{session_id:scope.session,task_id:task.objective_id,version:task.approval_version,action,...extra}});
   return sameScope(scope)?result:null;
 }
@@ -1106,9 +1115,13 @@ function goalProgress(task){
   if(!task.project_plan)return null;
   const team=task.team,planner=team.planner,checks=team.baseline_checks||[],red=team.regression;
   const failed=checks.filter(r=>r.exit_code!==0).length;
+  const batches=team.batches||[];
+  const finished=batches.filter(batch=>batch.every(i=>team.parts[i]?.state==='received')).length;
   return h('div',{style:{...wrap,marginBlock:'8px'}},
     h('div',null,'本機檢索 '+task.project_plan.indexed+' 個程式與測試檔',
       planner?.service&&' · '+subscriptionNames[planner.service]+(planner.state==='received'?' 已排定步驟':' 負責規劃')),
+    batches.length>0&&h('div',null,'已完成 '+finished+' / '+batches.length+' 批',
+      team.resumes>0?' · 已接續 '+team.resumes+' 次':''),
     checks.length>0&&h('div',{style:muted},failed?'修改前有 '+failed+' 項檢查失敗。':'原有檢查未發現錯誤。'),
     red&&h('div',null,'新增測試已重現問題，測試數從 '+red.original_count+' 增至 '+red.count+'。'),
     team.format_errors?.length>0&&h('div',{style:muted},'已要求修正回覆格式 '+team.format_errors.length+' 次。'),
@@ -1121,7 +1134,8 @@ function goalProgress(task){
 function teamReceipt(task){
   const parts=task.team.parts||[];
   return h('section',{'aria-label':'訂閱分工結果',style:{...wrap,marginBlock:'12px'}},
-    h('strong',null,task.status==='RUNNING'&&task.team.state==='started'?
+    h('strong',null,task.status==='RUNNING'&&task.team.state==='resuming'?
+      '正在核對上次保存的進度。':task.status==='RUNNING'&&task.team.state==='started'?
       '正在等候主機負載檢查，尚未送出模型請求。':task.team_summary||'訂閱分工開發'),
     details('查看實際分工',h('div',null,goalProgress(task),
       (!task.project_plan||task.team.planner?.state==='received')&&assignmentList(parts),
@@ -1410,6 +1424,9 @@ export function TaskCard({task,ctx,act,busy,copyPatch,loadArtifact,docked=false,
     alignment.content,
     alignment.unsavedActions&&unsavedGoalActionsHint(),
     task.team&&teamReceipt(task),
+    task.team_can_resume&&['PROCESS_TERMINATED','FAILED'].includes(task.status)&&h('section',null,
+      h('p',{style:muted},'已保存先前的修改。接續時會核對原卡、檔案與剩餘額度。'),
+      control('接續剩餘工作',()=>act(task,'resume_team'),{primary:true,disabled:busy||development?.ready!==true})),
     ctx&&task.team_available&&(proposed||draft)&&h(TeamDevelopment,{ctx,task,busy,
       enabled:draft?readyToLock:development?.ready===true,
       key:JSON.stringify([task.session_id,task.objective_id,task.approval_version])}),

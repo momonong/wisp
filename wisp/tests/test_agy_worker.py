@@ -158,6 +158,22 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(len(self.prints), 1)
 
 
+    def test_development_stays_within_card_deadline(self):
+        self.packet['slot'] = 'development'
+        def send(remaining):
+            return worker.run_job(self.packet, slot='development', digest=digest(self.packet),
+                                  state_dir=self.state, deadline=worker.time.time()+remaining)
+        with self.assertRaisesRegex(worker.WorkerError, 'deadline'):
+            send(15)
+        self.assertFalse(self.prints)
+        send(900)
+        argv = self.prints[-1]
+        self.assertEqual(argv[argv.index('--print-timeout')+1], '480s')
+        self.packet['job'] = '73'*16
+        send(100)
+        argv = self.prints[-1]
+        self.assertIn(argv[argv.index('--print-timeout')+1], ('69s', '70s'))
+
     def test_resume_only_a_matching_completed_development_job(self):
         self.packet['slot']='development'
         def send(previous=None):

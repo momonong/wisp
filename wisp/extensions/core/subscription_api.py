@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict
 
 from typing import Literal
 
-from . import subscriptions, team_development
+from . import subscriptions, team_development, team_resume
 
 
 class TeamScope(BaseModel):
@@ -70,6 +70,15 @@ def mount(router, get_service):
             return {'status': result['status']}
         except (ValueError, OSError, sqlite3.Error):
             raise HTTPException(status_code=409, detail='TEAM_CHECK_CARD') from None
+
+    @router.post('/subscriptions/team/resume')
+    def resume_team(data: TeamScope):
+        try:
+            result = team_resume.resume(get_service(), data.session_id, data.task_id,
+                                        data.version)
+            return {'status': result['status']}
+        except (ValueError, OSError, sqlite3.Error):
+            raise HTTPException(status_code=409, detail='TEAM_RESUME_UNAVAILABLE') from None
 
     @router.post('/subscriptions/limits')
     def limits():

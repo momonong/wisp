@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 
@@ -194,7 +195,7 @@ def _commit(path, record):
         raise
 
 
-def run_job(packet, *, slot, digest, state_dir, resume_job=None) -> dict:
+def run_job(packet, *, slot, digest, state_dir, resume_job=None, deadline=None) -> dict:
     if type(packet) is dict:
         packet = packet.copy()
     _validate(packet, slot, digest)
@@ -229,13 +230,19 @@ def run_job(packet, *, slot, digest, state_dir, resume_job=None) -> dict:
 
     record = {key: packet[key] for key in ('job', 'slot', 'account', 'model')}
     record.update(digest=digest, status='unknown')
+    # Leave time for the CLI to exit and record the receipt within the original deadline.
+    seconds = 180
+    if slot == 'development' and deadline is not None:
+        seconds = min(480, int(deadline - time.time()) - 30)
+        if seconds < 1:
+            raise WorkerError('deadline')
     _reserve(path, record)  # Exclusive create, even if another worker raced the probe.
     phase = 'invocation'
     try:
         raw = _call(exe, '--no-server', '--sandbox', *resume,
                     '--disable-slash-commands', '--model', packet['model'], '--effort', 'high',
-                    '--print-timeout', '180s', '--output-format', 'json', '--settings',
-                    _SETTINGS, '--print', _PREFIX + packet['prompt'], timeout=210)
+                    '--print-timeout', f'{seconds}s', '--output-format', 'json', '--settings',
+                    _SETTINGS, '--print', _PREFIX + packet['prompt'], timeout=seconds+30)
         phase = 'result'
         result = _result(raw)
         if resume and result['conversation_id'] != resume[1]:

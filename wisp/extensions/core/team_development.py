@@ -6,7 +6,7 @@ from pathlib import Path
 import uuid
 
 from . import agy_dispatch, agy_worker, goal_cycle, model_ledger, subscription_quota
-from . import subscriptions, team_plan, team_tools, workspace as ws
+from . import subscriptions, team_plan, team_progress, team_tools, workspace as ws
 from .service import require
 
 
@@ -61,6 +61,15 @@ def _proof(scope, actor, token, bindings):
     return hmac.digest(subscriptions._PREVIEW_KEY, value.encode(), 'sha256').hex()
 
 
+def _placements(parts, limits, *, now, requested):
+    """Preview up to eight steps without widening the single-batch router."""
+    result = []
+    for start in range(0, len(parts), 4):
+        result.extend(team_plan.assign(parts[start:start + 4], limits, now=now,
+                                       requested=requested, completed=[p['service'] for p in result]))
+    return result
+
+
 def preview(service, session, ident, version, *, requested=None, actor='human'):
     task = service.store.load(ident, session)
     parts = _parts(task, version, actor)
@@ -71,7 +80,7 @@ def preview(service, session, ident, version, *, requested=None, actor='human'):
     now = int(time.time())
     available = {k: v for k, v in limits.items() if k in identities and v['state'] == 'ready'}
     try:
-        plan = team_plan.assign(parts, available, now=now, requested=requested)
+        plan = _placements(parts, available, now=now, requested=requested)
     except ValueError:
         return {'limits': limits, 'plan': [], 'confirmation': None}
     bindings = {k: _binding(salt, k, identities[k]) for k in available}
@@ -99,7 +108,7 @@ def approve(service, session, ident, version, confirmation, *, actor='human'):
     bindings = {k: _binding(token['salt'], k, value) for k, value in identities.items()}
     scope = _scope(task)
     require(hmac.compare_digest(_proof(scope, actor, token, bindings), proof), 'TEAM_PREVIEW_CHANGED')
-    team_plan.assign(parts, limits, now=int(time.time()), requested=requested)
+    _placements(parts, limits, now=int(time.time()), requested=requested)
 
     def authorize(current):
         require(_scope(current) == scope and 0 <= time.time()-token['issued'] <= 120, 'TEAM_PREVIEW_CHANGED')
@@ -119,7 +128,7 @@ def _dispatch(task, job, key, principal, prompt, store, transport):
                   account=principal, salt=task['_team_auth']['salt'], prompt=prompt)
     digest = agy_dispatch._digest(packet)
     result = agy_worker.run_job(packet, slot='development', digest=digest, state_dir=store.root/'agy-jobs',
-                                resume_job=task.get('_resume_job'))
+                                resume_job=task.get('_resume_job'), deadline=task['deadline'])
     require(result.get('status') == 'completed' and result.get('digest') == digest
             and all(result.get(k) == packet[k] for k in ('account', 'job', 'slot', 'model')),
             'TEAM_RECEIPT_MISMATCH')
@@ -141,7 +150,9 @@ def _pick(task, role, index, preferred=None):
     try:
         if role == 'work':
             parts = team['parts']
-            pending = [dict(work=p['work'], paths=p['paths']) for p in parts[index:]]
+            # Every send rechecks live quotas. Only consider this dependency wave.
+            stop = next((batch[-1] + 1 for batch in team.get('batches', []) if index in batch), len(parts))
+            pending = [dict(work=p['work'], paths=p['paths']) for p in parts[index:stop]]
             done = [p['service'] for p in parts[:index] if p.get('state') == 'received']
             require(len(done) == index, 'TEAM_SCOPE_CHANGED')
             selected = team_plan.assign(pending, limits, now=now, requested=team['requested'],
@@ -203,11 +214,20 @@ def _send(service, task, role, index, prompt, transport, *, preferred=None, prio
 def _plan(service, task, transport):
     ident, version = task['objective_id'], task['approval_version']
     answer, job = _send(service, task, 'plan', None, goal_cycle.plan_prompt(task), transport)
-    parts = goal_cycle.parse_plan(task, answer)
+    steps = goal_cycle.parse_plan(task, answer)
+    selected = {s['paths'][0] for s in steps if s['work'] == 'implementation'}
+    graph = {p: [dep for dep in deps if dep in selected]
+             for p, deps in task['project_plan']['dependencies'].items() if p in selected}
+    waves = team_plan.batches([dict(work=s['work'], paths=s['paths']) for s in steps], graph)
+    parts, batches = [], []
+    for wave in waves:
+        batches.append(list(range(len(parts), len(parts) + len(wave))))
+        parts.extend(steps[i] for i in wave)
+
     def save(t):
         require(t['status'] == 'RUNNING' and t['team']['planner']['job'] == job, 'TEAM_CANCELLED')
         t['team']['planner']['state'] = 'received'
-        t['team']['parts'] = parts
+        t['team'].update(parts=parts, batches=batches)
     return service.store.update(ident, save, version=version, event='team-planned')
 
 
@@ -242,6 +262,13 @@ def _request(service, task, index, files, transport):
         require(current['status'] == 'RUNNING' and row['job'] == job, 'TEAM_CANCELLED')
         row.update(state='received', checks=commands,
                    patch=ws.fingerprint({p: updated[p] for p in part['paths']}))
+        if current.get('project_plan'):
+            team_progress.save_part(current, index, updated)
+        else:
+            # Manual cards have no planner receipt. Keep confirmed work private
+            # for inspection if another worker fails, without authorizing reruns.
+            current['_team_auth'].setdefault('received_files', {}).update(
+                {p: updated[p] for p in part['paths']})
     service.store.update(ident, collected, version=version, event='team-received')
     return updated
 
@@ -407,27 +434,47 @@ def _baseline_checks(service, task):
 def run_team(service, ident, version, *, transport=subscriptions.CodexTransport):
     """One owner, one bounded plan. No re-dispatch of uncertain requests."""
     task = service._active(ident, version)
-    team = task['team']
-    require(team['version'] == version and _scope(task) == task['_team_auth']['scope']
-            and team['parts'] == _groups(task), 'TEAM_SCOPE_CHANGED')
+    project = bool(task.get('project_plan'))
+    resuming = project and task['team']['state'] == 'resuming'
+    scope = task['_team_auth']['scope']
 
     def claim(t):
-        require(t['team']['state'] == 'started' and t['status'] == 'RUNNING'
-                and not t['requests_used'], 'TEAM_ALREADY_SENT')
-        t['team']['state'] = 'running'
-    service.store.update(ident, claim, version=version, event='team-running')
+        team = t['team']
+        require(team['version'] == version and _scope(t) == scope == t['_team_auth']['scope'],
+                'TEAM_SCOPE_CHANGED')
+        require(t['status'] == 'RUNNING', 'TEAM_CANCELLED')
+        if resuming:
+            require(team['state'] == 'resuming', 'TEAM_ALREADY_SENT')
+            team_progress.restore(t)
+        else:
+            require(team['state'] == 'started' and not t['requests_used'], 'TEAM_ALREADY_SENT')
+            require(team['parts'] == _groups(t), 'TEAM_SCOPE_CHANGED')
+        team['state'] = 'running'
+
+    task = service.store.update(ident, claim, version=version, event='team-running')
     try:
-        if task.get('project_plan'):
+        start = 0
+        files = dict(task['baseline'])
+        if resuming:
+            files, start = team_progress.restore(task)
+            require(service.candidate_state(task)[0] == task['baseline'], 'TEAM_CANDIDATE_CHANGED')
+            if task['team']['parts'][0]['work'] == 'test' and not task['team'].get('regression'):
+                require(start == 1, 'TEAM_REGRESSION_REQUIRED')
+                task = _prove_regression(service, task, files)
+        elif project:
             _baseline_checks(service, task)
             task = _plan(service, service._active(ident, version), transport)
-            team = task['team']
-        files = dict(task['baseline'])
-        for index in range(len(team['parts'])):
+        for index in range(start, len(task['team']['parts'])):
             current = service._active(ident, version)
-            require(_scope(current) == task['_team_auth']['scope'], 'TEAM_SCOPE_CHANGED')
+            require(_scope(current) == scope, 'TEAM_SCOPE_CHANGED')
             files = _request(service, current, index, files, transport)
-            if task.get('project_plan') and team['parts'][index]['work'] == 'test':
-                task = _prove_regression(service, task, files)
+            if project:
+                task = service._active(ident, version)
+                # Continue from the committed receipt, never an in-memory-only edit.
+                files, next_index = team_progress.restore(task)
+                require(next_index == index + 1, 'TEAM_PROGRESS_INVALID')
+                if task['team']['parts'][index]['work'] == 'test':
+                    task = _prove_regression(service, task, files)
         fingerprint = _combine(service, task, files)
         fingerprint = _combined_checks(service, task, files, fingerprint, transport)
 
@@ -435,6 +482,8 @@ def run_team(service, ident, version, *, transport=subscriptions.CodexTransport)
             require(t['status'] == 'RUNNING' and time.time() < t['deadline']
                     and service.candidate_state(t)[2] == fingerprint, 'TEAM_CANDIDATE_CHANGED')
             t['team'].update(state='verified', fingerprint=fingerprint)
+            t['_team_auth'].pop('progress', None)
+            t['_team_auth'].pop('received_files', None)
         service.store.update(ident, done, version=version, event='team-verified')
         service.settle(ident, version, native_session=None, success=True,
                        text='分工結果已合在同一份候選修改，指定測試與合併後重驗都已通過。請檢閱差異。')
@@ -444,7 +493,7 @@ def run_team(service, ident, version, *, transport=subscriptions.CodexTransport)
             return
         code = str(exc) if type(exc) is ValueError else ''
         if code not in ('TEAM_UNCONFIRMED', 'TEAM_TEST_FAILED', 'TEAM_PLAN_INVALID', 'TEAM_BASELINE_FAILED', 'TEAM_REGRESSION_REQUIRED',
-                         'TEAM_NO_PROGRESS', 'TEAM_CANDIDATE_CHANGED',
+                         'TEAM_NO_PROGRESS', 'TEAM_PROGRESS_INVALID', 'TEAM_CANDIDATE_CHANGED',
                          'TEAM_SCOPE_CHANGED', 'TEAM_INVALID_TOOLS', 'TEAM_CONTEXT_LIMIT',
                          'TEAM_PRIVATE_CONTENT', 'TASK_DEADLINE', 'REQUEST_LIMIT', 'TEAM_NO_QUOTA'):
             code = 'TEAM_STOPPED'

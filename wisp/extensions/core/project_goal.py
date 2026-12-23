@@ -10,7 +10,7 @@ from .service import require
 
 MAX_ENTRIES = 18000
 MAX_BYTES = 24 * 1024 * 1024
-MAX_WRITERS = 4
+MAX_WRITERS = 8
 MAX_REPAIRS = 2
 _CODE = {'.py', '.js', '.mjs', '.cjs'}
 _IGNORED = {'evidence', 'fixtures', 'generated', 'site-packages', 'target', 'out', 'backups', 'logs'}
@@ -116,33 +116,9 @@ def discover(source, goal):
     files, stats = inventory(source)
     rows = goal_index.rank(goal, files)
     items = {row['path']: row for row in rows}
-    code, checks, links = _related(rows, files)
-    # Priority is the evidence from the goal, not the number of imports.
-    matches = []
-    for test, dependencies in links.items():
-        peak = max(code[p]['score'] for p in dependencies)
-        if peak > 0:
-            matches.append((peak + items[test]['score'], peak, test))
-    require(matches, 'PROJECT_TEST_REQUIRED')
-    matches.sort(key=lambda row: (-row[0], -row[1], row[2]))
-    best, peak, first = matches[0]
-    for score, evidence, alternate in matches[1:]:
-        if (score, evidence) != (best, peak):
-            break
-        require(set(links[first]) & set(links[alternate]), 'PROJECT_AMBIGUOUS')
-    targets = [p for p in code if p in links[first] and (code[p]['score'] > 0 or len(links[first]) <= 2)]
-    require(0 < len(targets) <= MAX_WRITERS, 'PROJECT_NARROW_GOAL')
-    selected = [first]
-    for score, _, test in matches[1:]:
-        if score * 2 < best or len(selected) == 3:
-            break
-        overlap = set(links[test]) & set(targets)
-        if overlap and set(links[test]) <= set(targets):
-            selected.append(test)
-    try:
-        targets = goal_steps.order(rows, targets)
-    except ValueError:
-        raise ValueError('PROJECT_DEPENDENCY_CYCLE') from None
+    _, checks, links = _related(rows, files)
+    targets, selected = goal_steps.select(rows, links, goal, max_writers=MAX_WRITERS)
+    first = selected[0]
     needed = list(targets) + selected
     for name in needed:
         for path in items[name]['uses']:
@@ -167,7 +143,8 @@ def discover(source, goal):
     meta = dict(**stats, dependencies=links, checks=selected, regression=regression, max_repairs=MAX_REPAIRS,
                 snapshot=ws.fingerprint(contents))
     return dict(objective=goal, allowed_paths=targets, read_paths=reads, allowed_commands=commands,
-                limits={'max_requests': 1 + len(targets) + MAX_REPAIRS, 'max_seconds': 1200}), meta
+                limits={'max_requests': 1 + len(targets) + MAX_REPAIRS,
+                        'max_seconds': 3600 if len(targets) > 4 else 1200}), meta
 
 
 def prepare(brief, selection, identities):
