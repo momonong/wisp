@@ -89,23 +89,54 @@ def _related(rows, files):
         # Python and JavaScript often share entry names like "plugin".
         language = PurePosixPath(name).suffix == '.py'
         matches = [p for p in stems.get(stem, []) if (PurePosixPath(p).suffix == '.py') == language]
-        if len(matches) == 1 and matches[0] not in linked:
+        if not linked and len(matches) == 1:
             linked += matches
         if linked:
             links[name] = linked
     return code, checks, links
 
 
-def _regression(source, first, commands):
+def _regression(source, commands, checks, selected, contents):
     """Reserve one absent sibling. Discovery runs against the frozen candidate only."""
-    path = PurePosixPath(first)
-    if 'unittest' not in commands[0]['argv'] or not path.stem.isidentifier():
+    path = PurePosixPath(selected[0])
+    argv = commands[0]['argv']
+    if ('unittest' not in argv or not path.stem.isidentifier()
+            or argv[-5:] != ['discover', '-s', str(path.parent), '-p', path.name]):
         return None
-    for suffix in ('_goal', '_goal_2', '_goal_3'):
-        name = str(path.with_name(path.stem + suffix + '.py'))
+
+    def runnable(p):
+        return checks.get(str(p)) == [*argv[:-1], p.name]
+
+    root = path
+    match = re.fullmatch(r'(.+)_goal(?:_[23])?', path.stem)
+    if match and match[1].isidentifier():
+        original = path.with_name(match[1] + '.py')
+        if runnable(original):
+            root = original
+
+    siblings = [str(root.with_name(root.stem + suffix + '.py'))
+                for suffix in ('_goal', '_goal_2', '_goal_3')]
+    family = {str(root), *siblings}
+    covered = {name for name in selected
+               if name in family and runnable(PurePosixPath(name))}
+
+    # The sandbox contains only the frozen files. If the root isn't selected,
+    # match only its generated siblings so nearby names cannot widen discovery.
+    pattern = root.stem + ('*.py' if str(root) in covered else '_goal*.py')
+    for name in contents:
+        p = PurePosixPath(name)
+        if p.parent == root.parent and p.match(pattern) and name not in covered:
+            return None
+
+    for name in siblings:
+        if name in checks or name in contents:
+            continue
         safe_entry(name)
         if source.current(name)[0] is None:
-            commands[0]['argv'][-1] = path.stem + '*.py'
+            commands[0]['argv'] = [*argv[:-1], pattern]
+            commands[:] = [commands[0]] + [
+                cmd for other, cmd in zip(selected[1:], commands[1:])
+                if other not in covered]
             return name
     return None
 
@@ -118,7 +149,6 @@ def discover(source, goal):
     items = {row['path']: row for row in rows}
     _, checks, links = _related(rows, files)
     targets, selected = goal_steps.select(rows, links, goal, max_writers=MAX_WRITERS)
-    first = selected[0]
     needed = list(targets) + selected
     for name in needed:
         for path in items[name]['uses']:
@@ -128,14 +158,10 @@ def discover(source, goal):
     reads = [name for name in needed if name not in targets]
     commands = [dict(id='check_' + str(i), argv=checks[name]) for i, name in enumerate(selected, 1)]
     contents = {name: files[name] for name in needed}
-    regression = _regression(source, first, commands) if len(targets) < MAX_WRITERS else None
+    regression = (_regression(source, commands, checks, selected, contents)
+                  if len(targets) < MAX_WRITERS else None)
     if regression:
         contents[regression] = None
-        # The fixed discovery pattern already runs sibling tests with that prefix.
-        anchor = PurePosixPath(first)
-        commands = [commands[0]] + [cmd for name, cmd in zip(selected[1:], commands[1:])
-            if not (PurePosixPath(name).parent == anchor.parent
-                    and PurePosixPath(name).match(anchor.stem + '*.py'))]
     team_tools.context({'baseline': contents, 'objective': goal}, contents)
     links = {p: [d for d in items[p]['uses'] if d in targets] for p in targets}
     if regression:

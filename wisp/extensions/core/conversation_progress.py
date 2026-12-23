@@ -24,6 +24,12 @@ _STATUS_HINTS = {
     'REJECTED': '已拒絕',
 }
 
+_TEAM_HINTS = {
+    'TERMINATION_UNKNOWN': '執行結果待確認，勿重送',
+    'FAILED': '訂閱額度不足，請查看原卡',
+    'PROCESS_TERMINATED': '分工已中斷，請查看原卡',
+}
+
 _PENDING_HINTS = {
     'APPLYING': '套回結果待確認',
     'ROLLING_BACK': '撤回結果待確認',
@@ -36,7 +42,7 @@ _CONFLICT_HINTS = {
 
 
 def task_rows(conn, sessions):
-    """Keep repository fallback order, projecting checks only for the latest row per segment."""
+    """Keep repository fallback order; project checks or a team marker only for the latest row."""
     keys = ','.join('?' for _ in sessions)
     return conn.execute(f"""
         WITH ranked AS (
@@ -90,7 +96,18 @@ def task_rows(conn, sessions):
                            AND json_type(result.value,'$.version') IN ('integer','text')
                            AND json_type(result.value,'$.fingerprint')='text'
                    )
-               ) END
+               )
+               WHEN recency=1 AND json_extract(body,'$.integration.status') IS NULL
+                    AND json_type(body,'$.team')='object'
+                    AND (
+                        json_extract(body,'$.status')='TERMINATION_UNKNOWN'
+                        OR (json_extract(body,'$.status')='FAILED'
+                            AND json_extract(body,'$.team.state')='stopped'
+                            AND json_extract(body,'$.error')='TEAM_NO_QUOTA')
+                        OR (json_extract(body,'$.status')='PROCESS_TERMINATED'
+                            AND json_type(body,'$.team.interrupted')='true')
+                    )
+               THEN 'team_hint' END
         FROM ranked JOIN tasks ON tasks.rowid=ranked.seq
         ORDER BY 3 DESC, id DESC
     """, sessions)
@@ -129,6 +146,8 @@ def _hint(status, integration, kind, document, summary, review):
             return None
         elif status == 'REVIEW' and review:
             label = _review_hint(review)
+        elif review == 'team_hint' and status in _TEAM_HINTS:
+            label = _TEAM_HINTS[status]
         else:
             label = _STATUS_HINTS.get(status)
             if status == 'RUNNING' and brief in ('正在執行任務', '正在執行測試'):

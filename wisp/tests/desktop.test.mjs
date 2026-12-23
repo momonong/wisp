@@ -2810,6 +2810,34 @@ test('lost team response cannot resubmit using the same button',async()=>{
   assert.equal(findButton(flow.render(),'預覽分工'),undefined);
 });
 
+test('resuming team cards show only a verified consecutive prefix of received changes',async()=>{
+  const {api,mountElement}=await load();
+  const render=(parts,state='resuming',status='RUNNING')=>{
+    const task={...teamCard,team_available:false,status,team:{state,parts},
+      team_summary:'不可信摘要：已收回 5/6 份修改'};
+    const card=mountElement({type:api.TaskCard,props:{ctx:{},task}});
+    return content(card.render());
+  };
+  const [first,second]=teamPlan.plan;
+  const received={...first,state:'received'};
+  const parts=[received,{...second,state:'received'},first,second,first,second];
+  assert.match(render([received,{work:'implementation',paths:second.paths,goal:'收據金額'}]),/已收回 1\/2 份修改/);
+  const progress=render(parts);
+  assert.match(progress,/正在接續原任務，已收回 2\/6 份修改，尚未重新送出模型請求。/);
+  assert.doesNotMatch(progress,/不可信摘要|5\/6/);
+  for(const invalid of [undefined,{},'任意文字',[],teamPlan.plan,[first,received],
+    [received,second,received],[received,null],[received,{}],[received,'任意文字'],
+    [received,{...second,paths:'任意文字'}],[received,{...second,state:42}],
+    [{...received,results:[null]},second]]){
+    const text=render(invalid);
+    assert.match(text,/正在核對上次保存的進度，尚未重新送出模型請求。/);
+    assert.doesNotMatch(text,/不可信摘要|任意文字|已收回/);
+  }
+  assert.match(render(parts,'started'),/正在等候主機負載檢查，尚未送出模型請求。/);
+  assert.match(render(parts,'running'),/不可信摘要/);
+  assert.match(render(parts,'resuming','DONE'),/不可信摘要/);
+});
+
 test('team results expose actual assignments and the independent check on the card',async()=>{
   const {api,mountElement}=await load();
   const parts=teamPlan.plan.map(part=>({...part,state:'received'}));

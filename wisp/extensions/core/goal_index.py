@@ -4,6 +4,7 @@ import ast
 from collections import Counter, defaultdict
 import posixpath
 import re
+import sys
 
 
 _STOP = set('a the of for to it is on with as in and an that i do my or want add fix improve make show'.split())
@@ -56,9 +57,12 @@ def _python_imports(path, source, files, stems):
                     yield candidate
                     break
             else:
+                # Only unresolved absolute project imports may use a stem guess.
+                if relative or name.partition('.')[0] in sys.stdlib_module_names:
+                    continue
                 # The snapshot may omit the package prefix or use a src root.
                 matches = stems.get(module.rsplit('/', 1)[-1], ())
-                if not relative and len(matches) == 1:
+                if len(matches) == 1:
                     yield matches[0]
 
 

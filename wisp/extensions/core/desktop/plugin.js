@@ -1090,12 +1090,12 @@ const teamIssue={
   TEAM_REQUEST_LIMIT:'這份分工超過原卡的請求上限。'
 };
 
+const partStates={running:'處理中',received:'已收回',stopped:'已停止',unknown:'結果待確認'};
 function assignmentList(parts){
-  const state={running:'處理中',received:'已收回',stopped:'已停止',unknown:'結果待確認'};
   return h('ol',{style:{...wrap,paddingInlineStart:'1.4em',marginBlock:'8px'}},
     ...parts.map((part,i)=>h('li',{key:i,style:{paddingBlock:'3px'}},
       h('strong',null,subscriptionNames[part.service]||'待分派'), ' · ',workNames[part.work],
-      part.state&&' · '+(state[part.state]||'待確認'),
+      part.state&&' · '+(partStates[part.state]||'待確認'),
       part.remaining?.[part.service]!=null&&' · 派送時最低剩餘 '+remainingText(part.remaining[part.service]),
       part.goal&&(part.goal.length>84
         ?details('查看步驟目標',h('p',{style:wrap},part.goal))
@@ -1131,13 +1131,39 @@ function goalProgress(task){
       h('div',{style:muted},(repair.paths||[]).join('、')))));
 }
 
+function receivedPrefix(parts){
+  if(!Array.isArray(parts)||!parts.length)return null;
+  const text=value=>typeof value==='string'&&value.trim().length>0;
+  let received=0;
+  for(const [index,part] of parts.entries()){
+    if(!part||typeof part!=='object'||Array.isArray(part)||
+      !text(part.work)||!Object.hasOwn(workNames,part.work)||
+      (part.service===undefined?
+        part.state!==undefined||!text(part.goal):
+        !text(part.service)||!Object.hasOwn(subscriptionNames,part.service))||
+      !Array.isArray(part.paths)||!part.paths.length||!part.paths.every(text)||
+      (part.state!==undefined&&(!text(part.state)||!Object.hasOwn(partStates,part.state)))||
+      (part.goal!=null&&typeof part.goal!=='string')||
+      (part.remaining?.[part.service]!=null&&!Number.isFinite(part.remaining[part.service]))||
+      (part.results!==undefined&&(!Array.isArray(part.results)||
+        !part.results.every(result=>text(result?.id)&&Number.isInteger(result.exit_code)))))return null;
+    if(part.state==='received'){
+      if(index!==received)return null;
+      received++;
+    }
+  }
+  return received;
+}
 function teamReceipt(task){
   const parts=task.team.parts||[];
+  const resuming=task.status==='RUNNING'&&task.team.state==='resuming';
+  const received=resuming?receivedPrefix(parts):0;
   return h('section',{'aria-label':'訂閱分工結果',style:{...wrap,marginBlock:'12px'}},
-    h('strong',null,task.status==='RUNNING'&&task.team.state==='resuming'?
-      '正在核對上次保存的進度。':task.status==='RUNNING'&&task.team.state==='started'?
+    h('strong',null,resuming?
+      (received?`正在接續原任務，已收回 ${received}/${parts.length} 份修改，尚未重新送出模型請求。`:
+        '正在核對上次保存的進度，尚未重新送出模型請求。'):task.status==='RUNNING'&&task.team.state==='started'?
       '正在等候主機負載檢查，尚未送出模型請求。':task.team_summary||'訂閱分工開發'),
-    details('查看實際分工',h('div',null,goalProgress(task),
+    received!==null&&details('查看實際分工',h('div',null,goalProgress(task),
       (!task.project_plan||task.team.planner?.state==='received')&&assignmentList(parts),
       ...parts.flatMap(part=>(part.results||[]).map(result=>
         h('div',{key:result.id},subscriptionNames[part.service]+' 啟動 '+(task.project_plan?'離線測試':result.id),
