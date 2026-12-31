@@ -39,6 +39,8 @@ try {
     window.creates=[]
     window.failCreate=true
     window.profile='fixture'
+    window.connection='local'
+    window.epoch=1
     const interval=window.setInterval
     window.setInterval=(callback,ms,...args)=>{
       if(ms===15000){window.tick=callback;return 42}
@@ -46,7 +48,7 @@ try {
     }
     window.activeReads=0
     window.wispHomeProjects={
-      scope:()=>window.profile,
+      scope:()=>JSON.stringify([window.profile,window.connection,window.epoch]),
       currentSession:()=>location.hash.slice(2),
       review:async(scope,id)=>{
         if (id==='r3' && window.holdReview) await new Promise(resolve=>{window.releaseReview=resolve})
@@ -112,6 +114,9 @@ try {
   await home.getByRole('button',{name:'全部收合'}).click()
   assert.equal(await visibleFolders.count(),1)
   await folders.getByRole('button',{name:'未分類'}).waitFor()
+  await page.reload()
+  await home.getByRole('button',{name:'全部展開'}).waitFor()
+  assert.equal(await visibleFolders.count(),1)
   await home.getByRole('button',{name:'全部展開'}).click()
   assert.equal(await visibleFolders.count(),5)
   await tools.press('Enter')
@@ -124,11 +129,31 @@ try {
   assert.equal(await visibleFolders.count(),2)
   await finance.press('Space')
   assert.equal(await visibleFolders.count(),3)
+  const switchScope=async (profile,connection,epoch)=>{
+    await page.evaluate(values=>{
+      Object.assign(window,values)
+      window.dispatchEvent(new Event('wisp-home-projects-change'))
+    },{profile,connection,epoch})
+    await tools.waitFor()
+  }
+  await switchScope('fixture','local',2)
+  assert.equal(await tools.getAttribute('aria-expanded'),'false')
+  await switchScope('fixture','second',3)
+  assert.equal(await tools.getAttribute('aria-expanded'),'true')
+  await switchScope('other','local',4)
+  assert.equal(await tools.getAttribute('aria-expanded'),'true')
+  await switchScope('fixture','local',5)
+  assert.equal(await tools.getAttribute('aria-expanded'),'false')
   await search.fill('聯絡紀錄')
   assert.equal(await folders.getByRole('button',{name:'工具 1'}).getAttribute('aria-expanded'),'true')
   await folders.getByRole('button',{name:'工作坊'}).waitFor()
-  await search.clear()
+  await folders.getByRole('button',{name:'工具 1'}).click()
+  await folders.getByRole('button',{name:'工具 1'}).click()
+  await page.reload()
+  await tools.waitFor()
   assert.equal(await tools.getAttribute('aria-expanded'),'false')
+  assert.equal(await finance.getAttribute('aria-expanded'),'true')
+  assert.equal(await search.inputValue(),'')
   await search.fill('未設類別')
   assert.equal(await visibleFolders.count(),1)
   await folders.getByRole('button',{name:'空的專案'}).click()
@@ -153,6 +178,8 @@ try {
   await categories.selectOption({label:'全部類別'})
   assert.equal(await tools.getAttribute('aria-expanded'),'false')
   await tools.press('Space')
+  await page.reload()
+  await folders.getByRole('button',{name:'工作坊'}).waitFor()
   assert.equal(await visibleFolders.count(),5)
   await search.fill('財務')
   assert.equal(await visibleFolders.count(),1)
@@ -195,6 +222,10 @@ try {
   await railFinance.click()
   assert.equal(await rail.getByRole('button',{name:'KaChing'}).count(),0)
   assert.equal(await rail.locator('[aria-current=page]').textContent(),'工作坊')
+  await page.reload()
+  await folders.getByRole('button',{name:'KaChing'}).waitFor()
+  await folders.getByRole('button',{name:'工作坊'}).click()
+  assert.equal(await railFinance.getAttribute('aria-expanded'),'false')
   await railFinance.click()
   await rail.getByRole('button',{name:'KaChing'}).click()
   await review.getByText('持股與當日買進分開顯示').waitFor()
@@ -334,7 +365,7 @@ try {
   await home.getByText(/尚無未封存任務/).waitFor()
   assert.equal(await filter.count(),0)
   assert.deepEqual(errors,[])
-  console.log('Native home OK: projects, collapsible category headings, keyboard and sidebar, category filtering, search, session review, profile switch, stale responses, summary, paging, same-folder return, existing and new project creation, archived chats, settings, task filters, cases, task archive, empty state, six viewport sizes.')
+  console.log('Native home OK: projects, collapsible category headings, persistent home and sidebar, profile and connection isolation, keyboard, category filtering, search, session review, profile switch, stale responses, summary, paging, same-folder return, existing and new project creation, archived chats, settings, task filters, cases, task archive, empty state, six viewport sizes.')
 } finally {
   await browser.close()
 }
