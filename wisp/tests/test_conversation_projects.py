@@ -106,6 +106,75 @@ class ConversationProjectsTests(unittest.TestCase):
             self.assertEqual(conn.execute('SELECT COUNT(*) FROM tasks').fetchone()[0], 1)
             self.assertEqual(conn.execute('SELECT COUNT(*) FROM project_sharing').fetchone()[0], 0)
 
+    def test_folds_seed_once_and_merge_per_category_across_devices(self):
+        from wisp_test_core.store import Store
+        workspace = self.client.get('/project-folds').json()['workspace']
+        initial = {'workspace': workspace, 'revision': 0, 'collapsed': []}
+        self.assertEqual(self.list()['project_folds'], initial)
+
+        def save(revision, changes, accepted=None, **options):
+            response = self.client.put('/project-folds', json=dict(workspace=workspace, revision=revision, changes=changes, **options))
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertIn('no-store', response.headers['cache-control'])
+            result = response.json()
+            self.assertEqual(result.pop('accepted'), list(changes) if accepted is None else accepted)
+            return result
+
+        desktop = save(0, {'AI 與開發': True}, initialize=True)
+        self.assertEqual(desktop, {'workspace': workspace, 'revision': 1, 'collapsed': ['AI 與開發']})
+        self.assertEqual(save(0, {'研究與寫作': True}, accepted=[], initialize=True), desktop)
+        # The phone opens AI, then a delayed desktop edit touches two sections.
+        self.assertEqual(save(1, {'AI 與開發': False}), {'workspace': workspace, 'revision': 2, 'collapsed': []})
+        merged = save(1, {'AI 與開發': True, '研究與寫作': True}, accepted=['研究與寫作'])
+        self.assertEqual(merged, {'workspace': workspace, 'revision': 3, 'collapsed': ['研究與寫作']})
+        self.assertEqual(save(1, {'AI 與開發': True, '研究與寫作': True}, accepted=[]), merged)
+        self.assertEqual(save(99, {'': True}, accepted=[]), merged)
+        self.store = Store(self.store.root)
+        self.assertEqual(self.list(limit=1)['project_folds'], merged)
+        response = self.client.get('/project-folds')
+        self.assertIn('no-store', response.headers['cache-control'])
+        self.assertEqual(response.json(), merged)
+        self.assertEqual(save(3, {'研究與寫作': False, '': False}), {'workspace': workspace, 'revision': 4, 'collapsed': []})
+        self.assertEqual(save(0, {'AI 與開發': True}, initialize=True, accepted=[])['collapsed'], [])
+        self.store = Store(self.home.parent / 'other-profile/plugin-data/wisp-core')
+        other = self.client.get('/project-folds').json()
+        self.assertNotEqual(workspace, other['workspace'])
+        self.assertEqual(save(0, {'': True}, accepted=[]), other)
+        self.assertEqual(other['collapsed'], [])
+
+    def test_folds_accept_only_profile_categories_and_strict_boolean_changes(self):
+        workspace = self.client.get('/project-folds').json()['workspace']
+        key = self.list(focused='chat-root')['focused']['category_key']
+        self.assertEqual(self.client.put('/project-category', json={'category_key': key, 'category': '自己的分類'}).status_code, 200)
+        for invalid in [{'revision': -1}, {'revision': True}, {'changes': {}}, {'changes': {'': 1}},
+                        {'changes': {'': 'false'}}, {'changes': {str(i): True for i in range(257)}},
+                        {'profile': '/other'}, {'initialize': '1'}]:
+            body = {'workspace': workspace, 'revision': 0, 'changes': {'': True}, **invalid}
+            self.assertEqual(self.client.put('/project-folds', json=body).status_code, 422)
+        changes = {'': True, '自己的分類': True, '已刪除的分類': True, '未設類別': True}
+        result = self.client.put('/project-folds', json={'workspace': workspace, 'revision': 0, 'changes': changes})
+        self.assertEqual(result.json(), {'workspace': workspace, 'accepted': ['', '自己的分類'], 'revision': 1, 'collapsed': ['', '自己的分類']})
+        self.assertEqual(self.list(focused='chat-root')['focused']['category'], '自己的分類')
+
+    def test_concurrent_devices_preserve_unrelated_changes(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from wisp_test_core.conversation_projects import ProjectFolds, project_folds
+
+        workspace = self.client.get('/project-folds').json()['workspace']
+        ready = Barrier(2, timeout=5)
+
+        def write(category):
+            update = ProjectFolds(workspace=workspace, revision=0, changes={category: True})
+            ready.wait()
+            with self.store.connection() as conn:
+                return project_folds(conn, update)['revision']
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sorted(pool.map(write, ['研究與寫作', 'AI 與開發'])), [1, 2])
+        self.assertEqual(self.client.get('/project-folds').json(),
+                         {'workspace': workspace, 'revision': 2, 'collapsed': ['AI 與開發', '研究與寫作']})
+
     def test_category_requires_an_existing_local_project_and_plain_name(self):
         from wisp_test_core.store import Store
         key = self.list(focused='chat-root')['focused']['category_key']
