@@ -1,0 +1,27 @@
+# Inside the Wisp route, AFTER the mutually exclusive phone / Basic gates,
+# BEFORE stripping /wisp. The phone verifier never sets http.auth.user.id.
+@wisp_browser_entry {
+	host wisp.momonong.me
+	expression `{http.auth.user.id} == 'morris'`
+	# A desktop authorization has its own PKCE broker and must finish in Hermes.
+	not header_regexp Cookie "(^|;[[:space:]]*)(__Secure-|__Host-)?hermes_session_pkce(_[a-f0-9]+)?="
+	not query manual=1
+	path /wisp/login /wisp/entry.js /wisp/auth/entry
+}
+reverse_proxy @wisp_browser_entry unix//run/wisp-entry.sock {
+	header_up -Authorization
+	header_up -Proxy-Authorization
+	header_up -Cookie
+	header_up -Connection
+	header_up -Upgrade
+	header_up -Sec-WebSocket-*
+	# The shared subdomain handler saved the original Origin before compatibility rewrites.
+	header_up Origin {http.vars.subdomain_origin}
+}
+@wisp_browser_exit {
+	host wisp.momonong.me
+	expression `{http.auth.user.id} == 'morris'`
+	method POST
+	path /wisp/auth/logout
+}
+header @wisp_browser_exit +Set-Cookie "__Host-wisp_signed_out=1; Path=/; Secure; SameSite=Lax; Max-Age=2592000"

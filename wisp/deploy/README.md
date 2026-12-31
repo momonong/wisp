@@ -26,11 +26,22 @@ Wisp Webapp 的首頁、靜態資源、API、OAuth 回呼、unknown path 與 `/a
 
 在 repo 根目錄執行 `python -B -m unittest discover -s wisp -p test_native_gateway.py -v`。測試系統需有 `systemd-analyze`、Caddy，並能建立隔離 loopback socket。它會離線驗證使用者層 unit，以臨時 profile 模擬前景引擎的啟動／拒絕，並實際跑 Caddy、共用首頁、合成帳號及測試上游，檢查 HTTP 和 WebSocket 傳輸。真實 HP 設定載入、跨主機轉送、Cloudflare HTTPS、Nous 登入與實體瀏覽器操作屬上線驗收。
 
-## 4090 與 HP 的子路徑部署
+## Wisp 網頁單次登入（2026-12-31）
 
-正式網址是 `https://momonong.me/wisp/`。Hermes 的 `webapp.public_url` 和服務的 `WISP_PUBLIC_ORIGIN` 都使用 `https://momonong.me/wisp`。瀏覽器的 Origin 是 `https://momonong.me`。同網域其他服務與 Wisp 共用這個安全邊界。Caddy 的站點帳密與 Hermes 的登入帳密分開，兩道驗證都通過後，Webapp 才能取得一次性 WebSocket 票券。
+在 [Wisp 首頁](https://wisp.momonong.me/) 通過網站驗證後，HP 只為這個子網域的單一網站帳號 `morris` 建立同名 Hermes 工作階段。持有這組入口帳密就能進入工作區。請勿將這組帳密分享給其他人。兩組密碼仍獨立，使用者在首頁改入口密碼不用更新工作區憑證。
 
-HP 的既有 Cloudflare Tunnel 連到 loopback 上的 Caddy。將 `wisp-path.caddy` 匯入該站點後，Caddy 會先驗證 Origin 與站點帳密，再移除 `/wisp` 路徑前綴與外層授權標頭，把請求送往 HP 的 `127.0.0.1:18767`。4090 上的 `wisp-hp-forward.service` 用專用金鑰把此埠轉送至 4090 的 `127.0.0.1:18766`。HP 的專用帳號使用 `nologin`，設定 `MaxSessions 0`、`AllowTcpForwarding remote`、`PermitListen 127.0.0.1:18767` 與 `GatewayPorts no`。金鑰、登入資料與 Caddy 密碼檔均在版本庫外維護。
+- HP 的 `/etc/caddy/wisp.caddy` 來自 selfhost-servers 的 `config/wisp.caddy`。在原有的手機與 Basic 分流驗證之後、去除前綴之前，載入本目錄的 `wisp-entry.caddy`。子網域規則須先保存原始 Origin 到 `subdomain_origin`。手機驗證不產生 Basic 使用者識別。不要把早期的 `wisp-path.caddy` 或 `hp_phone_route.py` 套回正式站。
+- 安裝 `browser_entry.py`、`entry.html`、`entry.js` 於 HP 的 `/opt/wisp-entry/`，兩個 `wisp-entry` systemd 單元放到 `/etc/systemd/system/`。只啟用 socket，由 systemd 在需要時啟動服務。它沒有 TCP 監聽埠。工作區密碼由可信來源經加密管理通道與 stdin 交給 HP 的 `systemd-creds encrypt --with-key=host --name=workspace`，密文放在 `/etc/credstore.encrypted/wisp-entry`，僅 root 可讀。工作區密碼輪替時須同步更新這份密文並重新載入登入服務。禁止把值放在參數、環境變數、前端或日誌。
+- 登入頁使用同來源 POST，交換服務確認既有 SSH 連線的接收者是 `wisp-forward` 後才呼叫原生密碼登入，僅回傳完整且屬於同一工作區的四個安全 Cookie。服務異常不自動重送。原生授權、明確選擇手動登入、手機配對及桌面直連保留原流程。
+- 工作區登出會撤銷原生登入並留下暫停自動登入的瀏覽器標記。重新進入須按「進入工作區」。HTTP Basic 可能仍由瀏覽器保存，這個按鈕只表示使用者要接續，不能用來驗證是同一個人。若要離開共用裝置，請關閉所有私密分頁。
+
+使用 Hermes Python 執行 `python -IB -m unittest discover -s wisp/tests -p test_browser_entry.py`。部署前用隔離的網站帳號、相同 Caddy 規則及實際 SSH 轉送，檢查匿名拒絕、同源 POST、工作區身分、WebSocket 101、登出與撤銷。先備份正式 Wisp 路由，驗證完整 Caddy 設定再 reload。回復時先比對基線，還原該路由、驗證與 reload，再停用新 socket 與服務。
+
+## 4090 與 HP 的既有內部掛載
+
+內部掛載使用 `https://momonong.me/wisp/`。Hermes 的 `webapp.public_url` 和服務的 `WISP_PUBLIC_ORIGIN` 都使用 `https://momonong.me/wisp`。HP 核對子網域來源後才轉換成相容的 `https://momonong.me` Origin。Caddy 的站點帳密與 Hermes 的登入帳密分開，兩道驗證都通過後，Webapp 才能取得一次性 WebSocket 票券。
+
+HP 的既有 Cloudflare Tunnel 連到 loopback 上的 Caddy。早期站點匯入 `wisp-path.caddy` 後，Caddy 會先驗證 Origin 與站點帳密，再移除 `/wisp` 路徑前綴與外層授權標頭，把請求送往 HP 的 `127.0.0.1:18767`。4090 上的 `wisp-hp-forward.service` 用專用金鑰把此埠轉送至 4090 的 `127.0.0.1:18766`。HP 的專用帳號使用 `nologin`，設定 `MaxSessions 0`、`AllowTcpForwarding remote`、`PermitListen 127.0.0.1:18767` 與 `GatewayPorts no`。金鑰、登入資料與 Caddy 密碼檔均在版本庫外維護。
 
 更新 Caddy 前，先保存原設定的帶時間戳 `.bak`，再對完整候選設定執行 `caddy validate`。reload 後核對首頁、Notes 及 Wisp 的匿名拒絕、Origin 拒絕與授權 WebSocket 升級。驗證失敗時恢復該次備份、重新驗證並 reload。變更 SSH 限制前後以 `sshd -t` 和 `sshd -T -C` 檢查專用帳號的生效值。
 
@@ -42,7 +53,7 @@ HP 的既有 Cloudflare Tunnel 連到 loopback 上的 Caddy。將 `wisp-path.cad
 
 ## 案件裝置通知
 
-沿用同一份 HTTPS Webapp 與 Wisp plugin。用 `wisp/build-pwa.py` 產生新目錄並核對候選 renderer，同時更新該 profile 的 Wisp 核心插件。PWA 須從完整入口開啟，例如 `https://momonong.me/wisp/`。iPadOS 16.4 以上請將 Wisp 加入主畫面，再用該圖示開啟。在標題列選擇「案件通知」或「案件待辦」，再點「開啟此裝置通知」。每台裝置各自設定，可在同一處關閉。
+沿用同一份 HTTPS Webapp 與 Wisp plugin。用 `wisp/build-pwa.py` 產生新目錄並核對候選 renderer，同時更新該 profile 的 Wisp 核心插件。PWA 請從 `https://wisp.momonong.me/` 開啟。iPadOS 16.4 以上請將 Wisp 加入主畫面，再用該圖示開啟。在標題列選擇「案件通知」或「案件待辦」，再點「開啟此裝置通知」。每台裝置各自設定，可在同一處關閉。
 
 標準 in-process gateway 啟動後會執行通知投遞。使用 Hermes 內附的 `cryptography`，沿用 `WISP_PUBLIC_ORIGIN` 作為 VAPID 聯絡 URL，並允許 gateway 以 HTTPS 連至 Apple、Chrome 與 Firefox 的 Web Push 服務。若設定了 Hermes `plugins.isolation: host`，該模式的 dashboard 不執行插件 lifespan。採用本節流程前請核對候選 gateway 的插件執行模式。
 
@@ -75,7 +86,7 @@ node wisp/tests/case-push-browser.mjs --webkit-manifest
 
 ## Android 裝置配對
 
-正式 Android App 的預設位置使用 4090 核准的裝置金鑰登入 morris。一般瀏覽器仍使用 HP 既有的網站帳密及 Hermes 登入。手機的私鑰留在 Android Keystore。4090 只保存公鑰、裝置狀態及有期限的憑證摘要。
+正式 Android App 的預設位置使用 4090 核准的裝置金鑰登入 morris。一般瀏覽器使用上方網頁單次登入。手機的私鑰留在 Android Keystore。4090 只保存公鑰、裝置狀態及有期限的憑證摘要。
 
 - 用 Wisp 的 Hermes Python 安裝本版 Wisp Core。以 4090 的 Wisp 使用者在私人目錄執行 `phone_pairing.py --database <絕對路徑> init`，讓 gateway 的 `WISP_PHONE_DATABASE` 及 `wisp-phone.service` 指向同一個資料庫。
 - 在使用者的 `wisp/phone.env` 指定 `WISP_PHONE_DATABASE`、`WISP_PHONE_PYTHON` 與 `WISP_PHONE_ENTRYPOINT` 的絕對路徑。重新載入 gateway 並啟動本機驗證服務。以 `approve-ui` 開啟本機配對視窗，輸入自己手機上的代碼。可用 `list` 列出已核准的裝置，並以 `revoke <裝置識別碼>` 撤回該裝置後續存取。

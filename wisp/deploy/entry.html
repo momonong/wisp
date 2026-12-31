@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wisp 工作區</title>
+<style>
+:root { color-scheme:light dark; font:16px/1.6 system-ui,sans-serif }
+body { min-height:100svh; margin:0; display:grid; place-items:center; background:light-dark(#faf9f5,#1e211f); color:light-dark(#202d2b,#faf9f5) }
+main { width:min(23rem,85vw); padding:2rem 0 }
+h1 { font-size:1.65rem; font-weight:650; margin:0 0 .5rem }
+p { margin:0 0 1.4rem }
+button { min-height:48px; padding:.65rem 1.4rem; border:0; border-radius:.7rem; color:white; background:#226255; font:inherit; cursor:pointer }
+button:disabled { opacity:.65 }
+a { display:block; width:fit-content; margin-top:1.2rem; color:inherit; font-size:.95rem }
+[hidden] { display:none }
+</style>
+<main>
+<h1>Wisp 工作區</h1>
+<p role="status" id="state">已通過網站驗證。</p>
+<button id="enter" type="button" hidden>進入工作區</button>
+<a hidden id="manual" href="/wisp/login?manual=1">使用工作區帳密登入</a>
+<noscript>請在瀏覽器啟用 JavaScript，再重新整理。</noscript>
+</main>
+<script src="/wisp/entry.js" defer></script>
+</html>
