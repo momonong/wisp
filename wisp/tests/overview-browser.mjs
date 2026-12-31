@@ -90,7 +90,7 @@ async function check(browser,width){
   await page.route('**/*',route=>route.request().url()===url?
     route.fulfill({contentType:'text/html',body:html}):route.abort());
   await page.clock.setFixedTime(new Date(now*1000));
-  await page.goto(url);
+  await page.goto(url+(width===768?'#/':''));
   await page.addScriptTag({content:bundle.outputFiles[0].text});
   const dialog=page.getByRole('dialog'), button=label=>page.getByRole('button',{name:label,exact:true});
   const label=text=>dialog.getByText(text,{exact:true});

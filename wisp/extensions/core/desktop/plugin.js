@@ -2375,12 +2375,22 @@ function ProjectOverview({ctx,entry}){
   const [progress,refresh]=useOverviewRead(ctx,key,open&&!selected,false);
   const [usage,refreshUsage]=useOverviewRead(ctx,key,open&&!selected,true);
   useEffect(()=>{entry.auto=false;},[entry]);
+  // Hermes can remount the composer while openSession is resolving. Carry
+  // only the destination IDs across that transition, never a card or approval.
+  useEffect(()=>{
+    const next=entry.handoff;
+    if(!next)return;
+    if(next.key!==key||next.until<Date.now()){entry.handoff=null;return;}
+    if(scope.session!==next.session||!sameScope(scope))return;
+    setTarget(next);setOpen(true);
+  },[entry,key,scope.key]);
   const changeOpen=next=>{
-    pending.current=null;setOpening(null);setTarget(null);setProblem(null);setOpen(next);
+    entry.handoff=null;pending.current=null;setOpening(null);setTarget(null);setProblem(null);setOpen(next);
   };
   const visit=async(session,item)=>{
     if(pending.current||!session||key!==caseNoticeScope())return;
-    const request={key,session,item};
+    const request={key,session,item:item&&{objective_id:item.objective_id},until:Date.now()+15000};
+    entry.handoff=item?request:null;
     pending.current=request;setOpening(request);setProblem(null);
     try{
       if(scope.session!==session||!sameScope(scope))
@@ -2391,6 +2401,7 @@ function ProjectOverview({ctx,entry}){
       if(!sameScope(focused)||focused.session!==session)throw Error();
       setTarget(request);
     }catch{
+      if(entry.handoff===request)entry.handoff=null;
       if(key===caseNoticeScope()&&pending.current===request)setProblem({key,item});
     }finally{if(pending.current===request){pending.current=null;setOpening(null);}}
   };
@@ -2432,10 +2443,12 @@ function ProjectOverview({ctx,entry}){
               style:{...touchTarget,border:0,borderBottom:'2px solid '+(id===filter?'currentColor':'transparent'),
                 background:'transparent',borderRadius:0,color:'inherit',fontSize:'15px',cursor:'pointer',fontWeight:id===filter?600:400,padding:0},
               onClick:()=>setFilter(id)},label))),
-          filter==='team'&&h('p',{style:overviewMeta},'選一張卡預覽自動分工。批准整批後，Wisp 會依可用額度安排實作與測試，最後交給你驗收。'),
-          rows.length?rows:h('p',{style:overviewMeta},'目前沒有「'+overviewTabs[filter]+'」的任務卡。')));
+          filter==='team'&&rows.length>0&&h('p',{style:overviewMeta},'選一張卡預覽自動分工。批准整批後，Wisp 會依可用額度安排實作與測試，最後交給你驗收。'),
+          rows.length?rows:h('p',{style:overviewMeta},filter==='team'?
+            '目前沒有可分工的卡。請回到 4090 的專案對話，選一個工作區，提出開發目標與驗收條件。已開工的卡會沿用原流程。':
+            '目前沒有「'+overviewTabs[filter]+'」的任務卡。')));
   return compactDialog({title:selected?'Wisp 任務':'Wisp',closeLabel:selected?'返回總覽':'返回對話',
-    open,onOpenChange:next=>{if(!next&&selected)setTarget(null);else changeOpen(next);},frame,width:900,content,
+    open,onOpenChange:next=>{if(!next&&selected){entry.handoff=null;setTarget(null);}else changeOpen(next);},frame,width:900,content,
     trigger:h(DialogTrigger,{asChild:true},control('總覽',undefined,{variant:'ghost',style:{paddingInline:'8px'}}))});
 }
 
@@ -3558,7 +3571,7 @@ export default {
       const device=window.navigator;
       const ipad=/iPad/i.test(device?.userAgent??'')||(device?.platform==='MacIntel'&&device.maxTouchPoints>1);
       const entry={auto:ipad&&!window.wispDesktop&&window.location?.protocol==='https:'&&
-        !window.location.search&&!window.location.hash};
+        !window.location.search&&['','#/'].includes(window.location.hash||'')};
       ctx.register({id:'project-overview',area:'composer.leading',render:()=>h(ProjectOverview,{ctx,entry})});
     }
     if(Popover&&PopoverContent&&PopoverTrigger&&typeof host.openSession==='function')
