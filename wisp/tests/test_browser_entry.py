@@ -48,8 +48,9 @@ class EntryTest(unittest.TestCase):
         self.assertEqual(headers['X-Forwarded-Prefix'], '/wisp')
         self.assertNotIn('Cookie', headers)
         self.assertNotIn('Authorization', headers)
-        self.assertEqual(payload, dict(provider='basic', username='morris', password=self.password, next='/'))
-        self.assertNotIn(self.password, ''.join(cookies))
+        self.assertTrue(secrets.compare_digest(payload.pop('password'), self.password))
+        self.assertEqual(payload, dict(provider='basic', username='morris', next='/'))
+        self.assertFalse(self.password in ''.join(cookies))
 
     def test_denial_outage_and_incomplete_cookies_never_establish_login(self):
         for status in (302, 401, 429, 503):
@@ -112,10 +113,11 @@ class EntryTest(unittest.TestCase):
         sock.getpeername.return_value = ('127.0.0.1', 18767)
         sock.getsockname.return_value = ('127.0.0.1', 4096)
         table = '0: 0100007F:494F 0100007F:1000 01 0 0 0 123\n'
-        with patch.object(entry.pwd, 'getpwnam') as user:
+        with patch('browser_entry.pwd.getpwnam') as user:
             user.return_value.pw_uid = 123
             with patch('builtins.open', mock_open(read_data=table)):
                 entry.check_forward(sock)
+            user.assert_called_once_with('wisp-forward')
             for invalid in (table.replace('123', '456'), table.replace('1000', '1001'), ''):
                 with patch('builtins.open', mock_open(read_data=invalid)), self.assertRaises(entry.LoginError):
                     entry.check_forward(sock)
