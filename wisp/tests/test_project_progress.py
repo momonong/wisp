@@ -100,6 +100,29 @@ class ProjectProgressTests(unittest.TestCase):
         self.assertEqual(groups[None]['items'], [])
         self.assertNotIn('/fixture', json.dumps(data))
 
+    def test_categories_use_the_original_project_identity_and_preserve_all_card_counts(self):
+        native = 'hermes:' + 'a'*64
+        self.sessions([{'id':'same'}, {'id':'manual'}, {'id':'blank'}],
+                      ({'same':native}, {native:'Notes'}))
+        with self.store.connection() as conn:
+            self.progress.projects.apply_choice(conn, 'manual', 'Notes', 'notes')
+        self.insert('same', 'a', 'RUNNING')
+        self.insert('manual', 'b', 'REVIEW')
+        before = self.overview()
+        groups = {p['group']:p for p in before['projects']}
+        self.assertEqual(groups[native]['category'], '研究與寫作')
+        self.assertIsNone(groups[None]['category_key'])
+        self.assertNotEqual(groups[native]['category_key'], groups['notes']['category_key'])
+        key = groups['notes']['category_key']
+        saved = self.client.put('/project-category', json={'category_key':key, 'category':'日誌'})
+        self.assertEqual(saved.status_code, 200)
+        after = self.overview()
+        self.assertEqual(before['totals'], after['totals'])
+        self.assertEqual({p['group']:p['category'] for p in after['projects']},
+                         {native:'研究與寫作', 'notes':'日誌', None:''})
+        for a, b in zip(before['projects'], after['projects']):
+            self.assertEqual(a['items'], b['items'])
+
     def test_count_only_accepted_deliveries_and_show_current_checks(self):
         self.sessions([{'id': 'chat'}])
         self.insert('chat', 'review', 'REVIEW', updated_at=20, candidate_fingerprint='current',

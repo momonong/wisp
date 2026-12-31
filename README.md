@@ -6,6 +6,7 @@ Wisp 是日常與開發共用的個人助理，沿用官方 Hermes Desktop、Web
 
 **目前原始碼版本為 Wisp 0.1.4 預覽版。** Ubuntu 設定桌面後，`wisp` 開啟官方 Hermes Desktop。Windows 的標準安裝預設開啟 Webapp。5090 筆電已另行配置 Git Bash，輸入 `wisp` 即開啟 Windows 原生桌面，連到本機 WSL2 開發後端。`wisp desktop` 與 `wisp webapp` 仍可開啟原 Windows profile 的對話。
 
+- [整理專案類別](wisp/README.md#整理專案類別) 可在總覽與專案清單切換用途分類，並自行命名。
 - [安裝與下載](https://momonong.me/sites/wisp/)：目前仍是已部署的 **0.1.3**，與本次 Git 交付分開。
 - [安裝包使用說明](wisp/README.md)：首次準備、重裝、資料位置與回復。
 - [Wisp 開發流程](docs/wisp-opencode-workflow.md)：選用的 OpenCode 開發插件、驗收與套回。從原始碼安裝。

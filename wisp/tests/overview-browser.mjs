@@ -12,7 +12,7 @@ const browserRoot = process.env.WISP_PLAYWRIGHT_ROOT;
 const reactRoot = process.env.WISP_TEST_REACT_ROOT ?? browserRoot;
 const {chromium, webkit} = require(load('playwright', browserRoot));
 const esbuild = require(load('esbuild', process.env.WISP_TEST_ESBUILD_ROOT ?? reactRoot));
-const output = resolve(import.meta.dirname, '../../.tmp/overview-check');
+const output = process.env.WISP_TEST_OUTPUT || resolve(import.meta.dirname, '../../.tmp/overview-check');
 const now = 1798761600;
 const quota = (short, weekly) => ({state:'ready', checked_at:now, windows:[
   {seconds:18000, remaining:short, reset_at:now+7200},
@@ -21,7 +21,8 @@ const projects = ['海岸圖鑑','城市散步'].map((project, i) => {
   const session_id = 'sample-'+i, state = i ? 'running' : 'decision';
   const counts = {conversations:1,tasks:1,running:i,decision:1-i,failed:0,completed:0,other:0};
   const title = i ? '規劃雨天散步路線' : '檢閱潮間帶觀察紀錄';
-  return {project,group:session_id,session_id,title,counts,items:[{
+  return {project,group:session_id,session_id,title,counts,category_key:String(i+1).repeat(64),
+    category:i?'創作與興趣':'研究與寫作',items:[{
     session_id,conversation_id:session_id,objective_id:String(i+1).repeat(32),title,state,status:i?'RUNNING':'PROPOSED',
     summary:i?'正在執行':'等你批准任務',updated_at:now-i*60,
     model:'gpt-6.3-astra',team_available:!i}]};
@@ -53,14 +54,26 @@ const bundle = await esbuild.build({
     import plugin from '../extensions/core/desktop/plugin.js';
     const fixtures=${JSON.stringify(fixtures)}, entries=[];
     window.calls=[];
-    plugin.register({register:item=>entries.push(item), async rest(path,{method='GET'}={}){
+    plugin.register({register:item=>entries.push(item), async rest(path,{method='GET',body}={}){
       const key=method+' '+path;
       window.calls.push(key);
+      const projects=fixtures['GET /project-progress'].projects;
+      if(key==='PUT /project-category'){
+        if(window.rejectSave)throw Error('offline');
+        const project=projects.find(row=>row.category_key===body.category_key);
+        project.category=body.category;
+        return body;
+      }
+      if(path.startsWith('/conversation-projects?'))return {
+        items:projects.map(row=>({...row,id:row.session_id,key:row.session_id})),projects,project_schema:2};
       if(!fixtures[key])throw Error(key);
-      return fixtures[key];
+      return structuredClone(fixtures[key]);
     }});
-    createRoot(document.querySelector('#root')).render(entries.find(item=>
-      item.id==='project-overview' && item.area==='composer.leading').render());
+    for(const id of ['project-overview','conversation-projects']){
+      const node=document.createElement('div');
+      document.querySelector('#root').append(node);
+      createRoot(node).render(entries.find(item=>item.id===id && item.area==='composer.leading').render());
+    }
   `},
   plugins:[{name:'fixture-sdk',setup(builder){
     builder.onResolve({filter:/^@hermes\/plugin-sdk$/},()=>({path:'sdk',namespace:'fixture'}));
@@ -110,6 +123,13 @@ async function check(browser,width){
   await page.screenshot({path:join(output,name+'-'+width+'.png')});
   assert.ok(stats.fits && Number.isFinite(stats.font) && stats.font>=13,JSON.stringify(stats));
   assert.deepEqual(stats.overflow,[]);
+  const categories=dialog.getByRole('combobox',{name:'篩選專案類別'});
+  await categories.selectOption({label:'研究與寫作'});
+  await label('城市散步').waitFor({state:'hidden'});
+  await button('進行中').click();
+  await label('目前沒有「進行中」的任務卡。').waitFor();
+  await categories.selectOption({label:'全部類別'});
+  await label('城市散步').waitFor();
   await button('待決定').click();
   await label('城市散步').waitFor({state:'hidden'});
   await label('海岸圖鑑').waitFor();
@@ -120,7 +140,32 @@ async function check(browser,width){
   await dialog.waitFor({state:'hidden'});
   await button('總覽').click();
   await label('海岸圖鑑').waitFor();
-  assert.deepEqual(new Set(await page.evaluate(()=>window.calls)),new Set(Object.keys(fixtures)));
+  const edit=button('更改「海岸圖鑑」的類別');
+  await edit.click();
+  const form=dialog.getByRole('form',{name:'更改專案類別'});
+  await form.getByRole('combobox').selectOption({label:'自訂類別…'});
+  await form.getByRole('textbox').fill('野外實習');
+  await page.evaluate(()=>{window.rejectSave=true;});
+  await button('儲存類別').click();
+  await form.getByRole('alert').waitFor();
+  await page.evaluate(()=>{window.rejectSave=false;});
+  await button('儲存類別').click();
+  await dialog.getByRole('region',{name:'野外實習',exact:true}).waitFor();
+  await button('返回對話').click();
+  await button('專案').click();
+  await dialog.getByRole('region',{name:'野外實習',exact:true}).waitFor();
+  await dialog.getByRole('searchbox').fill('野外');
+  await label('城市散步').waitFor({state:'hidden'});
+  await edit.click();
+  await form.getByRole('combobox').selectOption({label:'未設類別'});
+  await button('儲存類別').click();
+  await dialog.getByRole('region',{name:'未設類別',exact:true}).waitFor();
+  await page.screenshot({path:join(output,'projects-'+name+'-'+width+'.png')});
+  await button('返回對話').click();
+  await button('總覽').click();
+  await dialog.getByRole('region',{name:'未設類別',exact:true}).waitFor();
+  assert.deepEqual(new Set(await page.evaluate(()=>window.calls)),new Set([...Object.keys(fixtures),
+    'PUT /project-category','GET /conversation-projects?offset=0']));
   assert.deepEqual(errors,[]);
   console.log(JSON.stringify({name,width,...stats}));
   await page.close();

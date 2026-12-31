@@ -2292,8 +2292,8 @@ function conversationGroups(items, query){
   for(const row of items){
     const title=row.title||'未命名對話';
     const project=row.project||'未分類';
-    if(search&&![title,project,row.summary,row.legacyLabel].some(text=>text?.toLocaleLowerCase().includes(search)))continue;
-    if(!groups.has(row.group))groups.set(row.group,{id:row.group,project,rows:[]});
+    if(search&&![title,project,row.summary,row.legacyLabel,row.category||'未設類別'].some(text=>text?.toLocaleLowerCase().includes(search)))continue;
+    if(!groups.has(row.group))groups.set(row.group,{id:row.group,project,category:row.category,category_key:row.category_key,rows:[]});
     groups.get(row.group).rows.push({...row,title});
   }
   return [...groups.values()].sort((left,right)=>Number(left.id===null)-Number(right.id===null));
@@ -2305,7 +2305,94 @@ const overviewHeading={margin:0,fontSize:'18px',fontWeight:600};
 const overviewMeta={...muted,fontSize:'14px'};
 const overviewTabs={all:'全部',decision:'待決定',running:'進行中',failed:'未通過',team:'可分工'};
 
-function projectRows(project,filter,visit,busy){
+// A category belongs to a project, independently of its conversations or folder access.
+const suggestedCategories=['AI 與開發','研究與寫作','系統與服務','生活與財務','創作與興趣'];
+const categoryField={...selectStyle,minWidth:0,fontSize:'16px',borderRadius:'8px',boxSizing:'border-box'};
+
+function useCategories(ctx,scope,projects,onSaved){
+  const [filter,setFilter]=useState(null);
+  const [draft,setDraft]=useState(null);
+  const pending=useRef(null);
+  const current=draft?.scope===scope?draft:null;
+  const categories=[...new Set(projects.map(p=>p.category||''))].sort((a,b)=>Number(!a)-Number(!b));
+  const choices=[...new Set([...suggestedCategories,...categories.filter(Boolean)])];
+  const active=filter?.scope===scope&&categories.includes(filter.name)?filter.name:null;
+  const enabled=projects.some(p=>p.category_key);
+  const reset=()=>{setDraft(null);setFilter(null);};
+  const matches=p=>active===null||active===(p.category||'');
+  const picker=enabled&&h('select',{'aria-label':'篩選專案類別',disabled:current?.saving,style:{...categoryField,width:'auto',maxWidth:'55%'},
+    value:active===null?'*':active?'='+active:'',onChange:e=>{
+      const value=e.target.value;
+      setFilter(value==='*'?null:{scope,name:value.slice(1)});setDraft(null);
+    }},
+    h('option',{value:'*'},'全部類別'),
+    ...categories.map(name=>h('option',{key:name,value:name?'='+name:''},name||'未設類別')));
+  const button=p=>p.category_key&&control('更改類別',()=>{
+    setDraft({scope,key:p.category_key,choice:p.category||'',name:''});
+  },{variant:'ghost',disabled:!!current?.saving,'aria-label':'更改「'+p.project+'」的類別',
+    'aria-expanded':current?.key===p.category_key,style:{flexShrink:0,paddingInline:'8px',fontSize:'14px'}});
+  const editor=p=>{
+    if(!current||current.key!==p.category_key)return null;
+    const custom=current.choice===null;
+    const name=custom?current.name.trim():current.choice;
+    const save=async event=>{
+      event.preventDefault();
+      if(pending.current||scope!==caseNoticeScope()||(!name&&custom))return;
+      const body={category_key:current.key,category:name};
+      pending.current=body;
+      setDraft({...current,saving:true,error:false});
+      try{
+        const saved=await ctx.rest('/project-category',{method:'PUT',body});
+        if(scope!==caseNoticeScope())return;
+        if(saved?.category_key!==body.category_key||saved.category!==name.normalize('NFC'))throw Error();
+        onSaved(saved);
+        reset();
+      }catch{
+        if(scope===caseNoticeScope())setDraft({...current,saving:false,error:true});
+      }finally{pending.current=null;}
+    };
+    return h('form',{onSubmit:save,'aria-label':'更改專案類別',style:{marginBlock:'8px 16px'}},
+      h('label',null,'專案類別',h('select',{style:{...categoryField,display:'block',marginTop:'4px'},
+        disabled:current.saving,value:custom?'*':name?'='+name:'',onChange:event=>{
+          const value=event.target.value;
+          setDraft({...current,choice:value==='*'?null:value.slice(1),error:false});
+        }},
+        h('option',{value:''},'未設類別'),
+        ...choices.map(choice=>h('option',{key:choice,value:'='+choice},choice)),
+        h('option',{value:'*'},'自訂類別…'))),
+      custom&&h('label',{style:{display:'block',marginTop:'8px'}},'類別名稱（最多 20 字）',
+        h('input',{autoFocus:true,required:true,maxLength:20,style:categoryField,value:current.name,
+          disabled:current.saving,onChange:e=>setDraft({...current,name:e.target.value,error:false})})),
+      current.error&&h('p',{role:'alert'},'類別未能確認。請檢查名稱或重新開啟專案。'),
+      h('div',{style:actionsRow},control(current.saving?'儲存中…':'儲存類別',undefined,
+        {type:'submit',primary:true,disabled:current.saving||(custom&&!name)||name===(p.category||'')}),
+        control('取消',()=>setDraft(null),{disabled:current.saving,variant:'ghost'})));
+  };
+  function sections(rows,render){
+    if(!enabled)return rows.map(render).filter(Boolean);
+    const sections=new Map();
+    for(const project of rows){
+      if(!matches(project))continue;
+      const row=render(project);
+      if(!row)continue;
+      const name=project.category||'';
+      if(!sections.has(name))sections.set(name,[]);
+      sections.get(name).push(row);
+    }
+    return categories.filter(name=>sections.has(name)).map(name=>{
+      const entries=sections.get(name);
+      return h('section',{key:name,'aria-label':name||'未設類別'},
+        h('div',{style:{...overviewRow,marginTop:'14px',background:'var(--ui-bg-secondary)',padding:'7px 12px',
+          borderRadius:'6px',fontSize:'14px'}},
+          h('strong',{style:wrap},name||'未設類別'),
+          h('span',{style:{...muted,flexShrink:0}},entries.length+' 組')),
+        ...entries);
+    });
+  }
+  return {picker,button,editor,sections,reset,matches};
+}
+
+function projectRows(project,filter,visit,busy,category){
   const counts=project.counts;
   const items=project.items.filter(item=>filter==='all'||(filter==='team'?item.team_available:item.state===filter));
   if(filter!=='all'&&!items.length)return null;
@@ -2319,8 +2406,11 @@ function projectRows(project,filter,visit,busy){
         item.updated_at&&quotaTime(item.updated_at)].filter(Boolean).join(' · '))),
     h('span',{style:{fontSize:'14px',flexShrink:0}},item.team_available?'預覽分工 ›':'看原卡 ›'));
   return h('section',{key:project.group??'',style:{borderBottom:overviewRule,paddingBlock:'12px'},'aria-label':title},
-    h('div',{style:overviewRow},h('h3',{style:{...overviewHeading,...wrap}},title),
-      h('span',{style:{...overviewMeta,flexShrink:0}},counts.conversations+' 段對話')),
+    h('div',{style:overviewRow},
+      h('div',{style:{...overviewRow,flexWrap:'wrap',gap:'2px 12px'}},h('h3',{style:{...overviewHeading,...wrap}},title),
+        h('span',{style:overviewMeta},counts.conversations+' 段對話')),
+      category.button(project)),
+    category.editor(project),
     counts.tasks>0&&h('div',{style:overviewMeta},[
       counts.decision&&counts.decision+' 待決定',counts.running&&counts.running+' 進行中',
       counts.failed&&counts.failed+' 未通過',counts.completed+' / '+counts.tasks+' 張已完成'
@@ -2374,6 +2464,7 @@ function ProjectOverview({ctx,entry}){
   const selected=target?.key===key?target:null;
   const [progress,refresh]=useOverviewRead(ctx,key,open&&!selected,false);
   const [usage,refreshUsage]=useOverviewRead(ctx,key,open&&!selected,true);
+  const category=useCategories(ctx,key,progress?.value?.projects??[],refresh);
   useEffect(()=>{entry.auto=false;},[entry]);
   // Hermes can remount the composer while openSession is resolving. Carry
   // only the destination IDs across that transition, never a card or approval.
@@ -2386,6 +2477,7 @@ function ProjectOverview({ctx,entry}){
   },[entry,key,scope.key]);
   const changeOpen=next=>{
     entry.handoff=null;pending.current=null;setOpening(null);setTarget(null);setProblem(null);setOpen(next);
+    category.reset();
   };
   const visit=async(session,item)=>{
     if(pending.current||!session||key!==caseNoticeScope())return;
@@ -2406,7 +2498,7 @@ function ProjectOverview({ctx,entry}){
     }finally{if(pending.current===request){pending.current=null;setOpening(null);}}
   };
   const data=progress?.value,totals=data?.totals;
-  const rows=data?.projects.map(p=>projectRows(p,filter,visit,opening?.key===key)).filter(Boolean);
+  const rows=category.sections(data?.projects??[],p=>projectRows(p,filter,visit,opening?.key===key,category));
   const description=totals?(totals.decision?'有 '+totals.decision+' 張卡等你決定':'目前沒有待決定的卡')+
     ' · '+totals.running+' 張進行中':null;
   const error=problem?.key===key&&problem;
@@ -2431,7 +2523,8 @@ function ProjectOverview({ctx,entry}){
             (gpu.total_mib/1024).toFixed(1)+' GiB')):h('div',{style:overviewMeta},'目前主機未回報 GPU 使用率。'))),
       h('div',{style:{...overviewRow,marginTop:'20px'}},
         h('h2',{style:overviewHeading},'專案進度'),
-        data&&h('span',{style:overviewMeta},data.projects.length+' 組 · '+new Date(progress.at).toLocaleTimeString('zh-TW')+' 更新')),
+        category.picker),
+      data&&h('div',{style:overviewMeta},'共 '+data.projects.length+' 組 · '+new Date(progress.at).toLocaleTimeString('zh-TW')+' 更新'),
       error&&h('p',{role:'alert'},'無法開啟原對話，請確認工作區。',error.item?.conversation_id&&error.item.conversation_id!==error.item.session_id&&
         control('開啟接續對話',()=>visit(error.item.conversation_id))),
       progress?.error?h('p',{role:'alert'},'專案暫時讀取失敗。',control('重試',refresh)):
@@ -2481,6 +2574,7 @@ function ConversationProjects({ctx}){
     setOpen(value);
     setEditing(null);
     setError(null);
+    category.reset();
     if(value){setData(null);setQuery('');setCollapsed([]);}
   }
 
@@ -2533,7 +2627,14 @@ function ConversationProjects({ctx}){
 
   const legacyOnly=row=>visible?.project_schema!==2&&row.source==='hermes';
   const activeProject=visible?.focused;
-  const groups=conversationGroups(visible?.items??[],query);
+  const loadedGroups=conversationGroups(visible?.items??[],query);
+  const category=useCategories(ctx,caseNoticeScope(),[...(visible?.items??[]),...(visible?.projects??[])],saved=>{
+    const update=row=>row?.category_key===saved.category_key?{...row,category:saved.category}:row;
+    setData(value=>value?.key!==scope.key?value:{...value,items:value.items.map(update),
+      projects:value.projects?.map(update),focused:update(value.focused)});
+    setQuery('');
+  });
+  const groups=loadedGroups.filter(category.matches);
   const projects=new Map((visible?.projects??[]).map(folder=>[folder.group,folder.project]));
   for(const group of conversationGroups(visible?.items??[],'')){
     if(group.id!==null&&!projects.has(group.id))projects.set(group.id,group.project);
@@ -2565,14 +2666,20 @@ function ConversationProjects({ctx}){
       !visible&&control('重試',()=>{setError(null);setReload(value=>value+1);},{variant:'ghost'})),
     !visible&&!message&&h('p',{role:'status',style:box},'正在載入專案對話…'),
     visible&&visible.project_schema!==2&&!visible.owners&&h('p',{role:'status',style:box},'目前使用保存的 Wisp 分類。Hermes 專案清單暫時無法讀取。'),
-    visible&&h('div',{style:box},h('label',null,'搜尋已載入的對話或專案',
-      h('input',{type:'search',style:inputStyle,value:query,onChange:event=>setQuery(event.target.value)}))),
-    visible&&!groups.length&&h('p',{style:box},query?'找不到符合的已載入對話。':'這個 profile 還沒有對話。'),
-    ...groups.map(group=>{
+    visible&&h('div',{style:{...box,...overviewRow,gap:'8px'}},
+      category.picker,
+      h('input',{type:'search',style:{...inputStyle,minWidth:0,flex:1},value:query,
+        'aria-label':'搜尋已載入的類別、專案或對話',placeholder:'搜尋專案或對話',onChange:event=>setQuery(event.target.value)})),
+    visible&&!groups.length&&h('p',{style:box},query||visible.items.length?'找不到符合的已載入對話。':'這個 profile 還沒有對話。'),
+    ...category.sections(groups,group=>{
       const expanded=Boolean(query)||!collapsed.includes(group.id);
       return h('section',{key:group.id===null?'unfiled':`project:${group.id}`,style:box},
-        h('h3',{style:{margin:0}},control(`${group.project} · ${group.rows.length}`,()=>setCollapsed(value=>
-          expanded?value.concat(group.id):value.filter(id=>id!==group.id)),{'aria-expanded':expanded,disabled:!!query,variant:'ghost'})),
+        h('div',{style:overviewRow},
+          h('h3',{style:{margin:0,minWidth:0}},control(`${group.project} · ${group.rows.length}`,()=>setCollapsed(value=>
+            expanded?value.concat(group.id):value.filter(id=>id!==group.id)),
+            {'aria-expanded':expanded,disabled:!!query,variant:'ghost',style:{...wrap,height:'auto',textAlign:'left'}})),
+          category.button(group)),
+        category.editor(group),
         expanded&&h('ul',{style:{listStyle:'none',padding:0,margin:0}},...group.rows.map(row=>
           h('li',{key:row.key,style:{display:'flex',alignItems:'center',gap:'8px'}},
             h(Button,{onClick:()=>openConversation(row),disabled:busy,variant:'ghost',
@@ -2581,7 +2688,7 @@ function ConversationProjects({ctx}){
               h('span',null,row.title),
               row.summary&&h('small',{style:{...muted,whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}},row.summary)),
             row.legacyLabel&&h('small',{style:{...muted,...wrap}},`舊標籤 ${row.legacyLabel}`),
-            control(legacyOnly(row)?'舊標籤':'分類',()=>edit(row),{disabled:busy,variant:'ghost',
+            control(legacyOnly(row)?'舊標籤':'移至專案',()=>edit(row),{disabled:busy,variant:'ghost',
               'aria-label':legacyOnly(row)?`編輯 ${row.title} 的舊標籤`:`變更 ${row.title} 的分類`})))));
     }),
     visible?.next_offset!=null&&h('div',{style:box},control('載入更多對話',loadMore,{disabled:busy})));

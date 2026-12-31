@@ -2,6 +2,7 @@
 
 from contextlib import closing, contextmanager
 from hashlib import sha256
+import json
 import os
 import re
 import time
@@ -13,6 +14,7 @@ import unicodedata
 from fastapi import HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import memories
 from .conversation_progress import LatestTasks, task_rows
 from .workspace_names import sensitive_component
 
@@ -141,6 +143,85 @@ def materialize(store, rows):
                     conn.execute('DELETE FROM conversation_project_reservations WHERE session=?', (sid,))
 
 
+# Suggestions are display defaults only. Never create a project or open a folder
+# based on its name. An explicit empty override takes precedence over a default.
+_DEFAULT_CATEGORIES = {
+    alias: category
+    for category, aliases in {
+        'AI 與開發': 'wisp agentworkspace agentplaybook tsaiiann 知影注音',
+        '研究與寫作': 'notes slides latexworkspace knowledgehub',
+        '系統與服務': 'selfhostmodels selfhostservers apiquotabroker htmlpreview momonong',
+        '生活與財務': 'kaching pixelreceipt pixelreceiptassistant orderflow prizescout',
+        '創作與興趣': 'makerstudio practiceroom highlightcraft pingpongautohighlight repairatlas '
+                  'mk66lab archduel archduelandroid mlueyoutube fuchengplayerssystem ko3anguoonboarding',
+    }.items() for alias in aliases.split()
+}
+
+
+def category_key(group):
+    return sha256(group.encode()).hexdigest() if group else None
+
+
+def categorize(conn, items):
+    overrides = dict(conn.execute('SELECT category_key,category FROM project_categories'))
+    for item in items:
+        key = category_key(item['group'])
+        alias = re.sub(r'[\s_-]+', '', (item['project'] or '').casefold())
+        item['category_key'] = key
+        item['category'] = overrides.get(key, _DEFAULT_CATEGORIES.get(alias, '')) if key else ''
+    return items
+
+
+def named_projects(conn):
+    labels = conn.execute('SELECT DISTINCT p.label,c.group_id FROM conversation_projects p '
+                          'LEFT JOIN conversation_project_choices c ON c.session=p.session '
+                          'WHERE p.label IS NOT NULL UNION SELECT label,group_id '
+                          'FROM conversation_project_reservations WHERE label IS NOT NULL')
+    folders = {}
+    for label, group in labels:
+        folders.setdefault(group or label.casefold(), label)
+    return folders
+
+
+def known_project(store, key):
+    # Resolve in this profile only. Never treat a digest (or a stale override)
+    # as proof of ownership. Skip brief generation and lazy session materialization.
+    with store.connection(immediate=False) as conn:
+        if any(category_key(group) == key for group in named_projects(conn)):
+            return True
+    with session_db(store) as db:
+        offset = 0
+        while True:
+            rows = [] if db is None else db.list_sessions_rich(
+                include_archived=True, compact_rows=True, exclude_sources=['cron'],
+                order_by_last_active=True, limit=100, offset=offset)
+            native = native_directory(store, rows)
+            if any(category_key(group) == key for group in native[1]):
+                return True
+            ids = list(dict.fromkeys(sid for row in rows for sid in lineage(row)))
+            repos = {}
+            with store.connection(immediate=False) as conn:
+                for sid, path in conn.execute(
+                    "SELECT session, json_extract(body,'$.repo') FROM tasks "
+                    "WHERE session IN (SELECT value FROM json_each(?)) "
+                    "ORDER BY coalesce(json_extract(body,'$.updated_at'),0) DESC, rowid DESC", (json.dumps(ids),)
+                ):
+                    if path:
+                        repos.setdefault(sid, path)
+                entries = project_entries(conn, rows, ids, native, repos, include_pending=True)
+            if any(entry['category_key'] == key for entry in entries):
+                return True
+            if len(rows) < 100:
+                return False
+            offset += len(rows)
+
+
+class ProjectCategory(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    category_key: str = Field(pattern='^[0-9a-f]{64}$')
+    category: str = Field(max_length=MAX_LABEL)
+
+
 def project_entries(conn, rows, ids, native, repos, *, include_pending=False):
     """Resolve conversation ownership independently of message excerpts and task hints."""
     owners, folders = native
@@ -186,7 +267,7 @@ def project_entries(conn, rows, ids, native, repos, *, include_pending=False):
         group = choices[key] if key in choices else native_group or (label.casefold() if label else None)
         entries.append({'id': row['id'], 'key': key, 'title': (row.get('title') or '').strip()[:240],
                         'project': label, 'group': group, 'source': source, 'legacyLabel': legacy, 'project_schema': 2})
-    return entries
+    return categorize(conn, entries)
 
 
 def describe(store, rows, native=None):
@@ -332,21 +413,39 @@ def mount(router, get_store):
             items = describe(store, combined, native)
             # Manually named projects remain reachable even if their chats are on a later page.
             with store.connection(immediate=False) as conn:
-                labels = conn.execute('SELECT DISTINCT p.label,c.group_id FROM conversation_projects p '
-                                      'LEFT JOIN conversation_project_choices c ON c.session=p.session '
-                                      'WHERE p.label IS NOT NULL UNION SELECT label,group_id '
-                                      'FROM conversation_project_reservations WHERE label IS NOT NULL').fetchall()
-            folders = dict(native[1])
-            for label, group in labels:
-                folders.setdefault(group or label.casefold(), label)
-            for item in items:
-                if item['group'] is not None:
-                    folders[item['group']] = item['project']
-            return {'projects': [{'group':g, 'project':label} for g, label in folders.items()],
+                folders = dict(native[1])
+                for group, label in named_projects(conn).items():
+                    folders.setdefault(group, label)
+                for item in items:
+                    if item['group'] is not None:
+                        folders[item['group']] = item['project']
+                directory = categorize(conn, [{'group':g, 'project':label} for g, label in folders.items()])
+            return {'projects': directory,
                     'project_schema': 2, 'items': items[:len(page)], 'focused': items[-1] if current is not None else None,
                     'next_offset': offset + limit if len(rows) > limit else None}
         except (sqlite3.Error, OSError, ValueError):
             raise HTTPException(503, 'CONVERSATION_STORE_UNAVAILABLE') from None
+
+    @router.put('/project-category')
+    def set_category(body: ProjectCategory):
+        try:
+            category = project_label(body.category) if body.category else ''
+            if (len(category) > 20 or sensitive_component(category) or '@' in category or ':' in category or
+                    len(body.category.splitlines()) > 1 or category in ('全部類別', '未設類別')):
+                raise ValueError('PROJECT_CATEGORY_INVALID')
+            memories.reject_sensitive(category)
+        except ValueError:
+            raise HTTPException(422, 'PROJECT_CATEGORY_INVALID') from None
+        try:
+            store = get_store()
+            if not known_project(store, body.category_key):
+                raise HTTPException(404, 'PROJECT_NOT_FOUND')
+            with store.connection() as conn:
+                conn.execute('INSERT INTO project_categories VALUES (?,?) ON CONFLICT(category_key) '
+                             'DO UPDATE SET category=excluded.category', (body.category_key, category))
+            return {'category_key': body.category_key, 'category': category}
+        except CARD_READ_ERRORS:
+            raise HTTPException(503, 'PROJECT_CATEGORY_UNAVAILABLE') from None
 
     @router.put('/conversation-projects')
     def assign_project(body: Assignment):

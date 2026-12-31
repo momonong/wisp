@@ -208,6 +208,7 @@ def overview(store):
         sid = entry['id']
         if group not in groups:
             groups[group] = {'group': group, 'project': label, 'session_id': sid,
+                             'category_key': entry['category_key'], 'category': entry['category'],
                              'title': _heading(entry['title'], '對話'), 'counts': _counts(), 'items': []}
         project = groups[group]
         counts = project['counts']
