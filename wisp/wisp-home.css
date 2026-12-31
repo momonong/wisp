@@ -182,12 +182,20 @@ body.wisp-in-chat section[aria-label="目標確認"] summary {padding-block:4px}
 }
 #wisp-home .wisp-project-folder button::before {display:none}
 #wisp-home .wisp-project-folder .wisp-icon {color:var(--w-muted)}
-@media (min-width:601px) {
-  #wisp-home .wisp-project-list .wisp-project-folder .wisp-project-caption {
-    grid-template-columns:minmax(0,1fr) minmax(0,30%); align-items:center; gap:14px;
-  }
-  #wisp-home .wisp-project-list .wisp-project-folder .wisp-project-summary {text-align:end}
+#wisp-home .wisp-project-section > :is(h2,h3) {margin:0; font-size:15px}
+#wisp-home .wisp-section-toggle {
+  grid-template-columns:18px minmax(0,1fr) auto; gap:10px; min-height:46px;
+  padding:8px 10px; color:var(--w-signal);
 }
+#wisp-home .wisp-section-toggle::before, #wisp-home .wisp-section-toggle::after {display:none}
+#wisp-home .wisp-section-toggle strong {font-weight:650; overflow-wrap:anywhere}
+#wisp-home .wisp-section-toggle span {color:var(--w-muted); font-size:14px; font-variant-numeric:tabular-nums}
+#wisp-home .wisp-section-toggle[aria-expanded=true] .wisp-icon {transform:rotate(90deg)}
+#wisp-home .wisp-project-section .wisp-project-folder {border:0}
+#wisp-home .wisp-project-section .wisp-project-folder button {
+  min-height:46px; padding-block:8px; padding-inline-start:38px;
+}
+#wisp-home .wisp-project-list .wisp-project-section:has([aria-expanded=true]) {padding-block-end:8px}
 #wisp-home .wisp-project-caption {display:grid; gap:2px; min-width:0}
 #wisp-home .wisp-task-title, #wisp-home .wisp-project-caption > span {
   white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
@@ -208,6 +216,10 @@ body.wisp-in-chat section[aria-label="目標確認"] summary {padding-block:4px}
 #wisp-home .wisp-project-workspace h2 {font-size:15px; margin:0; font-weight:650}
 #wisp-home .wisp-project-filters {display:flex; gap:10px; margin-bottom:12px}
 #wisp-home .wisp-project-filters label {position:relative; min-width:0}
+#wisp-home [data-toggle-sections] {
+  flex:none; padding-inline:8px; color:var(--w-muted); font-size:14px; border-radius:8px;
+}
+#wisp-home [data-toggle-sections]:hover {color:var(--w-ink); background:var(--w-hover)}
 #wisp-home .wisp-category {max-width:42%}
 #wisp-home .wisp-category:has(select[hidden]) {display:none}
 #wisp-home .wisp-search {flex:1}
@@ -238,12 +250,14 @@ body.wisp-in-chat section[aria-label="目標確認"] summary {padding-block:4px}
   #wisp-home .wisp-project-tools {width:100%; justify-content:flex-end}
   #wisp-home .wisp-project-tools :is([data-archived-chats],[data-folders]) {margin-inline-end:auto; padding-inline-start:0}
   #wisp-home .wisp-project-filters :is(input,select) {font-size:14px}
-  #wisp-home .wisp-project-folder button {padding-inline:4px}
+  #wisp-home .wisp-project-folder button, #wisp-home .wisp-section-toggle {padding-inline:4px}
+  #wisp-home .wisp-project-list .wisp-project-section .wisp-project-folder button {padding-inline-start:24px}
 }
 @media (max-width:440px) {
   #wisp-home button[data-enter] {padding-inline:8px}
   #wisp-home button[data-settings] {width:44px}
   #wisp-home button[data-settings] span {display:none}
+  #wisp-home [data-toggle-sections] {padding-inline:2px; font-size:13px}
   #wisp-home .wisp-project-tools button {font-size:13px; gap:4px; padding-inline:4px}
   #wisp-home .wisp-project-tools button[data-new-chat] {padding-inline:8px}
   #wisp-home .wisp-project-tools .wisp-icon {width:16px}
@@ -316,10 +330,12 @@ body.wisp-in-chat section[aria-label="目標確認"] summary {padding-block:4px}
   #wisp-home [data-project-rail]:not([hidden]) {display:block; border-right:1px solid var(--w-rule); padding-right:16px}
   #wisp-home [data-project-rail] h2 {line-height:44px; color:var(--w-muted); font-weight:500}
   #wisp-home [data-project-rail] li {border:none}
-  #wisp-home [data-project-rail] li button {
-    grid-template-columns:18px minmax(0,1fr); gap:10px; padding:10px;
-    font-size:15px; min-height:46px; border-radius:8px;
+  #wisp-home [data-project-rail] .wisp-project-folder button {
+    grid-template-columns:18px minmax(0,1fr); gap:8px; padding:8px 6px;
+    font-size:15px; min-height:44px; border-radius:6px;
   }
+  #wisp-home [data-project-rail] .wisp-section-toggle {padding-inline:4px; gap:6px; font-size:14px}
+  #wisp-home [data-project-rail] .wisp-project-section + .wisp-project-section {border-top:1px solid var(--w-rule)}
   #wisp-home [data-project-rail] [aria-current] {background:var(--w-hover); color:var(--w-signal)}
   #wisp-home [data-project-rail] [aria-current] .wisp-icon {color:currentColor}
   #wisp-home [data-review] {grid-column:3}
