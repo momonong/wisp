@@ -28,6 +28,11 @@ function render() {
   const home = document.createElement('main')
   home.id = 'wisp-home'
   home.setAttribute('lang', 'zh-Hant')
+  // Only static paths from this shell are interpolated. User labels stay in textContent.
+  const icon = path => `<svg class="wisp-icon" viewBox="0 0 24 24" width="18" height="18" fill="none"
+    stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"
+    aria-hidden="true"><path d="${path}"/></svg>`
+  const folderPath = 'M3 7V6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z'
   home.innerHTML = `<div class="wisp-inner">
     <header class="wisp-monitor">
       <div class="wisp-screen">
@@ -39,26 +44,28 @@ function render() {
       </div>
     </header>
     <section>
-      <div class="wisp-heading"><h1 tabindex="-1">專案</h1>
+      <div class="wisp-heading"><h1 tabindex="-1" class="wisp-sr-only">專案</h1>
         <div class="wisp-home-actions">
-          <button type="button" data-enter>進入對話</button>
-          <button type="button" data-settings>設定</button>
+          <button type="button" data-enter>${icon('M20 14a4 4 0 0 1-4 4H9l-5 3V7a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4Z M8 9h8 M8 13h5')}進入對話</button>
+          <button type="button" data-settings aria-label="設定" title="設定">${icon('M9.5 3 10 1.8h4l.5 1.2.6 1.8 2.2 1.3 2.4-.4 2 3.5-1.7 2v2l1.7 2-2 3.5-2.4-.4-2.2 1.3-.6 2.6h-5l-.6-2.6-2.2-1.3-2.4.4-2-3.5 1.7-2v-2l-1.7-2 2-3.5 2.4.4 2.2-1.3Z M15.6 12a3.6 3.6 0 1 1-7.2 0 3.6 3.6 0 0 1 7.2 0Z')}<span>設定</span></button>
         </div>
       </div>
-      <nav aria-label="Wisp 首頁" class="wisp-home-nav">
-        <button type="button" data-view="projects" aria-pressed="true">專案</button>
-        <button type="button" data-view="tasks" aria-pressed="false">我的任務</button>
-        <details data-case-notices hidden><summary><span role="status"></span></summary>
-          <ul aria-label="案件待辦"></ul></details>
-      </nav>
+      <div class="wisp-toolbar">
+        <nav aria-label="Wisp 首頁" class="wisp-home-nav">
+          <button type="button" data-view="projects" aria-pressed="true">專案</button>
+          <button type="button" data-view="tasks" aria-pressed="false">我的任務</button>
+          <details data-case-notices hidden><summary><span role="status"></span></summary>
+            <ul aria-label="案件待辦"></ul></details>
+        </nav>
+        <div class="wisp-project-tools">
+          <button type="button" data-folders hidden>${icon('M20 12H4m7-7-7 7 7 7')}返回專案列表</button>
+          <button type="button" data-archived-chats aria-pressed="false">${icon('M3 4h18v4H3Z M5 8v12h14V8 M10 12h4')}<span>已封存對話</span></button>
+          <button type="button" data-new-project>${icon(folderPath + ' M12 10v7 M8.5 13.5h7')}新增專案對話</button>
+          <button type="button" data-new-chat>${icon('M5 12h14 M12 5v14')}新對話</button>
+        </div>
+      </div>
       <p data-home-error role="alert" hidden></p>
       <div data-projects>
-        <div class="wisp-catalogue-meta">
-          <button type="button" data-folders hidden>返回專案列表</button>
-          <button type="button" data-archived-chats aria-pressed="false">已封存對話</button>
-          <button type="button" data-new-chat>新對話</button>
-          <button type="button" data-new-project>新增專案對話</button>
-        </div>
         <form data-project-form hidden>
           <label>專案名稱 <input name="project" maxlength="80" required></label>
           <button type="submit">建立對話</button>
@@ -71,8 +78,14 @@ function render() {
           </aside>
           <div class="wisp-conversations">
             <div class="wisp-project-filters">
-              <select aria-label="篩選專案類別" hidden></select>
-              <input type="search" aria-label="搜尋已載入的類別、專案和對話" placeholder="搜尋類別、專案或對話" autocomplete="off">
+              <label class="wisp-category">
+                <select aria-label="篩選專案類別" hidden></select>
+                ${icon('m6 9 6 6 6-6')}
+              </label>
+              <label class="wisp-search">
+                ${icon('M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0Z M15 15l6 6')}
+                <input type="search" aria-label="搜尋已載入的類別、專案和對話" placeholder="搜尋類別、專案或對話" autocomplete="off">
+              </label>
             </div>
             <p role="status" aria-live="polite"></p>
             <ul class="wisp-project-list" aria-label="專案資料夾"></ul>
@@ -120,10 +133,11 @@ function render() {
   let lastReview = null
   let previewFirst = false
   const homeError = home.querySelector('[data-home-error]')
-  const foldersButton = projectPanel.querySelector('[data-folders]')
-  const archivedChats = projectPanel.querySelector('[data-archived-chats]')
-  const newChat = projectPanel.querySelector('[data-new-chat]')
-  const newProject = projectPanel.querySelector('[data-new-project]')
+  const projectTools = home.querySelector('.wisp-project-tools')
+  const foldersButton = projectTools.querySelector('[data-folders]')
+  const archivedChats = projectTools.querySelector('[data-archived-chats]')
+  const newChat = projectTools.querySelector('[data-new-chat]')
+  const newProject = projectTools.querySelector('[data-new-project]')
   const form = projectPanel.querySelector('form')
   const more = projectPanel.querySelector('[data-more]')
   const retry = projectPanel.querySelector('[data-retry]')
@@ -269,6 +283,12 @@ function render() {
     if (insideNotices) (pending.length ? notices.querySelector('summary') : launch).focus({preventScroll:true})
   }
 
+  function setHeading(name, isTab) {
+    // The selected tab already names the top-level page. Keep its focus target for screen readers.
+    heading.textContent = name
+    heading.classList.toggle('wisp-sr-only', isTab)
+  }
+
   function renderList() {
     const archivedCount = catalogue.filter(task => task.archived).length
     const current = catalogue.filter(task => Boolean(task.archived) === archivedView)
@@ -285,7 +305,7 @@ function render() {
     if (archivedView) archive.textContent = '返回未封存任務'
     else archive.replaceChildren(prefix, '已封存 ' + archivedCount)
     archive.setAttribute('aria-expanded', String(archivedView))
-    if (view === 'tasks') heading.textContent = archivedView ? '已封存任務' : '我的任務'
+    if (view === 'tasks') setHeading(archivedView ? '已封存任務' : '我的任務', !archivedView)
     status.textContent = visible.length ? visible.length + (pendingOnly ? ' 張待處理' : ' 張任務卡') : '尚無未封存任務，可從對話開始交辦。'
     list.replaceChildren(...visible.map(task => cardRow(task)))
   }
@@ -320,6 +340,7 @@ function render() {
     row.className = isFolder ? 'wisp-project-folder' : 'wisp-project-chat'
     action.type = 'button'
     action.onclick = onClick
+    if (isFolder) action.insertAdjacentHTML('afterbegin', icon(folderPath))
     action.append(caption)
     row.append(action)
     return row
@@ -356,7 +377,8 @@ function render() {
   review.querySelector('[data-resume]').onclick = () => openConversation(selected)
   categoryFilter.onchange = renderProjects
   search.oninput = renderProjects
-  projectPanel.addEventListener('keydown', event => {
+  home.addEventListener('keydown', event => {
+    if (view !== 'projects') return
     if (event.key === 'Escape' && !review.hidden && event.target !== search) closeReview(true)
     if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey &&
         !event.target.closest('input,select,textarea,[contenteditable]')) {
@@ -579,10 +601,10 @@ function render() {
 
   function renderProjects() {
     if (view !== 'projects') return
-    heading.textContent = folder?.project || (archivedProjects ? '已封存對話' : '專案')
+    setHeading(folder?.project || (archivedProjects ? '已封存對話' : '專案'), !folder && !archivedProjects)
     foldersButton.hidden = !folder
     archivedChats.hidden = Boolean(folder)
-    archivedChats.textContent = archivedProjects ? '返回未封存對話' : '已封存對話'
+    archivedChats.querySelector('span').textContent = archivedProjects ? '返回未封存對話' : '已封存對話'
     archivedChats.setAttribute('aria-pressed', String(archivedProjects))
     newChat.hidden = archivedProjects
     newProject.hidden = archivedProjects || Boolean(folder)
@@ -778,14 +800,14 @@ function render() {
     controls.hidden = true
     workbench.inert = true
     home.hidden = false
-    projectPanel.hidden = view !== 'projects'
+    projectPanel.hidden = projectTools.hidden = view !== 'projects'
     taskPanel.hidden = view !== 'tasks'
     for (const button of home.querySelectorAll('[data-view]'))
       button.setAttribute('aria-pressed', String(button.dataset.view === view))
     setError()
     if (view === 'projects') projectBridgeChanged()
     else {
-      heading.textContent = archivedView ? '已封存任務' : '我的任務'
+      setHeading(archivedView ? '已封存任務' : '我的任務', !archivedView)
       loadTasks()
     }
     if (focus) heading.focus({preventScroll:true})
