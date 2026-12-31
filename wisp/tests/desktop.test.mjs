@@ -2819,11 +2819,35 @@ test('overview polls only projects, opens the exact owner and never approves a t
   const task=nodes(flow.render()).find(n=>n.props?.fromOverview);
   assert.equal(task.props.sessionId,'owner');
   assert.equal(task.props.taskId,item.objective_id);
+  // A real Hermes session switch replaces the composer and its React state.
+  const remount=()=>driver.mountElement(entries.find(c=>c.id==='project-overview').render());
+  const restored=remount();
+  restored.render();
+  const reopened=restored.render();
+  assert.equal(nodes(reopened).find(n=>n.props?.fromOverview).props.taskId,item.objective_id);
+  nodes(reopened).find(n=>n.type==='dialog-shell').props.onOpenChange(false);
+  const next=remount();
+  next.render();
+  assert(!nodes(next.render()).some(n=>n.props?.fromOverview));
   driver.switchProfile('separate');
   assert(!nodes(flow.render()).some(n=>n.props?.fromOverview));
   assert(!content(flow.render()).includes('檢查清單'));
   await row.props.onClick();
   assert.deepEqual(opened,['owner']);
+});
+
+test('iPad opens the normalized home route but leaves deep links alone',async()=>{
+  for(const [hash,shouldOpen] of [['#/',true],['#/capabilities?tab=plugins',false]]){
+    const driver=await load({openSession:async()=>{}});
+    Object.assign(driver.window.navigator,{platform:'MacIntel',maxTouchPoints:5});
+    driver.window.location.hash=hash;
+    const entries=[],calls=[];
+    driver.api.default.register({register:c=>entries.push(c),rest:async path=>{calls.push(path);}});
+    const flow=driver.mountElement(entries.find(c=>c.id==='project-overview').render());
+    assert.equal(flow.render().props.open,shouldOpen);
+    await flow.flush();
+    assert.equal(calls.length,shouldOpen?2:0);
+  }
 });
 
 test('a rejected stale confirmation requires a new preview before approval',async()=>{
