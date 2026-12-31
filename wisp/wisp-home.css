@@ -189,11 +189,14 @@ body.wisp-in-chat section[aria-label="目標確認"] summary {padding-block:4px}
 #wisp-home :is(.wisp-project-workspace,.wisp-conversations,[data-review]) {min-width:0}
 #wisp-home .wisp-project-workspace {display:grid; gap:20px; align-items:start}
 #wisp-home .wisp-project-workspace h2 {font-size:15px; margin:0; font-weight:650}
-#wisp-home .wisp-conversations > input {
-  width:100%; min-height:44px; margin:0 0 12px; background:var(--w-panel); color:var(--w-ink);
-  border:1px solid var(--w-rule); border-radius:10px; font:inherit; padding:8px 14px;
+#wisp-home .wisp-project-filters {display:flex; gap:8px; margin-bottom:12px}
+#wisp-home .wisp-project-filters :is(input,select) {
+  min-width:0; min-height:44px; background:var(--w-panel); color:var(--w-ink);
+  border:1px solid var(--w-rule); border-radius:10px; font:inherit; padding:8px 12px;
 }
-#wisp-home .wisp-conversations > input:focus {outline:2px solid var(--w-focus)}
+#wisp-home .wisp-project-filters input {flex:1}
+#wisp-home .wisp-project-filters select {max-width:42%; text-overflow:ellipsis}
+#wisp-home .wisp-project-filters :focus {outline:2px solid var(--w-focus)}
 #wisp-home .wisp-conversations > [role=status]:not(:empty) {margin-bottom:10px; font-size:14px}
 #wisp-home .wisp-project-chat {display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center}
 #wisp-home .wisp-project-chat > button:first-child {grid-template-columns:12px minmax(0,1fr)}

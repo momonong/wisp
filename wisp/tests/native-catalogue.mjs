@@ -70,8 +70,9 @@ try {
         if(archived)return {items:[
           {id:'r6',key:'r6',group:'manual:study',project:'研究',title:'封存的草稿'}
         ],next_offset:null}
-        const projects=[{group:'demo:k',project:'KaChing'},{group:'demo:w',project:'Wisp'},
-          {group:'hermes:lab',project:'工作坊'},{group:'hermes:empty',project:'空的專案'}]
+        const projects=[{group:'demo:k',project:'KaChing',category:'財務'},
+          {group:'demo:w',project:'Wisp',category:'工具'},
+          {group:'hermes:lab',project:'工作坊',category:'工具'},{group:'hermes:empty',project:'空的專案'}]
         if(offset===0)return {projects,items:[
           {id:'r4',key:'r4',group:'hermes:lab',project:'工作坊',title:'安排器材借用',summary:'核對可借用時段並保存聯絡紀錄'},
           {id:'k1',key:'k1',group:'demo:k',project:'KaChing',title:'手機首頁優先顯示持股',summary:'解鎖時更新庫存，個股保留持有理由。'},
@@ -100,6 +101,24 @@ try {
   assert.equal(await home.getByRole('list',{name:'任務卡'}).count(),0)
   assert.equal(await home.getByRole('textbox',{name:'專案名稱'}).count(),0)
   const search=home.getByRole('searchbox')
+  const categories=home.getByRole('combobox',{name:'篩選專案類別'})
+  assert.equal(await folders.getByText('工具',{exact:true}).count(),2)
+  await categories.selectOption({label:'未設類別'})
+  assert.equal(await folders.getByRole('button').count(),2)
+  await categories.selectOption({label:'工具'})
+  assert.equal(await folders.getByRole('button').count(),2)
+  await search.fill('庫存')
+  assert.equal(await folders.getByRole('button').count(),0)
+  await search.fill('工具')
+  await folders.getByRole('button',{name:'工作坊'}).click()
+  assert.equal(await search.inputValue(),'')
+  assert.equal(await categories.count(),0)
+  await home.getByRole('button',{name:'返回專案列表'}).click()
+  assert.equal(await categories.inputValue(),'工具')
+  await categories.selectOption({label:'全部類別'})
+  await search.fill('財務')
+  assert.equal(await folders.getByRole('button').count(),1)
+  await folders.getByRole('button',{name:'KaChing'}).waitFor()
   await search.fill('聯絡紀錄')
   assert.equal(await folders.getByRole('button').count(),1)
   await folders.getByRole('button',{name:'工作坊'}).click()
@@ -178,6 +197,8 @@ try {
   await page.locator('#wisp-controls > button:first-child').click()
   await home.getByRole('button',{name:'返回專案列表'}).click()
   await home.getByRole('button',{name:'已封存對話',exact:true}).click()
+  await folders.getByRole('button',{name:'研究'}).waitFor()
+  assert.equal(await categories.count(),0)
   await folders.getByRole('button',{name:'研究'}).click()
   await home.getByRole('button',{name:'封存的草稿',exact:true}).waitFor()
   assert.equal(await review.count(),0)
@@ -215,6 +236,8 @@ try {
     await folders.getByRole('button',{name:'工作坊'}).waitFor()
     assert(await home.evaluate(el=>el.scrollWidth<=el.clientWidth))
     assert(await folders.locator('button').evaluateAll(nodes=>nodes.every(el=>el.getBoundingClientRect().height>=44)))
+    assert(await categories.evaluate(el=>el.getBoundingClientRect().height>=44))
+    if (output) await page.screenshot({path:output+'/project-categories-'+width+'.png'})
     await folders.getByRole('button',{name:'KaChing'}).click()
     if (width<1000) await home.getByRole('button',{name:'檢閱「手機首頁優先顯示持股」'}).click()
     await review.getByText('持股與當日買進分開顯示').waitFor()
@@ -253,7 +276,7 @@ try {
   await home.getByText(/尚無未封存任務/).waitFor()
   assert.equal(await filter.count(),0)
   assert.deepEqual(errors,[])
-  console.log('Native home OK: projects, search, session review, profile switch, stale responses, summary, paging, same-folder return, existing and new project creation, archived chats, settings, task filters, cases, task archive, empty state, six viewport sizes.')
+  console.log('Native home OK: projects, category filtering, search, session review, profile switch, stale responses, summary, paging, same-folder return, existing and new project creation, archived chats, settings, task filters, cases, task archive, empty state, six viewport sizes.')
 } finally {
   await browser.close()
 }

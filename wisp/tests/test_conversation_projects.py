@@ -77,6 +77,49 @@ class ConversationProjectsTests(unittest.TestCase):
         self.assertEqual(len(first['items']) + len(following['items']), 3)
         self.assertIsNone(following['next_offset'])
 
+    def test_category_follows_the_project_across_sessions_views_and_reopens(self):
+        from wisp_test_core.store import Store
+        first = self.list(focused='chat-root')
+        active = first['focused']
+        key = active['category_key']
+        self.assertRegex(key, r'^[a-f0-9]{64}$')
+        self.assertEqual(active['category'], 'AI 與開發')
+        self.assertIsNone(next(i for i in first['items'] if i['id'] == 'chat-alone')['category_key'])
+        self.assertNotIn('/fixture', json.dumps(first))
+        updated = self.client.put('/project-category', json={'category_key': key, 'category': '  個人工具  '})
+        self.assertEqual(updated.json(), {'category_key': key, 'category': '個人工具'})
+        self.assertIn('no-store', updated.headers['cache-control'])
+        self.store = Store(self.store.root)
+        assigned = self.assign('chat-old', 'named', label='Wisp', select=True).json()
+        self.assertEqual((assigned['category_key'], assigned['category']), (key, '個人工具'))
+        page = self.list(focused='chat-root')
+        group = next(p for p in page['projects'] if p['group'] == 'wisp')
+        self.assertEqual((group['category_key'], group['category']), (key, '個人工具'))
+        self.assertEqual(page['focused']['category'], '個人工具')
+        self.assertEqual([i['category'] for i in page['items'] if i['group'] == 'wisp'], ['個人工具'] * 2)
+        self.assertEqual(self.client.put('/project-category', json={'category_key': key, 'category': ''}).status_code, 200)
+        self.assertEqual(self.list(focused='chat-root')['focused']['category'], '')
+        self.assertEqual(self.assign('chat-old', 'named', label='mAkEr-_ Studio').json()['category'], '創作與興趣')
+        self.assertEqual(self.assign('chat-old', 'named', label='Maker Studio Test').json()['category'], '')
+        with self.store.connection(immediate=False) as conn:
+            self.assertEqual(conn.execute('SELECT * FROM project_categories').fetchall(), [(key, '')])
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM tasks').fetchone()[0], 1)
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM project_sharing').fetchone()[0], 0)
+
+    def test_category_requires_an_existing_local_project_and_plain_name(self):
+        from wisp_test_core.store import Store
+        key = self.list(focused='chat-root')['focused']['category_key']
+        def put(category, target=key):
+            return self.client.put('/project-category', json={'category_key':target, 'category':category})
+        for invalid in (' ', 'a/b', 'a\\b', 'a\nb', '\u202eabc', '../', '.env', 'a@b', 'token=x', '未設類別', '全部類別', 'x'*21, 42):
+            self.assertEqual(put(invalid).status_code, 422)
+        self.assertEqual(put('分類', 'invalid').status_code, 422)
+        self.assertEqual(put('分類', 'f'*64).status_code, 404)
+        with self.store.connection(immediate=False) as conn:
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM project_categories').fetchone()[0], 0)
+        self.store = Store(self.home.parent / 'other-profile/plugin-data/wisp-core')
+        self.assertEqual(put('分類').status_code, 404)
+
     def propose(self, session='chat-root', objective='Verify the new project view'):
         from wisp_test_core.service import Service
         service = Service(self.store.root, launch=lambda _: self.fail('must not launch'))
