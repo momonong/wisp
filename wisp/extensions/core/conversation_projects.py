@@ -141,29 +141,26 @@ def materialize(store, rows):
                     conn.execute('DELETE FROM conversation_project_reservations WHERE session=?', (sid,))
 
 
-def describe(store, rows, native=None):
-    if not rows:
-        return []
-    ids = list(dict.fromkeys(session for row in rows for session in lineage(row)))
-    owners, folders = native if native is not None else native_directory(store, rows)
-    materialize(store, rows)
-    manual, choices, workspace, repos = {}, {}, {}, {}
-    latest = LatestTasks()
-    with store.connection(immediate=False) as conn:
-        has_picker = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
-                                  "AND name='workspace_selection'").fetchone()
-        for start in range(0, len(ids), 500):
-            chunk = ids[start:start + 500]
-            keys = ','.join('?' for _ in chunk)
-            manual.update(conn.execute(f'SELECT session,label FROM conversation_projects WHERE session IN ({keys})', chunk))
-            choices.update(conn.execute(f'SELECT session,group_id FROM conversation_project_choices WHERE session IN ({keys})', chunk))
-            if has_picker:
-                workspace.update(conn.execute("SELECT session,json_extract(body,'$.primary') FROM workspace_selection "
-                                              f'WHERE session IN ({keys})', chunk))
-            for sid, path, at, seq, status, integration, kind, document, review in task_rows(conn, chunk):
-                if path:
-                    repos.setdefault(sid, path)
-                latest.add(sid, at, seq, status, integration, kind, document, review)
+def project_entries(conn, rows, ids, native, repos, *, include_pending=False):
+    """Resolve conversation ownership independently of message excerpts and task hints."""
+    owners, folders = native
+    manual, choices, workspace = {}, {}, {}
+    has_picker = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                              "AND name='workspace_selection'").fetchone()
+    for start in range(0, len(ids), 500):
+        chunk = ids[start:start + 500]
+        keys = ','.join('?' for _ in chunk)
+        manual.update(conn.execute(f'SELECT session,label FROM conversation_projects WHERE session IN ({keys})', chunk))
+        choices.update(conn.execute(f'SELECT session,group_id FROM conversation_project_choices WHERE session IN ({keys})', chunk))
+        if has_picker:
+            workspace.update(conn.execute("SELECT session,json_extract(body,'$.primary') FROM workspace_selection "
+                                          f'WHERE session IN ({keys})', chunk))
+    if include_pending:
+        # The read-only project overview must not consume a reservation.
+        roots = {sid: lineage(row)[0] for row in rows for sid in lineage(row)}
+        for sid, label, group in conn.execute('SELECT session,label,group_id FROM conversation_project_reservations'):
+            if sid in roots:
+                manual[roots[sid]], choices[roots[sid]] = label, group
 
     entries = []
     for row in rows:
@@ -189,6 +186,24 @@ def describe(store, rows, native=None):
         group = choices[key] if key in choices else native_group or (label.casefold() if label else None)
         entries.append({'id': row['id'], 'key': key, 'title': (row.get('title') or '').strip()[:240],
                         'project': label, 'group': group, 'source': source, 'legacyLabel': legacy, 'project_schema': 2})
+    return entries
+
+
+def describe(store, rows, native=None):
+    if not rows:
+        return []
+    ids = list(dict.fromkeys(session for row in rows for session in lineage(row)))
+    if native is None:
+        native = native_directory(store, rows)
+    materialize(store, rows)
+    latest, repos = LatestTasks(), {}
+    with store.connection(immediate=False) as conn:
+        for start in range(0, len(ids), 500):
+            for sid, path, at, seq, status, integration, kind, document, review in task_rows(conn, ids[start:start + 500]):
+                if path:
+                    repos.setdefault(sid, path)
+                latest.add(sid, at, seq, status, integration, kind, document, review)
+        entries = project_entries(conn, rows, ids, native, repos)
     from .conversation_briefs import enrich
     enrich(store, rows, entries, latest_by_session=latest.receipts)
     for row, entry in zip(rows, entries):
