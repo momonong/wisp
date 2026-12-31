@@ -813,6 +813,8 @@ class Service:
         request is in-flight: the provider may finish even if the worker stops.
         """
         def commit(t):
+            until = (t.get('_team_auth') or {}).get('until')
+            require(until is None or time.time() < until, 'TASK_DEADLINE')
             require(t['status'] == 'RUNNING' and time.time() < t['deadline'], 'NOT_RUNNING')
             record = next((r for r in t['requests'] if r['id'] == request_id and r['version'] == version), None)
             require(record is not None and record['status'] == 'reserved', 'REQUEST_NOT_RESERVED')
@@ -1253,6 +1255,8 @@ class Service:
 
     @staticmethod
     def _request_stop(t):
+        if t.get('_team_auth'):
+            t['cancel_requested'] = True
         t['status'] = 'CANCEL_REQUESTED'
         for record in t['requests']:
             if (record.get('retry') or {}).get('status') in ('queued', 'reserved'):

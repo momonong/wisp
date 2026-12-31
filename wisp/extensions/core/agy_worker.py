@@ -5,6 +5,7 @@ folder. Never remove a reservation to retry: <job>.json is also the receipt.
 """
 import argparse
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -195,6 +196,55 @@ def _commit(path, record):
         raise
 
 
+def _proof(record, salt, resume_job):
+    data = json.dumps([record, resume_job], ensure_ascii=False, sort_keys=True,
+                      separators=(',', ':')).encode()
+    return hmac.new(salt.encode(), data, hashlib.sha256).hexdigest()
+
+
+def _read_record(path):
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 128000:
+        raise ValueError
+    return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=_unique,
+                      parse_constant=_invalid_constant)
+
+
+def _publish(path, record):
+    _commit(path, record)
+    if record['slot'] == 'development':
+        path.with_suffix('.ready').unlink(missing_ok=True)
+
+
+def recover_job(packet, *, slot, digest, state_dir, resume_job=None):
+    """Reconcile only the original, locally verified delivery. Never invoke --print."""
+    _validate(packet, slot, digest)
+    if slot != 'development':
+        raise WorkerError('slot_mismatch')
+    try:
+        path = Path(state_dir) / (packet['job'].lower() + '.json')
+        existing = _read_record(path)
+        expected = {k: packet[k] for k in ('job', 'slot', 'account', 'model')}
+        expected.update(digest=digest, status='unknown')
+        pending = existing == expected
+        record = _read_record(path.with_suffix('.ready')) if pending else existing.copy()
+        proof = record.pop('proof')
+        if (not hmac.compare_digest(proof, _proof(record, packet['salt'], resume_job))
+                or record['status'] != 'completed'
+                or any(record[k] != v for k, v in expected.items() if k != 'status')):
+            raise ValueError
+        _, local = _inspect(packet['salt'])
+        if local['account'] != record['account'] or record['model'] not in local['models']:
+            raise ValueError
+        record['proof'] = proof
+        if pending:
+            if _read_record(path) != existing:
+                raise ValueError
+            _publish(path, record)
+        return record
+    except Exception:
+        raise WorkerError('unknown', phase='reconciliation') from None
+
+
 def run_job(packet, *, slot, digest, state_dir, resume_job=None, deadline=None) -> dict:
     if type(packet) is dict:
         packet = packet.copy()
@@ -253,7 +303,11 @@ def run_job(packet, *, slot, digest, state_dir, resume_job=None, deadline=None) 
             raise ValueError
         record.update(result, status='completed')
         phase = 'saving'
-        _commit(path, record)
+        if slot == 'development':
+            # Sign only after validating the CLI response, conversation and current identity.
+            record['proof'] = _proof(record, packet['salt'], resume_job)
+            _reserve(path.with_suffix('.ready'), record)
+        _publish(path, record)
         return record
     except _Diagnostic:
         raise WorkerError('unknown', phase='cli_diagnostic') from None

@@ -13,6 +13,18 @@ _INTEGRATION_OUTCOMES = {
     'ROLLING_BACK': '正在撤回',
     'RECOVERY_REQUIRED': '需核對套回狀態',
 }
+_PLAN_REASONS = {
+    'empty': '沒有列出可執行的步驟',
+    'size': '回覆為空或超出長度限制',
+    'schema': '步驟欄位格式不符',
+    'invalid_json': '回覆格式無法解析',
+    'goal_length': '步驟說明須在同一行且不超過 300 字',
+    'duplicate': '同一個檔案被重複列入',
+    'outside_scope': '包含未授權修改的檔案',
+    'reserved_test': '把獨立驗收用的測試列為實作步驟',
+    'unsafe': '步驟說明未通過內容檢查',
+    'dependency': '無法排出相依順序',
+}
 _STOPPED_REASONS = {
     'TEAM_REGRESSION_REQUIRED': '協作已停止，新增測試無法證明原版缺少這項行為。請檢閱測試。',
     'TEAM_PLAN_INVALID': '規劃已停止，無法在這些檔案內排出可執行步驟。請核對目標。',
@@ -67,6 +79,10 @@ def _stopped_summary(task: dict, team) -> str:
     error = task.get('error')
     if error is None and isinstance(team, dict):
         error = team.get('error')
+    if error == 'TEAM_PLAN_INVALID' and isinstance(team, dict):
+        reason = team.get('plan_error')
+        if isinstance(reason, str) and reason in _PLAN_REASONS:
+            return '規劃已停止，' + _PLAN_REASONS[reason] + '。請核對原卡。'
     if isinstance(error, str) and error in _STOPPED_REASONS:
         return _STOPPED_REASONS[error]
     return '協作已停止，請核對原卡紀錄'

@@ -60,8 +60,13 @@ def _receipts(t, plan, paths, count):
         return [row, record]
 
     receipts = [match(team['planner'], None)]
+    rejected = team.get('plan_errors', [])
+    _require(type(rejected) is list and len(rejected) <= 1)
+    if rejected:
+        # Bind the rejected attempt to the planner slot, keeping old checkpoints readable.
+        receipts[0] = [match(rejected[0], None, 'invalid'), receipts[0]]
     errors = team.get('format_errors', [])
-    _require(type(errors) is list and len(errors) <= t['project_plan'].get('max_repairs', count))
+    _require(type(errors) is list and len(errors) + len(rejected) <= t['project_plan'].get('max_repairs', count))
     retries = {}
     for row in errors:
         index = paths.index(row['paths'][0])

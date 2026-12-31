@@ -56,7 +56,7 @@ def brief(task, part, files, final):
             'public interfaces using specific inputs. Include an assertion that fails on the original '
             'implementation and passes when the goal is met. Do not test the implementation text. '
             'No new imports from nonexistent code, mocks of the subject, skips, command execution, '
-            'overrides or edits to existing tests. Keep the new test small, self-contained and offline.'))
+            'overrides or edits to existing tests. Keep the new test focused, self-contained, offline and under 6000 characters.'))
     return (
         'You are a Wisp coding worker. Work only on your assigned files in this approved development task. '
         'The host executes your typed edit and test tools in an offline private candidate. '

@@ -90,7 +90,7 @@ def preview(service, session, ident, version, *, requested=None, actor='human'):
             'confirmation': confirmation}
 
 
-def approve(service, session, ident, version, confirmation, *, actor='human'):
+def approve(service, session, ident, version, confirmation, *, actor='human', until=None):
     task = service.store.load(ident, session)
     parts = _parts(task, version, actor)
     require(type(confirmation) is dict and confirmation.keys() == {
@@ -113,6 +113,10 @@ def approve(service, session, ident, version, confirmation, *, actor='human'):
     def authorize(current):
         require(_scope(current) == scope and 0 <= time.time()-token['issued'] <= 120, 'TEAM_PREVIEW_CHANGED')
         current['_team_auth'] = {'bindings': bindings, 'salt': token['salt'], 'scope': scope}
+        if until is not None:
+            require(actor == 'delegated-operator' and type(until) in (int, float)
+                    and time.time() < until <= time.time() + 3600, 'TEAM_AUTH_EXPIRED')
+            current['_team_auth']['until'] = until
         current['team'] = dict(version=version, requested=requested, services=permitted,
                                parts=parts, state='started', operator=actor)
         current['route'] = {'executor': 'subscriptions', 'reason': '依剩餘額度分工，合併後由 Wisp 在隔離環境重驗。'}
@@ -127,8 +131,14 @@ def _dispatch(task, job, key, principal, prompt, store, transport):
     packet = dict(job=job, slot='development', model=subscriptions.MODELS[key],
                   account=principal, salt=task['_team_auth']['salt'], prompt=prompt)
     digest = agy_dispatch._digest(packet)
-    result = agy_worker.run_job(packet, slot='development', digest=digest, state_dir=store.root/'agy-jobs',
-                                resume_job=task.get('_resume_job'), deadline=task['deadline'])
+    args = dict(slot='development', digest=digest, state_dir=store.root/'agy-jobs',
+                resume_job=task.get('_resume_job'))
+    try:
+        result = agy_worker.run_job(packet, deadline=min(task['deadline'], task['_team_auth'].get('until', task['deadline'])), **args)
+    except agy_worker.WorkerError as error:
+        if str(error) != 'unknown' or error.phase != 'saving':
+            raise
+        result = agy_worker.recover_job(packet, **args)
     require(result.get('status') == 'completed' and result.get('digest') == digest
             and all(result.get(k) == packet[k] for k in ('account', 'job', 'slot', 'model')),
             'TEAM_RECEIPT_MISMATCH')
@@ -203,8 +213,12 @@ def _send(service, task, role, index, prompt, transport, *, preferred=None, prio
         if key == 'gemini' and prior and prior.get('service') == key:
             dispatch_task = {**task, '_resume_job':prior['job']}
         answer, usage = _dispatch(dispatch_task, job, key, principal, prompt, service.store, transport)
-    except Exception:
+    except Exception as exc:
         service.finish_request(ident, version, job, 'unknown')
+        if isinstance(exc, agy_worker.WorkerError) and exc.phase in {
+                'invocation', 'cli_diagnostic', 'result', 'identity', 'saving', 'reconciliation'}:
+            service.store.update(ident, lambda t: t['team'].update(receipt_issue=exc.phase),
+                                 version=version, event='team-receipt-issue')
         raise ValueError('TEAM_UNCONFIRMED') from None
     service.finish_request(ident, version, job, 'completed', usage=usage)
     service._active(ident, version)
@@ -213,8 +227,36 @@ def _send(service, task, role, index, prompt, transport, *, preferred=None, prio
 
 def _plan(service, task, transport):
     ident, version = task['objective_id'], task['approval_version']
-    answer, job = _send(service, task, 'plan', None, goal_cycle.plan_prompt(task), transport)
-    steps = goal_cycle.parse_plan(task, answer)
+    prior = None
+    while True:
+        prompt = goal_cycle.plan_prompt(task, prior['reason'] if prior else None)
+        answer, job = _send(service, task, 'plan', None, prompt, transport, prior=prior,
+                            preferred=prior['service'] if prior else None)
+        try:
+            steps = goal_cycle.parse_plan(task, answer)
+            break
+        except goal_cycle.PlanError as error:
+            reason = error.reason
+
+        def rejected(t):
+            team = t['team']
+            row = team['planner']
+            require(t['status'] == 'RUNNING' and row['job'] == job, 'TEAM_CANCELLED')
+            request = t['requests'][-1]
+            require(request['id'] == job and request['status'] == 'completed', 'TEAM_UNCONFIRMED')
+            row.update(state='invalid', reason=reason)
+            team['plan_error'] = reason
+            # Preserve a request for each originally approved step, including the test.
+            remaining = t['limits']['max_requests'] - t['requests_used']
+            if (not prior and reason not in ('outside_scope', 'unsafe', 'dependency')
+                    and remaining > len(team['parts']) and _room(t)):
+                team['plan_errors'] = [team.pop('planner')]
+
+        task = service.store.update(ident, rejected, version=version, event='team-plan-rejected')
+        if 'planner' in task['team']:
+            raise ValueError('TEAM_PLAN_INVALID')
+        prior = task['team']['plan_errors'][0]
+
     selected = {s['paths'][0] for s in steps if s['work'] == 'implementation'}
     graph = {p: [dep for dep in deps if dep in selected]
              for p, deps in task['project_plan']['dependencies'].items() if p in selected}
@@ -227,8 +269,12 @@ def _plan(service, task, transport):
     def save(t):
         require(t['status'] == 'RUNNING' and t['team']['planner']['job'] == job, 'TEAM_CANCELLED')
         t['team']['planner']['state'] = 'received'
+        t['team'].pop('plan_error', None)
         t['team'].update(parts=parts, batches=batches)
     return service.store.update(ident, save, version=version, event='team-planned')
+
+
+_RETRY_JSON = 'The preceding answer was invalid JSON. Return one valid JSON object with escaped newlines. '
 
 
 def _request(service, task, index, files, transport):
@@ -255,7 +301,7 @@ def _request(service, task, index, files, transport):
                 t['team']['parts'][index] = part.copy()
             task = service.store.update(ident, invalid, version=version, event='team-invalid-json')
             prior = task['team']['format_errors'][-1]
-            prompt = 'The preceding answer was invalid JSON. Return one valid JSON object with escaped newlines. ' + prompt
+            prompt = _RETRY_JSON + prompt
 
     def collected(current):
         row = current['team']['parts'][index]
@@ -273,13 +319,77 @@ def _request(service, task, index, files, transport):
     return updated
 
 
+def reconcile_work(service, session, ident, version, *, actor):
+    """Confirm the last Gemini delivery of a stopped card, without another model request."""
+    from . import workspace_context
+    error = 'TEAM_UNCONFIRMED'
+    task = service.store.load(ident, session)
+    service._actor(task, actor)
+    team, auth = task['team'], task['_team_auth']
+    require(task['approval_version'] == version == team['version']
+            and task['source']['session_id'] == task['session_id'] == session
+            and task['status'] in ('TERMINATION_UNKNOWN', 'PROCESS_TERMINATED')
+            and task.get('process_status') == 'PROCESS_TERMINATED'
+            and not task.get('cancel_requested') and not task.get('changes')
+            and task.get('project_plan') and team['state'] in ('unknown', 'running')
+            and not team.get('repairs') and _scope(task) == auth['scope'], error)
+    last = task['requests'][-1]
+    index = last['part']
+    require(last['service'] == 'gemini' and last['phase'] == 'work'
+            and last['version'] == version and type(index) is int and 0 <= index < len(team['parts'])
+            and last['status'] in ('inflight', 'unknown', 'completed')
+            and all(r['status'] == 'completed' for r in task['requests'][:-1]), error)
+    require(agy_dispatch._hex(last['id'], 32), error)
+    part = team['parts'][index]
+    require(part['service'] == 'gemini' and part['job'] == last['id']
+            and part['model'] == last['model'] == subscriptions.MODELS['gemini']
+            and part['state'] in ('unknown', 'running'), error)
+    baseline = task['baseline']
+    files = {**baseline, **auth.get('progress', {}).get('changes', {})}
+    final = index == len(team['parts']) - 1
+    prompt = team_tools.brief(task, part, files, final)
+    prior = next((r for r in team.get('format_errors', []) if r['paths'] == part['paths']), None)
+    if prior:
+        prompt = _RETRY_JSON + prompt
+    path = service.store.root / 'agy-jobs'
+    try:
+        principal = agy_worker._read_record(path / (last['id'] + '.json'))['account']
+        require(_binding(auth['salt'], 'gemini', principal) == auth['bindings']['gemini'], error)
+        packet = dict(job=last['id'], slot='development', model=last['model'], account=principal,
+                      salt=auth['salt'], prompt=prompt)
+        receipt = agy_worker.recover_job(packet, slot='development', digest=agy_dispatch._digest(packet),
+                                         state_dir=path, resume_job=prior['job'] if prior and
+                                         prior['service'] == 'gemini' else None)
+    except (agy_worker.WorkerError, ValueError, OSError, KeyError, TypeError):
+        raise ValueError(error) from None
+    commands = [c['id'] for c in task['allowed_commands']] if final else []
+    updated = team_tools.changes(receipt['response'], part, files, commands)
+
+    def confirm(t):
+        require(t == task and workspace_context.read_source(t, list(baseline)) ==
+                (baseline, t['baseline_modes']) and service.candidate_state(t)[0] == baseline, error)
+        record = t['requests'][-1]
+        usage = model_ledger.token_usage(receipt.get('usage'))
+        require('usage' not in record or record['usage'] == usage, error)
+        record.update(status='completed')
+        if usage is not None:
+            record.update(usage=usage)
+        row = t['team']['parts'][index]
+        row.update(state='received', checks=commands, patch=ws.fingerprint({p: updated[p] for p in row['paths']}))
+        team_progress.save_part(t, index, updated)
+        t.update(status='PROCESS_TERMINATED')
+        t['team'].update(state='running', interrupted=True, reconciled=last['id'])
+    service.store.update(ident, confirm, session=session, version=version, event='team-receipt-reconciled')
+
+
 def _targets(task):
     return [p for part in task['team']['parts'] for p in part['paths']]
 
 
 def _room(task):
     team = task['team']
-    return len(team.get('repairs', [])) + len(team.get('format_errors', [])) < task['project_plan']['max_repairs']
+    used = sum(len(team.get(k, [])) for k in ('plan_errors', 'repairs', 'format_errors'))
+    return used < task['project_plan']['max_repairs']
 
 
 
