@@ -1797,6 +1797,24 @@ test('native review sends only a session GET and rejects stale profile or mismat
   assert.equal(calls,3);
 });
 
+test('native fold requests stay on the current profile and reject delayed responses',async()=>{
+  const {api,window,switchProfile}=await load({protocol:'file:',nativeHome:true});
+  const requests=[];
+  api.default.register({register(){},rest:async(path,options)=>{
+    requests.push([path,options?.method,options?.body]);
+    if(requests.length===3)switchProfile('different');
+    return {revision:1,collapsed:['工具']};
+  }});
+  const bridge=window.wispHomeProjects, scope=bridge.scope();
+  const update={revision:0,changes:{工具:true}};
+  assert.equal((await bridge.folds(scope,update)).revision,1);
+  assert.deepEqual((await bridge.folds(scope)).collapsed,['工具']);
+  assert.deepEqual(requests,[['/project-folds','PUT',update],['/project-folds',undefined,undefined]]);
+  await assert.rejects(bridge.folds(scope),/WISP_HOME_PROFILE_CHANGED/);
+  await assert.rejects(bridge.folds(scope,update),/WISP_HOME_PROFILE_CHANGED/);
+  assert.equal(requests.length,3);
+});
+
 test('the native project bridge uses canonical pages and retries the same new chat after an assignment failure',async()=>{
   const opened=[],requests=[],assignments=[],paths=[],settings=[];
   const {api,window,switchProfile}=await load({protocol:'file:',nativeHome:true,

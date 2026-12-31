@@ -5,6 +5,7 @@ import android.net.Uri;
 import org.java_websocket.client.WebSocketClient;
 import org.java_websocket.drafts.Draft_6455;
 import org.java_websocket.handshake.ServerHandshake;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -14,7 +15,9 @@ import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
@@ -45,6 +48,44 @@ final class WorkspaceApi {
 
     JSONObject read(String path) throws Exception {
         return request(path, "GET", null);
+    }
+
+    static final class FoldState {
+        final String workspace;
+        final long revision;
+        final Set<String> collapsed = new HashSet<>();
+        final Set<String> accepted = new HashSet<>();
+
+        FoldState(JSONObject data) throws IOException, org.json.JSONException {
+            workspace = data.getString("workspace");
+            if (!workspace.matches("[0-9a-f]{32}")) throw new IOException("無效的工作區識別碼");
+            Object version = data.opt("revision");
+            if (!(version instanceof Integer || version instanceof Long))
+                throw new IOException("無效的專案偏好版本");
+            revision = ((Number) version).longValue();
+            if (revision < 0) throw new IOException("無效的專案偏好版本");
+            JSONArray values = data.getJSONArray("collapsed");
+            for (int i = 0; i < values.length(); i++) {
+                Object key = values.get(i);
+                if (!(key instanceof String)) throw new IOException("無效的專案類別");
+                collapsed.add((String) key);
+            }
+        }
+    }
+
+    FoldState projectFolds(String workspace, ProjectDirectory.Folds.Change batch) throws Exception {
+        String path = PLUGIN + "project-folds";
+        if (batch == null) return new FoldState(read(path));
+        JSONObject body = new JSONObject()
+                .put("workspace", workspace)
+                .put("revision", batch.revision)
+                .put("changes", new JSONObject(batch.changes));
+        if (batch.initialize) body.put("initialize", true);
+        JSONObject response = request(path, "PUT", body);
+        FoldState state = new FoldState(response);
+        JSONArray accepted = response.getJSONArray("accepted");
+        for (int i = 0; i < accepted.length(); i++) state.accepted.add(accepted.getString(i));
+        return state;
     }
 
     JSONObject assign(String session, String mode, String label, String group, boolean pending)

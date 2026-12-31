@@ -36,6 +36,11 @@ class Store:
             conn.execute('CREATE TABLE IF NOT EXISTS conversation_project_reservations (session TEXT PRIMARY KEY, '
                          'label TEXT, group_id TEXT, created_at REAL NOT NULL)')
             conn.execute('CREATE TABLE IF NOT EXISTS project_categories (category_key TEXT PRIMARY KEY, category TEXT NOT NULL)')
+            conn.execute('CREATE TABLE IF NOT EXISTS project_folds (category TEXT PRIMARY KEY, '
+                         'collapsed INTEGER NOT NULL, revision INTEGER NOT NULL)')
+            # A paired phone can encounter a different profile at the same gateway.
+            conn.execute('CREATE TABLE IF NOT EXISTS project_fold_scope AS '
+                         'SELECT lower(hex(randomblob(16))) AS id')
             conn.execute(conversation_briefs.SCHEMA)
             conn.execute('CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, task TEXT NOT NULL, at REAL NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL)')
             conn.execute('CREATE TABLE IF NOT EXISTS project_sharing (repo TEXT PRIMARY KEY, body TEXT NOT NULL)')

@@ -222,6 +222,42 @@ class ProjectCategory(BaseModel):
     category: str = Field(max_length=MAX_LABEL)
 
 
+class ProjectFolds(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    workspace: str = Field(pattern='^[0-9a-f]{32}$')
+    revision: int = Field(ge=0, le=2**53 - 1)
+    changes: dict[str, bool] = Field(min_length=1, max_length=256)
+    initialize: bool = False
+
+
+def project_folds(conn, update=None):
+    # One transaction and one revision per gesture. Keep explicit expansions so a
+    # delayed retry cannot re-collapse a category that another device opened.
+    workspace, = conn.execute('SELECT id FROM project_fold_scope').fetchone()
+    rows = {name: (closed, version) for name, closed, version in
+            conn.execute('SELECT category, collapsed, revision FROM project_folds')}
+    revision = max((version for _, version in rows.values()), default=0)
+    accepted = []
+    if update and update.workspace == workspace and update.revision <= revision and not (update.initialize and revision):
+        # A project may have been recategorized while the device was offline.
+        # Only keep names defined by this profile or built into the catalogue.
+        allowed = {'', *_DEFAULT_CATEGORIES.values()}
+        allowed.update(name for name, in conn.execute('SELECT DISTINCT category FROM project_categories'))
+        accepted = [(name, closed, revision + 1) for name, closed in update.changes.items()
+                    if name in allowed and rows.get(name, (False, 0))[1] <= update.revision]
+        if accepted:
+            conn.executemany('INSERT INTO project_folds VALUES (?,?,?) ON CONFLICT(category) '
+                             'DO UPDATE SET collapsed=excluded.collapsed, revision=excluded.revision', accepted)
+            revision += 1
+            for name, closed, version in accepted:
+                rows[name] = (closed, version)
+    result = {'workspace': workspace, 'revision': revision,
+              'collapsed': sorted(name for name, (closed, _) in rows.items() if closed)}
+    if update:
+        result['accepted'] = [name for name, _, _ in accepted]
+    return result
+
+
 def project_entries(conn, rows, ids, native, repos, *, include_pending=False):
     """Resolve conversation ownership independently of message excerpts and task hints."""
     owners, folders = native
@@ -420,11 +456,28 @@ def mount(router, get_store):
                     if item['group'] is not None:
                         folders[item['group']] = item['project']
                 directory = categorize(conn, [{'group':g, 'project':label} for g, label in folders.items()])
-            return {'projects': directory,
+                folds = project_folds(conn)
+            return {'projects': directory, 'project_folds': folds,
                     'project_schema': 2, 'items': items[:len(page)], 'focused': items[-1] if current is not None else None,
                     'next_offset': offset + limit if len(rows) > limit else None}
         except (sqlite3.Error, OSError, ValueError):
             raise HTTPException(503, 'CONVERSATION_STORE_UNAVAILABLE') from None
+
+    @router.get('/project-folds')
+    def read_folds():
+        try:
+            with get_store().connection(immediate=False) as conn:
+                return project_folds(conn)
+        except (sqlite3.Error, OSError, ValueError):
+            raise HTTPException(503, 'PROJECT_FOLDS_UNAVAILABLE') from None
+
+    @router.put('/project-folds')
+    def update_folds(body: ProjectFolds):
+        try:
+            with get_store().connection() as conn:
+                return project_folds(conn, body)
+        except (sqlite3.Error, OSError, ValueError):
+            raise HTTPException(503, 'PROJECT_FOLDS_UNAVAILABLE') from None
 
     @router.put('/project-category')
     def set_category(body: ProjectCategory):

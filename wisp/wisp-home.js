@@ -150,7 +150,7 @@ function render() {
   let projectRows = []
   let projectFolders = []
   const collapsedCategories = new Set()
-  let collapseStorageKey
+  let collapseStorageKey, foldSync, refreshSectionButtons
   let nextPage = null
   let projectLoad = 0
   let projectReadPending = false
@@ -608,8 +608,15 @@ function render() {
     return item
   }
 
+  const validRevision = value => Number.isSafeInteger(value) && value >= 0
+  const validFolds = data => validRevision(data?.revision) && /^[a-f0-9]{32}$/.test(data.workspace) && Array.isArray(data.collapsed) &&
+    data.collapsed.every(name => typeof name === 'string')
+  const homeFoldKey = name => JSON.stringify([false,false,name || '未設類別'])
+  const foldError = '收合狀態尚未同步，連線恢復後會再試。'
+
   function restoreCategoryFolds(scope) {
     collapsedCategories.clear()
+    foldSync = {revision:null, queue:[], busy:false}
     collapseStorageKey = null
     try {
       // The native bridge scope also includes a transient gateway activation epoch.
@@ -617,24 +624,141 @@ function render() {
       const parts = JSON.parse(scope)
       if (!Array.isArray(parts) || parts.length !== 3) return
       collapseStorageKey = 'wisp.project-folds.v1:' + JSON.stringify(parts.slice(0, 2))
+      foldSync.workspace = localStorage.getItem(collapseStorageKey + ':workspace')
       const saved = JSON.parse(localStorage.getItem(collapseStorageKey) || '[]')
       if (Array.isArray(saved)) {
-        for (const key of saved) if (typeof key === 'string') collapsedCategories.add(key)
+        for (const key of saved) {
+          if (typeof key !== 'string') continue
+          try {
+            const parts = JSON.parse(key)
+            if (Array.isArray(parts) && typeof parts[2] === 'string') collapsedCategories.add(key)
+          } catch { /* Ignore a damaged entry without losing pending writes. */ }
+        }
       }
+      const queue = JSON.parse(localStorage.getItem(collapseStorageKey + ':pending') || '[]')
+      if (Array.isArray(queue)) foldSync.queue = queue.filter(item => validRevision(item?.revision) &&
+        item.changes && typeof item.changes === 'object' && !Array.isArray(item.changes) &&
+        Object.keys(item.changes).length && Object.values(item.changes).every(value => typeof value === 'boolean'))
     } catch {
-      // A damaged preference must not prevent loading the project list.
-      setError('無法讀取上次的收合狀態，已先展開所有類別。')
+      setError('無法讀取上次的收合狀態。')
     }
   }
 
   function saveCategoryFolds() {
     if (!collapseStorageKey) return
     try {
+      const pendingKey = collapseStorageKey + ':pending'
+      if (foldSync.workspace) localStorage.setItem(collapseStorageKey + ':workspace', foldSync.workspace)
+      if (foldSync.queue.length) localStorage.setItem(pendingKey, JSON.stringify(foldSync.queue))
+      else localStorage.removeItem(pendingKey)
       if (collapsedCategories.size) localStorage.setItem(collapseStorageKey, JSON.stringify([...collapsedCategories]))
       else localStorage.removeItem(collapseStorageKey)
     } catch {
-      setError('無法儲存收合狀態，這次的選擇只會保留在目前視窗。')
+      setError('無法在本機儲存收合狀態。')
     }
+  }
+
+  function queueFolds(entries, initialize = false) {
+    if (initialize && entries.length > 256) {
+      setError('本機已收合的類別超過 256 個，無法一次匯入。')
+      return false
+    }
+    // Keep just the final choice per category while offline. Never mutate
+    // a batch awaiting its acknowledgement or change its base revision.
+    const tail = foldSync.queue.at(-1)
+    if (tail && !initialize && !tail.initialize && tail !== foldSync.sending && tail.revision === foldSync.revision) {
+      entries = [...new Map([...Object.entries(tail.changes), ...entries])]
+      foldSync.queue.pop()
+    }
+    for (let i = 0; i < entries.length; i += 256) {
+      const changes = Object.fromEntries(entries.slice(i, i + 256))
+      foldSync.queue.push({revision:foldSync.revision, changes, ...(initialize ? {initialize:true} : {})})
+    }
+    return true
+  }
+
+  function acceptFolds(data) {
+    const state = foldSync
+    if (state.workspace && state.workspace !== data.workspace) {
+      state.queue = []
+      state.revision = 0
+    }
+    state.workspace = data.workspace
+    if (data.revision < state.revision) data = state.snapshot
+    state.snapshot = data
+    const first = state.revision === null
+    state.revision = data.revision
+    // The old local list also stores the sidebar and archive. Only migrate the active home.
+    const local = [...collapsedCategories].filter(key => key.startsWith('[false,false,'))
+    if (first && !data.revision && local.length && !state.queue.length) {
+      const entries = local.map(key => JSON.parse(key)[2]).map(name => [name === '未設類別' ? '' : name, true])
+      if (!queueFolds(entries, true)) {
+        state.revision = null
+        return
+      }
+    }
+    for (const key of local) collapsedCategories.delete(key)
+    for (const name of data.collapsed) collapsedCategories.add(homeFoldKey(name))
+    // Keep later clicks visible while an earlier request is being acknowledged.
+    for (const {changes} of state.queue) {
+      for (const [name, folded] of Object.entries(changes)) {
+        if (folded) collapsedCategories.add(homeFoldKey(name))
+        else collapsedCategories.delete(homeFoldKey(name))
+      }
+    }
+    saveCategoryFolds()
+    refreshSectionButtons?.()
+  }
+
+  async function syncFolds(read = false) {
+    const state = foldSync, bridge = window.wispHomeProjects, scope = projectScope
+    const current = () => state === foldSync && bridge === window.wispHomeProjects && scope === bridge.scope()
+    if (!bridge?.folds || state?.revision == null || state.busy || !current()) return
+    state.busy = true
+    try {
+      while (read || state.queue.length) {
+        const sent = state.queue[0], workspace = state.workspace
+        state.sending = sent
+        const data = await bridge.folds(scope, sent && {...sent, workspace})
+        if (!current() || workspace !== state.workspace) return
+        if (!validFolds(data)) throw Error('WISP_HOME_FOLDS_INVALID')
+        read = false
+        if (!sent && state.workspace === data.workspace && data.revision === state.revision) continue
+        if (sent) {
+          if (!Array.isArray(data.accepted)) throw Error('WISP_HOME_FOLDS_INVALID')
+          state.queue.shift()
+          // Advance rapid repeated clicks only for acknowledged keys. Unrelated
+          // edits keep their original base so a newer remote change wins.
+          state.queue = state.queue.flatMap(item => {
+            if (item.revision !== sent.revision) return [item]
+            const same = [], other = []
+            for (const [name, value] of Object.entries(item.changes)) {
+              const updated = data.accepted.includes(name)
+              if (updated) same.push([name,value])
+              else other.push([name,value])
+            }
+            const next = []
+            if (same.length) next.push({revision:data.revision, changes:Object.fromEntries(same)})
+            if (other.length) next.push({revision:item.revision, changes:Object.fromEntries(other)})
+            return next
+          })
+        }
+        acceptFolds(data)
+        if (homeError.textContent === foldError) setError()
+      }
+    } catch {
+      // A failed poll leaves the last known preferences visible. Writes stay queued.
+      if (current() && state.queue.length && homeError.hidden) setError(foldError)
+    } finally {
+      state.sending = null
+      state.busy = false
+    }
+  }
+
+  function pollFolds() {
+    if (document.hidden || home.hidden || view !== 'projects' || folder || archivedProjects) return
+    if (!retry.hidden && !projectFolders.length && !projectRows.length && window.wispHomeProjects) loadProjects()
+    else syncFolds(true)
   }
 
   const categoryName = row => row.category || '未設類別'
@@ -654,6 +778,18 @@ function render() {
     const updateLabel = () => {
       toggleSections.textContent = anyOpen() ? '全部收合' : '全部展開'
     }
+    const shared = !inRail && !archivedProjects && !revealMatches
+    const save = changed => {
+      if (shared && foldSync.revision !== null) {
+        queueFolds(changed.map(({name,list}) => [name === '未設類別' ? '' : name, list.hidden]))
+      }
+      saveCategoryFolds()
+      if (shared) syncFolds()
+    }
+    refreshSectionButtons = shared ? () => {
+      for (const {key,show} of toggles) show(!collapsedCategories.has(key))
+      updateLabel()
+    } : null
     const result = Array.from(sections, ([name, items], index) => {
       if (name === null) return items[0]
       const section = document.createElement('li')
@@ -682,10 +818,11 @@ function render() {
         if (open) collapsedCategories.delete(key)
         else collapsedCategories.add(key)
       }
-      toggles.push({list, expand})
+      const toggle = {list, name, key, show, expand}
+      toggles.push(toggle)
       button.onclick = () => {
         expand(list.hidden)
-        if (!revealMatches) saveCategoryFolds()
+        if (!revealMatches) save([toggle])
         if (!inRail) updateLabel()
       }
       return section
@@ -696,7 +833,7 @@ function render() {
       toggleSections.onclick = () => {
         const open = !anyOpen()
         for (const toggle of toggles) toggle.expand(open)
-        saveCategoryFolds()
+        save(toggles)
         updateLabel()
       }
       updateLabel()
@@ -761,6 +898,7 @@ function render() {
         categoryName(value).toLocaleLowerCase().includes(query)) search.value = ''
     if (folder && value && categoryFilter.value !== categoryName(value)) categoryFilter.value = ''
     folder = value && {group:value.group,project:value.project}
+    if (!folder) pollFolds()
     form.hidden = true
     setError()
     renderProjects()
@@ -808,6 +946,12 @@ function render() {
       for (const row of page.projects ?? []) folders.set(row.group, row)
       projectFolders = [...folders.values()]
       nextPage = page.next_offset ?? null
+      if (!archivedProjects && !offset) {
+        if (bridge.folds && validFolds(page.project_folds)) {
+          acceptFolds(page.project_folds)
+          syncFolds()
+        } else foldSync.revision = null
+      }
     } catch {
       if (projectLoad !== current) return
       retry.hidden = false
@@ -936,6 +1080,9 @@ function render() {
   for (const button of home.querySelectorAll('[data-view]'))
     button.onclick = () => changeView(button.dataset.view)
   window.addEventListener('wisp-home-projects-change', projectBridgeChanged)
+  window.addEventListener('focus', pollFolds)
+  window.addEventListener('online', pollFolds)
+  document.addEventListener('visibilitychange', pollFolds)
   foldersButton.onclick = () => selectFolder(null)
   archivedChats.onclick = () => {
     archivedProjects = !archivedProjects
@@ -974,6 +1121,7 @@ function render() {
   back.onclick = () => changeView(view)
   window.setInterval(() => {
     refresh()
+    pollFolds()
     if (home.hidden) checkChatReview()
     if ((home.hidden && !chatReview) || view !== 'projects') return
     if (window.wispHomeProjects?.scope() !== projectScope) projectBridgeChanged()

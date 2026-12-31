@@ -2216,6 +2216,12 @@ function registerNativeProjectHome(ctx){
       check(scope);
       return page;
     },
+    async folds(scope,body){
+      check(scope);
+      const result=await ctx.rest('/project-folds',body?{method:'PUT',body}:undefined);
+      check(scope);
+      return result;
+    },
     async review(scope,session,offset=0){
       checkSession(scope,session);
       if(!Number.isSafeInteger(offset)||offset<0)throw new Error('WISP_HOME_PAGE_INVALID');

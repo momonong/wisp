@@ -94,6 +94,43 @@ try {
       },
       settings:()=>{location.hash='/settings'}
     }
+    if (!sessionStorage.syncEnabled) return
+    const bridge = window.wispHomeProjects
+    const list = bridge.list
+    const remote = () => ({workspace:'a'.repeat(32), ...JSON.parse(sessionStorage.getItem('folds') || '{"revision":0,"collapsed":[]}')})
+    window.foldWrites = []
+    window.foldReads = 0
+    bridge.list = async (...args) => {
+      if (sessionStorage.failOnce) {
+        delete sessionStorage.failOnce
+        throw Error('OFFLINE')
+      }
+      return {...await list(...args), project_folds:remote()}
+    }
+    bridge.folds = async (scope, body) => {
+      if (scope !== bridge.scope()) throw Error('WRONG_SCOPE')
+      if (!body) {
+        window.foldReads++
+        const snapshot = remote()
+        if (window.holdRead) await new Promise(resolve => { window.releaseRead = resolve })
+        return snapshot
+      }
+      const {workspace,...change} = body
+      if (workspace !== remote().workspace) throw Error('WRONG_WORKSPACE')
+      window.foldWrites.push(structuredClone(change))
+      if (window.offline) throw Error('OFFLINE')
+      if (window.holdFold) await new Promise(resolve => { window.releaseFold = resolve })
+      const data = remote()
+      if (body.revision !== data.revision) return {...data,accepted:[]}
+      const folded = new Set(data.collapsed)
+      for (const [name, value] of Object.entries(body.changes)) {
+        if (value) folded.add(name)
+        else folded.delete(name)
+      }
+      const next = {revision:data.revision + 1, collapsed:[...folded]}
+      sessionStorage.setItem('folds', JSON.stringify(next))
+      return {...next, workspace:data.workspace, accepted:Object.keys(body.changes)}
+    }
   })
   await page.goto('https://wisp.invalid/')
   const home=page.locator('#wisp-home')
@@ -364,6 +401,71 @@ try {
   await page.locator('#wisp-controls > button:first-child').click()
   await home.getByText(/尚無未封存任務/).waitFor()
   assert.equal(await filter.count(),0)
+  await page.evaluate(() => {
+    sessionStorage.syncEnabled = 1
+    localStorage.setItem('wisp.project-folds.v1:["fixture","local"]', JSON.stringify([
+      '[false,false,"未設類別"]','[false,true,"工具"]','[true,false,"財務"]'
+    ]))
+  })
+  await page.reload()
+  await tools.waitFor()
+  assert.deepEqual(await page.evaluate(()=>window.foldWrites),[{revision:0,initialize:true,changes:{'':true}}])
+  await tools.focus()
+  await page.evaluate(()=>{
+    sessionStorage.setItem('folds', JSON.stringify({revision:2,collapsed:['工具']}))
+    window.tick()
+  })
+  assert.equal(await tools.getAttribute('aria-expanded'),'false')
+  assert(await tools.evaluate(el=>el===document.activeElement))
+  await search.fill('工具')
+  await tools.click()
+  await page.evaluate(()=>{
+    sessionStorage.setItem('folds', JSON.stringify({revision:3,collapsed:['財務']}))
+    window.dispatchEvent(new Event('focus'))
+  })
+  assert.equal(await search.inputValue(),'工具')
+  assert.equal(await tools.getAttribute('aria-expanded'),'false')
+  await search.clear()
+  assert.equal(await finance.getAttribute('aria-expanded'),'false')
+  assert.equal(await tools.getAttribute('aria-expanded'),'true')
+  assert.equal(await page.evaluate(()=>window.foldWrites.length),1)
+  await page.evaluate(()=>{window.holdFold=true})
+  await tools.click()
+  await tools.click()
+  assert.equal(await tools.getAttribute('aria-expanded'),'true')
+  await page.evaluate(()=>{window.holdFold=false;window.releaseFold()})
+  assert.deepEqual(await page.evaluate(()=>window.foldWrites.slice(1)),[
+    {revision:3,changes:{工具:true}},{revision:4,changes:{工具:false}}
+  ])
+  assert.equal(await tools.getAttribute('aria-expanded'),'true')
+  await page.evaluate(()=>{window.offline=true})
+  await finance.click()
+  assert.equal(await finance.getAttribute('aria-expanded'),'true')
+  await page.evaluate(()=>{
+    sessionStorage.setItem('folds', JSON.stringify({revision:6,collapsed:['財務','工具']}))
+    sessionStorage.failOnce = 1
+  })
+  await page.reload()
+  await home.locator('[data-retry]').waitFor()
+  await page.evaluate(()=>window.dispatchEvent(new Event('online')))
+  await tools.waitFor()
+  assert.deepEqual(await page.evaluate(()=>window.foldWrites),[{revision:5,changes:{財務:false}}])
+  assert.equal(await finance.getAttribute('aria-expanded'),'false')
+  assert.equal(await tools.getAttribute('aria-expanded'),'false')
+  await page.reload()
+  await tools.waitFor()
+  assert.equal(await page.evaluate(()=>window.foldWrites.length),0)
+  await page.evaluate(()=>{
+    sessionStorage.setItem('folds', JSON.stringify({revision:7,collapsed:[]}))
+    window.holdRead=true
+    window.tick()
+    sessionStorage.setItem('folds', JSON.stringify({revision:1,collapsed:['工具']}))
+  })
+  await switchScope('second','local',3)
+  await page.evaluate(()=>window.releaseRead())
+  assert.equal(await finance.getAttribute('aria-expanded'),'true')
+  assert.equal(await tools.getAttribute('aria-expanded'),'false')
+  assert.equal(await page.evaluate(()=>window.foldWrites.length),0)
   assert.deepEqual(errors,[])
   console.log('Native home OK: projects, collapsible category headings, persistent home and sidebar, profile and connection isolation, keyboard, category filtering, search, session review, profile switch, stale responses, summary, paging, same-folder return, existing and new project creation, archived chats, settings, task filters, cases, task archive, empty state, six viewport sizes.')
 } finally {
