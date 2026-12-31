@@ -10,6 +10,103 @@ import java.util.Set;
 
 /** A view of the loaded catalogue. Never narrows the list used to move a conversation. */
 final class ProjectDirectory {
+    /** Main-thread state. Preserve the original base of each offline edit across refreshes. */
+    static final class Folds {
+        static final class Change {
+            final long revision;
+            final boolean initialize;
+            final Map<String, Boolean> changes = new LinkedHashMap<>();
+
+            Change(long base) {
+                initialize = base == -1;
+                revision = Math.max(0, base);
+            }
+        }
+
+        long revision;
+        final Set<String> collapsed;
+        private final Map<String, Long> pending = new LinkedHashMap<>();
+
+        Folds(long revision, Set<String> saved, Set<String> edits) {
+            this.revision = revision;
+            collapsed = new HashSet<>(saved);
+            for (String edit : edits) {
+                int split = edit.indexOf(':');
+                if (split < 1) continue;
+                try {
+                    long base = Long.parseLong(edit.substring(0, split));
+                    if (base >= -1 && base <= revision) pending.put(edit.substring(split + 1), base);
+                } catch (NumberFormatException invalid) {
+                    // A damaged local entry must not block the rest of the project list.
+                }
+            }
+        }
+
+        Set<String> edits() {
+            Set<String> saved = new HashSet<>();
+            pending.forEach((key, base) -> saved.add(base + ":" + key));
+            return saved;
+        }
+
+        void update(ProjectDirectory view) {
+            if (view.filtered) return;
+            for (String key : view.sections.keySet()) {
+                boolean closed = view.collapsed.contains(key);
+                if (collapsed.contains(key) == closed) continue;
+                if (closed) collapsed.add(key);
+                else collapsed.remove(key);
+                if (revision >= 0) pending.put(key, revision);
+            }
+        }
+
+        boolean hasEdits() {
+            return !pending.isEmpty();
+        }
+
+        Change next() {
+            if (pending.isEmpty()) return null;
+            long base = Collections.min(pending.values());
+            Change batch = new Change(base);
+            pending.forEach((key, version) -> {
+                if (version == base && batch.changes.size() < 256)
+                    batch.changes.put(key, collapsed.contains(key));
+            });
+            return batch;
+        }
+
+        void receive(long version, Set<String> remote, Change sent, Set<String> accepted) {
+            if (version < revision) return;
+            // -1 marks pre-sync preferences. Import only into a new profile.
+            if (revision == -1 && version == 0) {
+                for (String key : collapsed) pending.put(key, -1L);
+            }
+            revision = version;
+            if (sent != null) {
+                sent.changes.forEach((key, closed) -> {
+                    // A successful response is final even if a newer edit won on the server.
+                    if (collapsed.contains(key) == closed || !accepted.contains(key)) pending.remove(key);
+                    else {
+                        // We tapped again while the first write was in flight.
+                        pending.put(key, version);
+                    }
+                });
+            }
+            if (version > 0) {
+                // An earlier response may have been lost before lock or restart.
+                pending.entrySet().removeIf(edit -> edit.getValue() == -1
+                        || (edit.getValue() < version
+                        && collapsed.contains(edit.getKey()) == remote.contains(edit.getKey())));
+            }
+            Set<String> merged = new HashSet<>(remote);
+            for (String key : pending.keySet()) {
+                if (collapsed.contains(key)) merged.add(key);
+                else merged.remove(key);
+            }
+            collapsed.clear();
+            collapsed.addAll(merged);
+        }
+    }
+
     static final class Project {
         final String group, name, category;
 

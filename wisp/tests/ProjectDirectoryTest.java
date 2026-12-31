@@ -2,7 +2,10 @@ package me.momonong.wisp;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import me.momonong.wisp.ProjectDirectory.Folds;
 import me.momonong.wisp.ProjectDirectory.Project;
 
 /** Run with javac/java alongside ChatBlocksTest. */
@@ -65,6 +68,61 @@ public final class ProjectDirectoryTest {
         check(added.collapsed.isEmpty() && !added.allCollapsed());
         check(!new ProjectDirectory(rows, "已消失", "", restored.collapsed).filtered);
         check(rows.size() == 28);
+
+        Folds local = new Folds(-1, restored.collapsed, Collections.emptySet());
+        local.receive(0, Collections.emptySet(), null, Collections.emptySet());
+        Folds.Change seed = local.next();
+        check(seed.initialize && seed.revision == 0 && seed.changes.size() == 5);
+        // Another device initialized first. Its nonempty revision wins even when all are open.
+        local.receive(1, Collections.emptySet(), seed, Collections.emptySet());
+        check(local.collapsed.isEmpty() && local.next() == null);
+        Folds empty = new Folds(-1, Collections.emptySet(), Collections.emptySet());
+        empty.receive(0, Collections.emptySet(), null, Collections.emptySet());
+        check(empty.next() == null);
+        Folds existing = new Folds(-1, restored.collapsed, Collections.emptySet());
+        existing.receive(2, Collections.singleton(""), null, Collections.emptySet());
+        check(existing.collapsed.equals(Collections.singleton("")) && existing.next() == null);
+
+        ProjectDirectory view = new ProjectDirectory(rows, null, "", local.collapsed);
+        view.toggle("");
+        local.update(view);
+        Folds.Change first = local.next();
+        check(!first.initialize && first.changes.equals(Collections.singletonMap("", true)));
+        view.toggle("");
+        view.toggle(names[0]);
+        local.update(view);
+        local.receive(2, Collections.singleton(""), first, Collections.singleton(""));
+        check(!local.collapsed.contains("") && local.collapsed.contains(names[0]));
+        // A second edit on a different key keeps its original revision, even after restart.
+        Folds reopened = new Folds(local.revision, local.collapsed, local.edits());
+        reopened.receive(3, new HashSet<>(Arrays.asList("", names[1])), null, Collections.emptySet());
+        Folds.Change other = reopened.next();
+        check(other.revision == 1 && other.changes.equals(Collections.singletonMap(names[0], true)));
+        check(reopened.collapsed.contains(names[1]));
+        // Server retained a concurrent expansion. Do not retry on top of it.
+        reopened.receive(3, new HashSet<>(Arrays.asList("", names[1])), other, Collections.emptySet());
+        check(!reopened.collapsed.contains(names[0]));
+        Folds.Change second = reopened.next();
+        check(second.revision == 2 && second.changes.equals(Collections.singletonMap("", false)));
+        reopened.receive(4, Collections.singleton(names[1]), second, Collections.emptySet());
+        reopened.receive(3, Collections.emptySet(), null, Collections.emptySet());
+        reopened.update(found);
+        check(reopened.next() == null && reopened.collapsed.equals(Collections.singleton(names[1])));
+        view = new ProjectDirectory(rows, null, "", reopened.collapsed);
+        view.toggleAll();
+        reopened.update(view);
+        check(reopened.next().changes.size() == 6);
+        reopened.receive(5, view.collapsed, null, Collections.emptySet());
+        check(reopened.next() == null); // Lost reply, already applied.
+        Folds conflict = new Folds(0, Collections.emptySet(), Collections.emptySet());
+        view = new ProjectDirectory(rows, null, "", conflict.collapsed);
+        view.toggle("");
+        conflict.update(view);
+        Folds.Change stale = conflict.next();
+        view.toggle("");
+        conflict.update(view);
+        conflict.receive(1, Collections.singleton(""), stale, Collections.emptySet());
+        check(conflict.next() == null && conflict.collapsed.contains(""));
         System.out.println("ProjectDirectory OK");
     }
 }

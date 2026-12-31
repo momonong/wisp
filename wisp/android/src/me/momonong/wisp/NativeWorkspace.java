@@ -20,6 +20,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
 
+import me.momonong.wisp.ProjectDirectory.Folds;
 import me.momonong.wisp.ProjectDirectory.Project;
 
 import org.json.JSONArray;
@@ -31,8 +32,10 @@ import java.security.MessageDigest;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -69,6 +72,11 @@ final class NativeWorkspace {
     private Button categoryButton;
     private final SharedPreferences categoryFolds;
     private String pairingId;
+    private String foldWorkspace;
+    private Folds folds;
+    private boolean sharedFolds, foldBusy;
+    private final ExecutorService foldWorker = Executors.newSingleThreadExecutor();
+    private final Runnable foldPoll = this::syncFolds;
 
     private static final Project UNFILED = new Project(null, "未分類");
 
@@ -109,6 +117,12 @@ final class NativeWorkspace {
 
     void open(String cookies, String pairingId) {
         this.pairingId = pairingId;
+        foldWorkspace = categoryFolds.getString(pairingId + ":workspace", null);
+        folds = new Folds(
+                categoryFolds.getLong(pairingId + ":revision", -1),
+                categoryFolds.getStringSet(pairingId, Collections.emptySet()),
+                categoryFolds.getStringSet(pairingId + ":edits", Collections.emptySet()));
+        sharedFolds = foldBusy = false;
         api = new WorkspaceApi(cookies);
         active = true;
         projectsLoaded = false;
@@ -121,6 +135,7 @@ final class NativeWorkspace {
         if (projectDialog != null) projectDialog.dismiss();
         turn++;
         main.removeCallbacks(poll);
+        main.removeCallbacks(foldPoll);
         if (api != null) api.close();
         api = null;
         editor = null;
@@ -130,6 +145,7 @@ final class NativeWorkspace {
     void destroy() {
         lock();
         worker.shutdownNow();
+        foldWorker.shutdownNow();
     }
 
     void rememberDraft() {
@@ -262,6 +278,7 @@ final class NativeWorkspace {
     private void draw() {
         turn++;
         main.removeCallbacks(poll);
+        main.removeCallbacks(foldPoll);
         editor = null;
         layout = column();
         layout.setBackgroundColor(color(R.color.entry_paper));
@@ -323,6 +340,7 @@ final class NativeWorkspace {
         if (page == Page.HOME || page == Page.PROJECT) {
             renderProjects();
             if (!projectsLoaded) loadProjects(0, null);
+            else if (page == Page.HOME) syncFolds();
         } else if (page == Page.CATALOGUE) catalogue(0);
         else if (page == Page.ARCHIVED) archive(0);
         else if (page == Page.CHAT) chat();
@@ -396,6 +414,7 @@ final class NativeWorkspace {
                     for (int i = 0; i < items.length(); i++)
                         rememberConversation(items.getJSONObject(i));
                     projectsLoaded = true;
+                    loadFolds(result.optJSONObject("project_folds"));
                     next = result.optInt("next_offset", -1);
                     if (next <= offset) next = -1;
                     notice("");
@@ -509,7 +528,7 @@ final class NativeWorkspace {
 
     private void projectSections() {
         ProjectDirectory directory = new ProjectDirectory(projectList(), categoryFilter, projectQuery,
-                categoryFolds.getStringSet(pairingId, Collections.emptySet()));
+                folds.collapsed);
         categoryFilter = directory.selected;
         String label = ProjectDirectory.title(categoryFilter);
         categoryButton.setText(label);
@@ -577,9 +596,84 @@ final class NativeWorkspace {
     }
 
     private void saveFolds(ProjectDirectory directory) {
-        if (!directory.filtered) {
-            categoryFolds.edit().putStringSet(pairingId, directory.collapsed).apply();
+        if (directory.filtered) return;
+        folds.update(directory);
+        persistFolds();
+        if (sharedFolds) syncFolds();
+    }
+
+    private void persistFolds() {
+        categoryFolds.edit()
+                .putString(pairingId + ":workspace", foldWorkspace)
+                .putStringSet(pairingId, folds.collapsed)
+                .putLong(pairingId + ":revision", folds.revision)
+                .putStringSet(pairingId + ":edits", folds.edits())
+                .apply();
+    }
+
+    private void loadFolds(JSONObject value) {
+        if (foldBusy) return;
+        sharedFolds = value != null;
+        main.removeCallbacks(foldPoll);
+        if (!sharedFolds) return;
+        try {
+            acceptFolds(new WorkspaceApi.FoldState(value), null);
+        } catch (IOException | org.json.JSONException malformed) {
+            sharedFolds = false;
+            android.util.Log.w("Wisp", "無效的專案收合偏好，保留本機設定");
         }
+    }
+
+    private void acceptFolds(WorkspaceApi.FoldState state, Folds.Change sent) {
+        if (foldWorkspace != null && !foldWorkspace.equals(state.workspace)) {
+            folds = new Folds(-1, Collections.emptySet(), Collections.emptySet());
+            sent = null;
+        }
+        foldWorkspace = state.workspace;
+        if (state.revision < folds.revision) {
+            // A delayed catalogue response must not roll back the current view.
+            if (sent != null) sharedFolds = false;
+            else if (page == Page.HOME) main.postDelayed(foldPoll, 12000);
+            return;
+        }
+        if (state.revision > folds.revision || sent != null) {
+            folds.receive(state.revision, state.collapsed, sent, state.accepted);
+            persistFolds();
+        }
+        if (page == Page.HOME) {
+            if (folds.hasEdits()) syncFolds();
+            else main.postDelayed(foldPoll, 12000);
+        }
+    }
+
+    private void syncFolds() {
+        if (!active || page != Page.HOME || !sharedFolds || foldBusy) return;
+        main.removeCallbacks(foldPoll);
+        foldBusy = true;
+        WorkspaceApi connection = api;
+        String workspace = foldWorkspace;
+        Folds.Change sent = folds.next();
+        foldWorker.execute(() -> {
+            try {
+                WorkspaceApi.FoldState state = connection.projectFolds(workspace, sent);
+                main.post(() -> {
+                    if (api != connection) return;
+                    foldBusy = false;
+                    Set<String> before = new HashSet<>(folds.collapsed);
+                    acceptFolds(state, sent);
+                    if (page == Page.HOME && categoryFilter == null && projectQuery.trim().isEmpty()
+                            && !before.equals(folds.collapsed)) renderProjects();
+                });
+            } catch (Exception failure) {
+                main.post(() -> {
+                    if (api != connection) return;
+                    foldBusy = false;
+                    if (failure instanceof WorkspaceApi.Missing
+                            || failure instanceof WorkspaceApi.SignedOut) sharedFolds = false;
+                    else if (page == Page.HOME) main.postDelayed(foldPoll, 12000);
+                });
+            }
+        });
     }
 
     private void renderProjects() {
