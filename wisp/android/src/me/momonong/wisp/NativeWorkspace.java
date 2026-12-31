@@ -30,6 +30,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Objects;
 import java.util.UUID;
@@ -66,6 +67,8 @@ final class NativeWorkspace {
     private String categoryFilter;
     private String projectQuery = "";
     private Button categoryButton;
+    private final SharedPreferences categoryFolds;
+    private String pairingId;
 
     private static final Project UNFILED = new Project(null, "未分類");
 
@@ -101,9 +104,11 @@ final class NativeWorkspace {
         this.full = full;
         this.unlock = unlock;
         operations = app.getSharedPreferences("wisp-submissions", Context.MODE_PRIVATE);
+        categoryFolds = app.getSharedPreferences("wisp-category-folds", Context.MODE_PRIVATE);
     }
 
-    void open(String cookies) {
+    void open(String cookies, String pairingId) {
+        this.pairingId = pairingId;
         api = new WorkspaceApi(cookies);
         active = true;
         projectsLoaded = false;
@@ -503,7 +508,8 @@ final class NativeWorkspace {
     }
 
     private void projectSections() {
-        ProjectDirectory directory = new ProjectDirectory(projectList(), categoryFilter, projectQuery);
+        ProjectDirectory directory = new ProjectDirectory(projectList(), categoryFilter, projectQuery,
+                categoryFolds.getStringSet(pairingId, Collections.emptySet()));
         categoryFilter = directory.selected;
         String label = ProjectDirectory.title(categoryFilter);
         categoryButton.setText(label);
@@ -518,27 +524,61 @@ final class NativeWorkspace {
         count.setPadding(dp(10), 0, 0, 0);
         count.setTextColor(color(R.color.entry_muted));
         header.addView(count, new LinearLayout.LayoutParams(0, -2, 1));
+        Button bulk = button(directory.allCollapsed() ? "全部展開" : "全部收合", () -> {
+            directory.toggleAll();
+            saveFolds(directory);
+            renderProjects();
+        });
+        if (!directory.filtered && directory.sections.size() > 1) header.addView(bulk);
         header.addView(button("新增專案", () -> askProjectName(null)));
         body.addView(header);
         directory.sections.forEach(
                 (key, folders) -> {
                     LinearLayout section = row();
-                    section.setPadding(0, dp(16), dp(4), dp(8));
+                    section.setMinimumHeight(dp(48));
+                    section.setPadding(0, dp(8), dp(4), dp(8));
+                    section.setFocusable(true);
+                    if (android.os.Build.VERSION.SDK_INT >= 28) section.setAccessibilityHeading(true);
+                    ImageView arrow = new ImageView(app);
+                    arrow.setImageResource(R.drawable.category_arrow);
+                    section.addView(arrow, new LinearLayout.LayoutParams(dp(16), dp(16)));
                     TextView name = text(ProjectDirectory.title(key), 15, true);
+                    name.setPadding(dp(8), 0, dp(8), 0);
                     name.setTextColor(color(R.color.entry_green));
-                    if (android.os.Build.VERSION.SDK_INT >= 28) name.setAccessibilityHeading(true);
                     section.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
                     TextView amount = text(String.valueOf(folders.size()), 14, false);
                     amount.setTextColor(color(R.color.entry_muted));
                     section.addView(amount);
                     body.addView(section);
-                    for (Project folder : folders) folderItem(folder);
+                    LinearLayout items = column();
+                    for (Project folder : folders) folderItem(items, folder);
+                    body.addView(items);
+                    Runnable update = () -> {
+                        boolean closed = directory.collapsed.contains(key);
+                        arrow.setRotation(closed ? -90 : 0);
+                        items.setVisibility(closed ? View.GONE : View.VISIBLE);
+                        section.setContentDescription((closed ? "展開 " : "收合 ")
+                                + ProjectDirectory.title(key) + "，" + folders.size() + " 個專案");
+                    };
+                    update.run();
+                    section.setOnClickListener(v -> {
+                        directory.toggle(key);
+                        saveFolds(directory);
+                        update.run();
+                        bulk.setText(directory.allCollapsed() ? "全部展開" : "全部收合");
+                    });
                 });
         if (projectsLoaded && directory.shown == 0) {
             TextView empty = text(directory.total == 0 ? "還沒有專案。" : "沒有符合的專案。", 15, false);
             empty.setTextColor(color(R.color.entry_muted));
             empty.setPadding(0, dp(12), 0, dp(20));
             body.addView(empty);
+        }
+    }
+
+    private void saveFolds(ProjectDirectory directory) {
+        if (!directory.filtered) {
+            categoryFolds.edit().putStringSet(pairingId, directory.collapsed).apply();
         }
     }
 
@@ -576,7 +616,7 @@ final class NativeWorkspace {
         }
         if (page == Page.HOME) {
             heading(body, "其他");
-            folderItem(UNFILED);
+            folderItem(body, UNFILED);
             item(
                     body,
                     "我的任務",
@@ -602,9 +642,9 @@ final class NativeWorkspace {
         }
     }
 
-    private void folderItem(Project folder) {
+    private void folderItem(LinearLayout where, Project folder) {
         item(
-                body,
+                where,
                 folder.name,
                 "",
                 true,

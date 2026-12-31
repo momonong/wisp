@@ -37,6 +37,7 @@ public final class PhoneActivity extends Activity {
     private WebView browser;
     private FrameLayout screen;
     private NativeWorkspace nativeWorkspace;
+    private String pairingId;
     private int generation;
 
     @Override public void onCreate(Bundle state) {
@@ -182,6 +183,11 @@ public final class PhoneActivity extends Activity {
                 List<String> cookies = PhoneLogin.login(nonce,key.sign(signature,nonce));
                 runOnUiThread(() -> {
                     if (generation != turn) return;
+                    if (nativeWorkspace != null && !key.id.equals(pairingId)) {
+                        nativeWorkspace.destroy();
+                        nativeWorkspace = null;
+                    }
+                    pairingId = key.id;
                     CookieManager jar = CookieManager.getInstance();
                     // This WebView profile is used solely for the Wisp phone workspace.
                     jar.removeAllCookies(done -> installCookies(turn,jar,cookies,0));
@@ -216,7 +222,7 @@ public final class PhoneActivity extends Activity {
                     () -> { nativeWorkspace.lock(); openFullWorkspace(generation); },
                     () -> { nativeWorkspace.lock(); begin(); });
         }
-        nativeWorkspace.open(cookies);
+        nativeWorkspace.open(cookies, pairingId);
     }
 
     private void openFullWorkspace(int turn) {

@@ -150,6 +150,7 @@ function render() {
   let projectRows = []
   let projectFolders = []
   const collapsedCategories = new Set()
+  let collapseStorageKey
   let nextPage = null
   let projectLoad = 0
   let projectReadPending = false
@@ -607,6 +608,35 @@ function render() {
     return item
   }
 
+  function restoreCategoryFolds(scope) {
+    collapsedCategories.clear()
+    collapseStorageKey = null
+    try {
+      // The native bridge scope also includes a transient gateway activation epoch.
+      // Keep that epoch for request validation, but never for saved UI preferences.
+      const parts = JSON.parse(scope)
+      if (!Array.isArray(parts) || parts.length !== 3) return
+      collapseStorageKey = 'wisp.project-folds.v1:' + JSON.stringify(parts.slice(0, 2))
+      const saved = JSON.parse(localStorage.getItem(collapseStorageKey) || '[]')
+      if (Array.isArray(saved)) {
+        for (const key of saved) if (typeof key === 'string') collapsedCategories.add(key)
+      }
+    } catch {
+      // A damaged preference must not prevent loading the project list.
+      setError('無法讀取上次的收合狀態，已先展開所有類別。')
+    }
+  }
+
+  function saveCategoryFolds() {
+    if (!collapseStorageKey) return
+    try {
+      if (collapsedCategories.size) localStorage.setItem(collapseStorageKey, JSON.stringify([...collapsedCategories]))
+      else localStorage.removeItem(collapseStorageKey)
+    } catch {
+      setError('無法儲存收合狀態，這次的選擇只會保留在目前視窗。')
+    }
+  }
+
   const categoryName = row => row.category || '未設類別'
 
   function folderSections(rows, inRail, revealMatches = false) {
@@ -655,6 +685,7 @@ function render() {
       toggles.push({list, expand})
       button.onclick = () => {
         expand(list.hidden)
+        if (!revealMatches) saveCategoryFolds()
         if (!inRail) updateLabel()
       }
       return section
@@ -665,6 +696,7 @@ function render() {
       toggleSections.onclick = () => {
         const open = !anyOpen()
         for (const toggle of toggles) toggle.expand(open)
+        saveCategoryFolds()
         updateLabel()
       }
       updateLabel()
@@ -756,7 +788,7 @@ function render() {
       form.reset()
       form.hidden = true
       projectScope = scope
-      collapsedCategories.clear()
+      restoreCategoryFolds(scope)
       projectRows = []
       projectFolders = []
       nextPage = null
