@@ -35,6 +35,18 @@ public final class ProjectDirectoryTest {
         check(new ProjectDirectory(rows, null, "同名").shown == 5);
         check(new ProjectDirectory(rows, "已消失", "").selected == null);
         check(new ProjectDirectory(rows, "已消失", "").shown == 25);
+        all.toggle(names[1]);
+        ProjectDirectory restored = new ProjectDirectory(rows, null, " ", all.collapsed);
+        check(!restored.filtered && restored.collapsed.contains(names[1]) && !restored.allCollapsed());
+        check(restored.shown == 25 && restored.sections.get(names[1]).size() == 4);
+        restored.toggleAll();
+        check(restored.allCollapsed() && all.collapsed.size() == 1);
+        ProjectDirectory found = new ProjectDirectory(rows, null, "同名", restored.collapsed);
+        check(found.filtered && found.collapsed.isEmpty() && found.shown == 5);
+        found.toggle(names[1]);
+        check(restored.allCollapsed());
+        ProjectDirectory selected = new ProjectDirectory(rows, names[1], "", restored.collapsed);
+        check(selected.filtered && selected.collapsed.isEmpty() && selected.shown == 4);
         rows.add(new Project(null, "未分類"));
         rows.add(new Project("empty", "新專案"));
         rows.add(new Project("custom", "Custom", " 自訂類別 "));
@@ -43,6 +55,15 @@ public final class ProjectDirectoryTest {
         check(ProjectDirectory.title(null).equals("全部類別") && ProjectDirectory.title("").equals("未設類別"));
         check(new ProjectDirectory(rows, "自訂類別", "Custom").shown == 1);
         check(new ProjectDirectory(new ArrayList<>(), "自訂類別", "").shown == 0);
+        ProjectDirectory added = new ProjectDirectory(rows, null, "", restored.collapsed);
+        check(!added.allCollapsed() && !added.collapsed.contains("自訂類別"));
+        added.toggle("");
+        check(new ProjectDirectory(rows, null, "", added.collapsed).collapsed.contains(""));
+        added.toggleAll();
+        check(added.allCollapsed() && added.collapsed.size() == 7);
+        added.toggleAll();
+        check(added.collapsed.isEmpty() && !added.allCollapsed());
+        check(!new ProjectDirectory(rows, "已消失", "", restored.collapsed).filtered);
         check(rows.size() == 28);
         System.out.println("ProjectDirectory OK");
     }
