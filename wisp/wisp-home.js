@@ -86,6 +86,7 @@ function render() {
                 ${icon('M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0Z M15 15l6 6')}
                 <input type="search" aria-label="搜尋已載入的類別、專案和對話" placeholder="搜尋類別、專案或對話" autocomplete="off">
               </label>
+              <button type="button" data-toggle-sections hidden>全部收合</button>
             </div>
             <p role="status" aria-live="polite"></p>
             <ul class="wisp-project-list" aria-label="專案資料夾"></ul>
@@ -124,6 +125,7 @@ function render() {
   const projectList = projectPanel.querySelector('.wisp-project-list')
   const search = projectPanel.querySelector('input[type=search]')
   const categoryFilter = projectPanel.querySelector('.wisp-project-filters select')
+  const toggleSections = projectPanel.querySelector('[data-toggle-sections]')
   const rail = projectPanel.querySelector('[data-project-rail]')
   const review = projectPanel.querySelector('[data-review]')
   const reviewContent = review.querySelector('[data-review-content]')
@@ -147,6 +149,7 @@ function render() {
   let archivedProjects = false
   let projectRows = []
   let projectFolders = []
+  const collapsedCategories = new Set()
   let nextPage = null
   let projectLoad = 0
   let projectReadPending = false
@@ -375,6 +378,11 @@ function render() {
   review.querySelector('[data-close-review]').onclick = () => closeReview(true)
   review.querySelector('[data-refresh-review]').onclick = () => inspect(selected)
   review.querySelector('[data-resume]').onclick = () => openConversation(selected)
+  const compactSearch = window.matchMedia('(max-width: 520px)')
+  function updateSearchHint() {
+    search.placeholder = folder ? '搜尋這個專案的對話' : compactSearch.matches ? '搜尋' : '搜尋類別、專案或對話'
+  }
+  compactSearch.addEventListener('change', updateSearchHint)
   categoryFilter.onchange = renderProjects
   search.oninput = renderProjects
   home.addEventListener('keydown', event => {
@@ -599,6 +607,71 @@ function render() {
     return item
   }
 
+  const categoryName = row => row.category || '未設類別'
+
+  function folderSections(rows, inRail, revealMatches = false) {
+    const sections = new Map()
+    for (const row of rows) {
+      // The unfiled conversation shortcut is not a project.
+      const name = row.group === null ? null : categoryName(row)
+      if (!sections.has(name)) sections.set(name, [])
+      const item = projectRow({label:row.project,isFolder:true,onClick:() => selectFolder(row)})
+      if (inRail && row.group === folder.group) item.firstChild.setAttribute('aria-current','page')
+      sections.get(name).push(item)
+    }
+    const toggles = []
+    const anyOpen = () => toggles.some(({list}) => !list.hidden)
+    const updateLabel = () => {
+      toggleSections.textContent = anyOpen() ? '全部收合' : '全部展開'
+    }
+    const result = Array.from(sections, ([name, items], index) => {
+      if (name === null) return items[0]
+      const section = document.createElement('li')
+      section.className = 'wisp-project-section'
+      const title = addText(section, inRail ? 'h3' : 'h2', '')
+      const button = addText(title, 'button', '', 'wisp-section-toggle')
+      button.type = 'button'
+      button.insertAdjacentHTML('afterbegin', icon('m9 6 6 6-6 6'))
+      addText(button, 'strong', name)
+      addText(button, 'span', String(items.length))
+      const list = document.createElement('ul')
+      list.id = 'wisp-category-' + (inRail ? 'rail-' : '') + index
+      list.setAttribute('aria-label', name + '的專案')
+      list.append(...items)
+      section.append(list)
+      button.setAttribute('aria-controls', list.id)
+      const key = JSON.stringify([archivedProjects, inRail, name])
+      const show = open => {
+        list.hidden = !open
+        button.setAttribute('aria-expanded', String(open))
+      }
+      show(revealMatches || !collapsedCategories.has(key))
+      const expand = open => {
+        show(open)
+        if (revealMatches) return
+        if (open) collapsedCategories.delete(key)
+        else collapsedCategories.add(key)
+      }
+      toggles.push({list, expand})
+      button.onclick = () => {
+        expand(list.hidden)
+        if (!inRail) updateLabel()
+      }
+      return section
+    })
+    toggleSections.hidden = inRail || revealMatches || toggles.length < 2
+    if (toggleSections.hidden) toggleSections.onclick = null
+    else {
+      toggleSections.onclick = () => {
+        const open = !anyOpen()
+        for (const toggle of toggles) toggle.expand(open)
+        updateLabel()
+      }
+      updateLabel()
+    }
+    return result
+  }
+
   function renderProjects() {
     if (view !== 'projects') return
     setHeading(folder?.project || (archivedProjects ? '已封存對話' : '專案'), !folder && !archivedProjects)
@@ -617,12 +690,12 @@ function render() {
     }
     home.classList.toggle('wisp-in-project', Boolean(folder))
     rail.hidden = !folder
-    search.placeholder = folder ? '搜尋這個專案的對話' : '搜尋類別、專案或對話'
+    updateSearchHint()
     const query = search.value.trim().toLocaleLowerCase()
     const matches = text => text?.toLocaleLowerCase().includes(query)
     const found = row => matches(row.title) || matches(row.summary)
     const folders = [...groups.values()].sort((a,b) => Number(a.group === null) - Number(b.group === null))
-    const categories = new Set(folders.map(row => row.category || '未設類別'))
+    const categories = new Set(folders.map(categoryName))
     const current = categoryFilter.value
     categoryFilter.hidden = Boolean(folder) || !folders.some(row => row.category)
     categoryFilter.replaceChildren(new Option('全部類別',''), ...Array.from(categories, name => new Option(name,name)))
@@ -630,15 +703,10 @@ function render() {
     const filter = categoryFilter.hidden ? '' : categoryFilter.value
     const matchingGroups = new Set(query ? projectRows.filter(found).map(row => row.group) : [])
     const rows = folder ? projectRows.filter(row => row.group === folder.group && (!query || found(row)))
-      : folders.filter(row => (!filter || filter === (row.category || '未設類別')) &&
-          (!query || matches(row.project) || matches(row.category) || matchingGroups.has(row.group)))
-    const folderRow = row => {
-      const item = projectRow({label:row.project,summary:row.category,isFolder:true,onClick:() => selectFolder(row)})
-      if (folder && row.group === folder.group) item.firstChild.setAttribute('aria-current','page')
-      return item
-    }
-    rail.querySelector('ul').replaceChildren(...(folder ? folders.map(folderRow) : []))
-    projectList.replaceChildren(...rows.map(folder ? conversationRow : folderRow))
+      : folders.filter(row => (!filter || filter === categoryName(row)) &&
+          (!query || matches(row.project) || (row.group !== null && matches(categoryName(row))) || matchingGroups.has(row.group)))
+    rail.querySelector('ul').replaceChildren(...(folder ? folderSections(folders, true) : []))
+    projectList.replaceChildren(...(folder ? rows.map(conversationRow) : folderSections(rows, false, Boolean(query || filter))))
     markSelection()
     if (projectReadPending) projectStatus.textContent = '正在讀取專案對話…'
     else if (retry.hidden) projectStatus.textContent = query || filter ?
@@ -658,8 +726,8 @@ function render() {
     previewFirst = Boolean(value)
     const query = search.value.trim().toLocaleLowerCase()
     if (folder || !value || value.project.toLocaleLowerCase().includes(query) ||
-        value.category?.toLocaleLowerCase().includes(query)) search.value = ''
-    if (folder && value && categoryFilter.value !== (value.category || '未設類別')) categoryFilter.value = ''
+        categoryName(value).toLocaleLowerCase().includes(query)) search.value = ''
+    if (folder && value && categoryFilter.value !== categoryName(value)) categoryFilter.value = ''
     folder = value && {group:value.group,project:value.project}
     form.hidden = true
     setError()
@@ -688,6 +756,7 @@ function render() {
       form.reset()
       form.hidden = true
       projectScope = scope
+      collapsedCategories.clear()
       projectRows = []
       projectFolders = []
       nextPage = null
