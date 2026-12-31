@@ -20,6 +20,8 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
 
+import me.momonong.wisp.ProjectDirectory.Project;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -61,14 +63,9 @@ final class NativeWorkspace {
     private final Handler main = new Handler(Looper.getMainLooper());
     private static final String PENDING_CHAT = "project-chat-creation";
 
-    private static final class Project {
-        final String group, name;
-
-        Project(String group, String name) {
-            this.group = group;
-            this.name = name;
-        }
-    }
+    private String categoryFilter;
+    private String projectQuery = "";
+    private Button categoryButton;
 
     private static final Project UNFILED = new Project(null, "未分類");
 
@@ -240,20 +237,21 @@ final class NativeWorkspace {
         where.addView(r);
     }
 
-    private void monitor() {
+    private void brand() {
         LinearLayout monitor = row();
         monitor.setBackgroundResource(R.drawable.monitor);
-        monitor.setPadding(dp(19), dp(9), dp(14), dp(9));
+        monitor.setPadding(dp(12), dp(5), dp(6), dp(5));
         ImageView logo = new ImageView(app);
         logo.setImageResource(R.drawable.wisp_wordmark);
         logo.setContentDescription("Wisp");
         logo.setScaleType(ImageView.ScaleType.FIT_START);
-        monitor.addView(logo, new LinearLayout.LayoutParams(dp(103), dp(33)));
+        monitor.addView(logo, new LinearLayout.LayoutParams(dp(63), dp(20)));
         monitor.addView(new View(app), new LinearLayout.LayoutParams(0, 1, 1));
         ImageView mascot = new ImageView(app);
         mascot.setImageResource(R.drawable.wisp_icon);
-        monitor.addView(mascot, new LinearLayout.LayoutParams(dp(65), dp(65)));
-        body.addView(monitor, new LinearLayout.LayoutParams(-1, dp(90)));
+        monitor.addView(mascot, new LinearLayout.LayoutParams(dp(32), dp(32)));
+        top.addView(monitor, new LinearLayout.LayoutParams(dp(120), dp(44)));
+        top.addView(new View(app), new LinearLayout.LayoutParams(0, 1, 1));
     }
 
     private void draw() {
@@ -265,22 +263,20 @@ final class NativeWorkspace {
         top = row();
         top.setPadding(dp(6), 0, dp(6), 0);
         layout.addView(top);
-        if (page != Page.HOME) top.addView(button("返回", this::back));
-        TextView barTitle =
-                text(
-                        page == Page.HOME
-                                ? "Wisp"
-                                : page == Page.PROJECT
-                                        ? project.name
-                                        : page == Page.ARCHIVED
-                                                ? "已封存對話"
-                                                : page == Page.CATALOGUE ? "我的任務" : title,
-                        17,
-                        true);
-        barTitle.setSingleLine(true);
-        barTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        barTitle.setPadding(dp(8), 0, 0, 0);
-        top.addView(barTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        if (page == Page.HOME) {
+            top.setPadding(dp(14), dp(6), dp(6), 0);
+            brand();
+        } else {
+            top.addView(button("返回", this::back));
+            String label = page == Page.PROJECT ? project.name
+                    : page == Page.ARCHIVED ? "已封存對話"
+                    : page == Page.CATALOGUE ? "我的任務" : title;
+            TextView barTitle = text(label, 17, true);
+            barTitle.setSingleLine(true);
+            barTitle.setEllipsize(TextUtils.TruncateAt.END);
+            barTitle.setPadding(dp(8), 0, 0, 0);
+            top.addView(barTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        }
         top.addView(button("手機設定", settings));
         Button more = button("⋮", () -> {});
         more.setMinWidth(dp(44));
@@ -303,6 +299,7 @@ final class NativeWorkspace {
                     menu.show();
                 });
         top.addView(more);
+        if (page == Page.HOME) projectTools();
         line(layout);
         scroll = new ScrollView(app);
         body = column();
@@ -418,12 +415,12 @@ final class NativeWorkspace {
 
     private Project projectOf(JSONObject row) {
         String group = row.isNull("group") ? null : row.optString("group", null);
-        return group == null ? UNFILED : new Project(group, str(row, "project", "未命名專案"));
+        return group == null ? UNFILED : new Project(group, str(row, "project", "未命名專案"), str(row, "category", ""));
     }
 
     private void rememberProject(JSONObject row) {
         Project folder = projectOf(row);
-        if (folder.group != null) projects.putIfAbsent(folder.group, folder);
+        if (folder.group != null) projects.put(folder.group, folder);
     }
 
     private void rememberConversation(JSONObject row) throws Exception {
@@ -440,16 +437,115 @@ final class NativeWorkspace {
         return folders.values();
     }
 
+    private void projectTools() {
+        LinearLayout tools = row();
+        tools.setPadding(dp(16), dp(6), dp(16), dp(6));
+        categoryButton = button("", this::chooseCategory);
+        categoryButton.setSingleLine(true);
+        categoryButton.setEllipsize(TextUtils.TruncateAt.END);
+        categoryButton.setBackgroundResource(R.drawable.category_button);
+        categoryButton.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                0, 0, R.drawable.category_arrow, 0);
+        categoryButton.setCompoundDrawablePadding(dp(4));
+        categoryButton.setPadding(dp(10), 0, dp(8), 0);
+        tools.addView(categoryButton, new LinearLayout.LayoutParams(0, -2, 4));
+        SearchView search = new SearchView(app);
+        search.setIconifiedByDefault(false);
+        search.setQueryHint("搜尋專案");
+        search.setMaxWidth(Integer.MAX_VALUE);
+        search.setQuery(projectQuery, false);
+        search.setMinimumHeight(dp(48));
+        search.setOnQueryTextListener(
+                new SearchView.OnQueryTextListener() {
+                    @Override public boolean onQueryTextSubmit(String query) {
+                        search.clearFocus();
+                        return true;
+                    }
+
+                    @Override public boolean onQueryTextChange(String query) {
+                        if (!active || page != Page.HOME || query.equals(projectQuery)) return false;
+                        projectQuery = query;
+                        renderProjects();
+                        scroll.scrollTo(0, 0);
+                        return true;
+                    }
+                });
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -2, 6);
+        size.setMarginStart(dp(6));
+        tools.addView(search, size);
+        layout.addView(tools);
+    }
+
+    private void chooseCategory() {
+        ProjectDirectory directory = new ProjectDirectory(projectList(), categoryFilter, "");
+        ArrayList<String> values = new ArrayList<>();
+        values.add(null);
+        values.addAll(directory.counts.keySet());
+        String[] labels = new String[values.size()];
+        for (int i = 0; i < values.size(); i++) {
+            String key = values.get(i);
+            int count = key == null ? directory.total : directory.counts.get(key);
+            labels[i] = ProjectDirectory.title(key) + "  ·  " + count;
+        }
+        projectDialog =
+                new AlertDialog.Builder(app)
+                        .setTitle("篩選專案類別")
+                        .setSingleChoiceItems(
+                                labels, values.indexOf(directory.selected),
+                                (dialog, index) -> {
+                                    dialog.dismiss();
+                                    categoryFilter = values.get(index);
+                                    renderProjects();
+                                    scroll.scrollTo(0, 0);
+                                })
+                        .setNegativeButton("取消", null)
+                        .show();
+    }
+
+    private void projectSections() {
+        ProjectDirectory directory = new ProjectDirectory(projectList(), categoryFilter, projectQuery);
+        categoryFilter = directory.selected;
+        String label = ProjectDirectory.title(categoryFilter);
+        categoryButton.setText(label);
+        categoryButton.setContentDescription("篩選專案類別，目前為" + label);
+        categoryButton.setEnabled(!directory.counts.isEmpty());
+        LinearLayout header = row();
+        TextView title = text("專案", 23, true);
+        header.addView(title);
+        String total = directory.shown == directory.total
+                ? String.valueOf(directory.total) : directory.shown + " / " + directory.total;
+        TextView count = text(projectsLoaded ? total : "", 15, false);
+        count.setPadding(dp(10), 0, 0, 0);
+        count.setTextColor(color(R.color.entry_muted));
+        header.addView(count, new LinearLayout.LayoutParams(0, -2, 1));
+        header.addView(button("新增專案", () -> askProjectName(null)));
+        body.addView(header);
+        directory.sections.forEach(
+                (key, folders) -> {
+                    LinearLayout section = row();
+                    section.setPadding(0, dp(16), dp(4), dp(8));
+                    TextView name = text(ProjectDirectory.title(key), 15, true);
+                    name.setTextColor(color(R.color.entry_green));
+                    if (android.os.Build.VERSION.SDK_INT >= 28) name.setAccessibilityHeading(true);
+                    section.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+                    TextView amount = text(String.valueOf(folders.size()), 14, false);
+                    amount.setTextColor(color(R.color.entry_muted));
+                    section.addView(amount);
+                    body.addView(section);
+                    for (Project folder : folders) folderItem(folder);
+                });
+        if (projectsLoaded && directory.shown == 0) {
+            TextView empty = text(directory.total == 0 ? "還沒有專案。" : "沒有符合的專案。", 15, false);
+            empty.setTextColor(color(R.color.entry_muted));
+            empty.setPadding(0, dp(12), 0, dp(20));
+            body.addView(empty);
+        }
+    }
+
     private void renderProjects() {
         body.removeAllViews();
         if (page == Page.HOME) {
-            monitor();
-            LinearLayout header = row();
-            header.addView(text("專案", 24, true), new LinearLayout.LayoutParams(0, dp(54), 1));
-            header.addView(button("新增專案", () -> askProjectName(null)));
-            body.addView(header);
-            for (Project folder : projectList()) folderItem(folder);
-            folderItem(UNFILED);
+            projectSections();
         } else {
             LinearLayout header = row();
             header.addView(text("對話", 22, true), new LinearLayout.LayoutParams(0, dp(54), 1));
@@ -479,6 +575,8 @@ final class NativeWorkspace {
             body.addView(older);
         }
         if (page == Page.HOME) {
+            heading(body, "其他");
+            folderItem(UNFILED);
             item(
                     body,
                     "我的任務",

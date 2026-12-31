@@ -236,7 +236,16 @@ try {
     await folders.getByRole('button',{name:'工作坊'}).waitFor()
     assert(await home.evaluate(el=>el.scrollWidth<=el.clientWidth))
     assert(await folders.locator('button').evaluateAll(nodes=>nodes.every(el=>el.getBoundingClientRect().height>=44)))
-    assert(await categories.evaluate(el=>el.getBoundingClientRect().height>=44))
+    assert(await home.locator('.wisp-home-actions button:visible,.wisp-project-tools button:visible')
+      .evaluateAll(nodes=>nodes.length===5 && nodes.every(el=>el.getBoundingClientRect().height>=44)))
+    const categoryBox=await categories.boundingBox(), searchBox=await search.boundingBox()
+    assert(categoryBox.height>=44 && searchBox.height>=44)
+    assert(Math.abs(categoryBox.y-searchBox.y)<1 && categoryBox.x+categoryBox.width<searchBox.x)
+    if(width>=768) {
+      const tabs=await home.getByRole('button',{name:'專案',exact:true}).boundingBox()
+      const create=await home.getByRole('button',{name:'新對話',exact:true}).boundingBox()
+      assert(Math.abs(tabs.y+tabs.height/2-create.y-create.height/2)<1)
+    }
     if (output) await page.screenshot({path:output+'/project-categories-'+width+'.png'})
     await folders.getByRole('button',{name:'KaChing'}).click()
     if (width<1000) await home.getByRole('button',{name:'檢閱「手機首頁優先顯示持股」'}).click()

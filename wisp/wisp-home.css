@@ -5,6 +5,7 @@
   --w-ink: light-dark(#201f1c,#fcf9ee);
   --w-muted: light-dark(#605f59,#bdbbb3);
   --w-rule: light-dark(#e3e3df,#3b3b38);
+  --w-control: light-dark(#d1d1ca,#4c4c49);
   --w-hover: light-dark(#eae7de,#2a2a28);
   --w-signal: light-dark(#24612f,#88f673);
   --w-focus: light-dark(#257234,#99fb82);
@@ -19,33 +20,43 @@
 #wisp-home [hidden], #wisp-home[hidden], #wisp-controls[hidden], #wisp-controls [hidden], #wisp-controls [data-resume] {display:none}
 #wisp-home {position:fixed; inset:0; z-index:2147483645; overflow:auto}
 #wisp-home::before {content:""; display:block; height:32px; -webkit-app-region:drag}
-.wisp-inner {width:min(840px,calc(100% - 72px)); margin:clamp(4px,3vh,36px) auto 56px}
+.wisp-inner {position:relative; width:min(840px,calc(100% - 72px)); margin:clamp(4px,2vh,20px) auto 56px}
 #wisp-home .wisp-monitor {
-  position:relative; padding:9px 9px 22px; border-radius:22px;
-  background:#ded8cf; color:#fffbeb; margin-bottom:clamp(24px,4.4vh,44px);
+  position:absolute; inset:0 auto auto 0; padding:4px 4px 10px; border-radius:11px; width:144px;
+  background:#ded8cf; color:#fffbeb;
 }
 .wisp-monitor::after {
-  content:""; position:absolute; right:26px; bottom:9px; width:54px; height:5px; background:#171613;
+  content:""; position:absolute; right:12px; bottom:4px; width:24px; height:3px; background:#171613;
 }
 .wisp-screen {
-  display:flex; height:clamp(96px,13vh,132px); align-items:center; justify-content:space-between;
-  overflow:hidden; border:4px solid #a09b91; border-radius:15px; background:#030305;
-  padding-inline:clamp(20px,3.2vw,40px) clamp(10px,3vw,38px);
+  display:flex; align-items:center; justify-content:space-between; height:44px; padding:0 6px 0 12px;
+  overflow:hidden; border:2px solid #a09b91; border-radius:8px; background:#030305;
 }
-.wisp-screen svg {width:clamp(88px,15vw,137px); height:auto}
+.wisp-screen svg {width:62px; height:auto}
 .wisp-guest {aspect-ratio:1.04; height:100%; position:relative; overflow:hidden; align-self:flex-end}
 .wisp-guest img {position:absolute; width:auto; height:142%; max-width:none; left:50%; transform:translateX(-50%); bottom:-29%}
-.wisp-heading, .wisp-catalogue-meta {display:flex; align-items:center; flex-wrap:wrap; gap:4px 16px}
-.wisp-heading {justify-content:space-between}
-#wisp-home h1 {font-size:clamp(24px,3vw,32px); font-weight:650; line-height:1.3; margin:0; outline:none}
+.wisp-heading {display:flex; align-items:center; padding-inline-start:164px; gap:12px; min-height:58px}
+#wisp-home h1 {min-width:0; overflow-wrap:anywhere; font-size:24px; font-weight:650; line-height:1.3; margin:0; outline:none}
+#wisp-home .wisp-sr-only {
+  position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden; white-space:nowrap;
+}
+#wisp-home .wisp-icon {flex:none; pointer-events:none}
 :is(#wisp-home,#wisp-controls) :is(button,summary) {
   display:inline-flex; align-items:center; gap:9px; min-height:44px; padding:0; border:0;
   font:inherit; color:inherit; cursor:pointer; background:transparent; text-align:start;
 }
-#wisp-home button[data-enter] {
-  background:var(--w-ink); color:var(--w-paper); border-radius:8px; padding:8px 18px; font-weight:600;
+#wisp-home .wisp-home-actions {display:flex; flex:none; margin-inline-start:auto; gap:4px}
+#wisp-home :is(.wisp-home-actions,.wisp-project-tools) button {
+  justify-content:center; gap:6px; font-size:14px; padding-inline:10px; border-radius:8px; font-weight:500;
 }
-#wisp-home button[data-enter]:hover {opacity:.86}
+#wisp-home :is([data-settings],[data-archived-chats],[data-folders]) {color:var(--w-muted)}
+#wisp-home button[data-enter] {border:1px solid var(--w-control); padding-inline:14px}
+#wisp-home :is(.wisp-home-actions,.wisp-project-tools) button:hover {background:var(--w-hover); color:var(--w-ink)}
+#wisp-home .wisp-project-tools button[data-new-chat] {
+  background:var(--w-ink); color:var(--w-paper); font-weight:600; padding-inline:14px;
+}
+#wisp-home .wisp-project-tools button[data-new-chat]:hover {opacity:.86}
+.wisp-catalogue-meta {display:flex; align-items:center; flex-wrap:wrap; gap:4px 16px}
 #wisp-home .wisp-catalogue-meta {
   position:relative; margin:4px 0 8px; min-height:44px; color:var(--w-muted); font-size:14px;
   font-variant-numeric:tabular-nums;
@@ -145,31 +156,37 @@ body.wisp-in-chat section[aria-label="日常 Goal"] > small[role=status]::before
 body.wisp-in-chat section[aria-label="目標確認"] summary {padding-block:4px}
 @media (max-width:600px) {
   .wisp-inner {width:calc(100% - 36px); margin-top:4px}
-  #wisp-home .wisp-monitor {padding:6px 6px 16px; border-radius:17px}
-  .wisp-monitor::after {right:18px; height:4px; width:38px; bottom:6px}
-  .wisp-screen {height:90px; border-radius:12px; border-width:3px}
   #wisp-home li button {gap:6px 12px; grid-template-columns:12px minmax(0,1fr) 12px; padding:12px 4px}
   #wisp-home li small {grid-column:2; grid-row:2; font-size:13px}
   #wisp-home li button::after {grid-column:3; grid-row:1/3}
-  #wisp-home button[data-enter] {font-size:14px; padding-inline:12px}
   #wisp-home .wisp-catalogue-meta {column-gap:12px; font-size:13px}
   #wisp-home [data-archive] .wisp-wide {display:none}
 }
 
-#wisp-home .wisp-home-actions, #wisp-home .wisp-home-nav {
-  display:flex; align-items:center; flex-wrap:wrap; gap:4px 16px;
+#wisp-home .wisp-toolbar {
+  position:relative; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap;
+  gap:8px 16px; margin:14px 0 16px; border-bottom:1px solid var(--w-rule);
 }
-#wisp-home .wisp-home-nav {position:relative; border-bottom:1px solid var(--w-rule); margin-top:12px}
-#wisp-home [data-view] {border-bottom:2px solid transparent}
-#wisp-home [data-view][aria-pressed=true] {border-color:var(--w-signal); font-weight:650}
+#wisp-home .wisp-home-nav {display:flex; align-items:center; flex-wrap:wrap; gap:4px 22px}
+#wisp-home button[data-view] {
+  color:var(--w-muted); font-size:18px; min-height:60px; border-bottom:2px solid transparent; margin-bottom:-1px;
+}
+#wisp-home button[data-view]:hover {color:var(--w-ink)}
+#wisp-home button[data-view][aria-pressed=true] {color:var(--w-ink); border-color:var(--w-signal); font-weight:650}
+#wisp-home [data-case-notices] {color:var(--w-muted); font-size:14px}
+#wisp-home .wisp-project-tools:not([hidden]) {display:flex; gap:4px; flex-wrap:wrap}
 #wisp-home [data-projects] [role=status] {color:var(--w-muted); margin:0}
 #wisp-home [data-home-error] {margin:8px 0; color:light-dark(#8a351e,#ffb7a4)}
-#wisp-home [data-projects] .wisp-catalogue-meta {justify-content:flex-start}
-#wisp-home [data-projects] .wisp-catalogue-meta button:hover {text-decoration:underline}
-#wisp-home .wisp-project-list li button {grid-template-columns:12px minmax(0,1fr) 12px}
-#wisp-home .wisp-project-folder button::before {
-  background:var(--w-muted); border:none; width:13px; height:11px;
-  clip-path:polygon(0 0,43% 0,60% 25%,100% 25%,100% 100%,0 100%);
+#wisp-home .wisp-project-folder button {
+  grid-template-columns:18px minmax(0,1fr) 12px; gap:12px; padding:10px; min-height:54px;
+}
+#wisp-home .wisp-project-folder button::before {display:none}
+#wisp-home .wisp-project-folder .wisp-icon {color:var(--w-muted)}
+@media (min-width:601px) {
+  #wisp-home .wisp-project-list .wisp-project-folder .wisp-project-caption {
+    grid-template-columns:minmax(0,1fr) minmax(0,30%); align-items:center; gap:14px;
+  }
+  #wisp-home .wisp-project-list .wisp-project-folder .wisp-project-summary {text-align:end}
 }
 #wisp-home .wisp-project-caption {display:grid; gap:2px; min-width:0}
 #wisp-home .wisp-task-title, #wisp-home .wisp-project-caption > span {
@@ -189,14 +206,51 @@ body.wisp-in-chat section[aria-label="目標確認"] summary {padding-block:4px}
 #wisp-home :is(.wisp-project-workspace,.wisp-conversations,[data-review]) {min-width:0}
 #wisp-home .wisp-project-workspace {display:grid; gap:20px; align-items:start}
 #wisp-home .wisp-project-workspace h2 {font-size:15px; margin:0; font-weight:650}
-#wisp-home .wisp-project-filters {display:flex; gap:8px; margin-bottom:12px}
+#wisp-home .wisp-project-filters {display:flex; gap:10px; margin-bottom:12px}
+#wisp-home .wisp-project-filters label {position:relative; min-width:0}
+#wisp-home .wisp-category {max-width:42%}
+#wisp-home .wisp-category:has(select[hidden]) {display:none}
+#wisp-home .wisp-search {flex:1}
 #wisp-home .wisp-project-filters :is(input,select) {
-  min-width:0; min-height:44px; background:var(--w-panel); color:var(--w-ink);
-  border:1px solid var(--w-rule); border-radius:10px; font:inherit; padding:8px 12px;
+  width:100%; min-width:0; min-height:44px; background:var(--w-panel); color:var(--w-ink);
+  border:1px solid var(--w-control); border-radius:8px; font:inherit; font-size:15px; padding:8px 12px;
 }
-#wisp-home .wisp-project-filters input {flex:1}
-#wisp-home .wisp-project-filters select {max-width:42%; text-overflow:ellipsis}
-#wisp-home .wisp-project-filters :focus {outline:2px solid var(--w-focus)}
+#wisp-home .wisp-project-filters select {
+  appearance:none; padding-inline-end:38px; text-overflow:ellipsis; cursor:pointer;
+}
+#wisp-home .wisp-project-filters input {padding-inline-start:38px}
+#wisp-home .wisp-project-filters input::placeholder {color:var(--w-muted); opacity:1}
+#wisp-home .wisp-project-filters .wisp-icon {
+  position:absolute; top:50%; transform:translateY(-50%); color:var(--w-muted);
+}
+#wisp-home .wisp-category .wisp-icon {inset-inline-end:12px}
+#wisp-home .wisp-search .wisp-icon {inset-inline-start:12px}
+#wisp-home .wisp-project-filters :focus-visible {outline:2px solid var(--w-focus); outline-offset:2px}
+@media (max-width:700px) {
+  #wisp-home .wisp-monitor {width:120px}
+  .wisp-screen {height:36px; padding-inline-start:8px}
+  .wisp-screen svg {width:52px}
+  .wisp-heading {padding-inline-start:132px; min-height:50px; flex-wrap:wrap}
+  #wisp-home h1:not(.wisp-sr-only) {order:1; margin-inline-start:-132px; flex:1 0 calc(100% + 132px); font-size:22px}
+  #wisp-home .wisp-toolbar {margin:8px 0 12px; border:none}
+  #wisp-home .wisp-home-nav {width:100%; border-bottom:1px solid var(--w-rule)}
+  #wisp-home button[data-view] {min-height:50px}
+  #wisp-home .wisp-project-tools {width:100%; justify-content:flex-end}
+  #wisp-home .wisp-project-tools :is([data-archived-chats],[data-folders]) {margin-inline-end:auto; padding-inline-start:0}
+  #wisp-home .wisp-project-filters :is(input,select) {font-size:14px}
+  #wisp-home .wisp-project-folder button {padding-inline:4px}
+}
+@media (max-width:440px) {
+  #wisp-home button[data-enter] {padding-inline:8px}
+  #wisp-home button[data-settings] {width:44px}
+  #wisp-home button[data-settings] span {display:none}
+  #wisp-home .wisp-project-tools button {font-size:13px; gap:4px; padding-inline:4px}
+  #wisp-home .wisp-project-tools button[data-new-chat] {padding-inline:8px}
+  #wisp-home .wisp-project-tools .wisp-icon {width:16px}
+}
+@media (max-width:360px) {
+  #wisp-home [data-archived-chats] .wisp-icon {display:none}
+}
 #wisp-home .wisp-conversations > [role=status]:not(:empty) {margin-bottom:10px; font-size:14px}
 #wisp-home .wisp-project-chat {display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center}
 #wisp-home .wisp-project-chat > button:first-child {grid-template-columns:12px minmax(0,1fr)}
@@ -252,19 +306,9 @@ body.wisp-in-chat section[aria-label="目標確認"] summary {padding-block:4px}
 @media (max-width:400px) {
   :is(#wisp-home,#wisp-controls) .wisp-review-header h2 {flex-basis:100%}
 }
-#wisp-home.wisp-in-project h1 {overflow-wrap:anywhere; min-width:0}
 @media (min-width:1000px) {
   #wisp-home .wisp-review-description {display:none}
   #wisp-home.wisp-in-project .wisp-inner {position:relative; width:min(1420px,calc(100% - 80px)); margin-top:8px}
-  #wisp-home.wisp-in-project .wisp-monitor {
-    position:absolute; inset:0 auto auto 0; padding:4px 4px 10px; border-radius:11px; width:144px;
-  }
-  #wisp-home.wisp-in-project .wisp-monitor::after {height:3px; width:24px; bottom:4px; right:12px}
-  #wisp-home.wisp-in-project .wisp-screen {
-    height:44px; padding:0 6px 0 12px; border-radius:8px; border-width:2px;
-  }
-  #wisp-home.wisp-in-project .wisp-monitor svg {width:62px}
-  #wisp-home.wisp-in-project .wisp-heading {padding-inline-start:170px; min-height:58px}
   #wisp-home.wisp-in-project .wisp-project-workspace {grid-template-columns:minmax(158px,19%) minmax(0,1fr)}
   #wisp-home.wisp-in-project .wisp-project-workspace:has([data-review]:not([hidden])) {
     grid-template-columns:minmax(158px,19%) minmax(0,1fr) minmax(330px,32%);
@@ -273,11 +317,11 @@ body.wisp-in-chat section[aria-label="目標確認"] summary {padding-block:4px}
   #wisp-home [data-project-rail] h2 {line-height:44px; color:var(--w-muted); font-weight:500}
   #wisp-home [data-project-rail] li {border:none}
   #wisp-home [data-project-rail] li button {
-    grid-template-columns:14px minmax(0,1fr); gap:10px; padding:10px;
+    grid-template-columns:18px minmax(0,1fr); gap:10px; padding:10px;
     font-size:15px; min-height:46px; border-radius:8px;
   }
   #wisp-home [data-project-rail] [aria-current] {background:var(--w-hover); color:var(--w-signal)}
-  #wisp-home [data-project-rail] [aria-current]::before {background:currentColor}
+  #wisp-home [data-project-rail] [aria-current] .wisp-icon {color:currentColor}
   #wisp-home [data-review] {grid-column:3}
   #wisp-home :is([data-review],[data-project-rail]) {
     position:sticky; top:12px; max-height:calc(100vh - 40px); overflow:auto;
