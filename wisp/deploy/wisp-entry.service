@@ -1,0 +1,26 @@
+[Unit]
+Description=Wisp browser session exchange
+Requires=wisp-entry.socket
+After=wisp-entry.socket
+
+[Service]
+Type=exec
+DynamicUser=yes
+ExecStart=/usr/bin/python3 -IB /opt/wisp-entry/browser_entry.py
+LoadCredentialEncrypted=workspace:/etc/credstore.encrypted/wisp-entry
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
+CapabilityBoundingSet=
+LockPersonality=yes
+LimitCORE=0
+MemoryMax=96M
+UMask=0077
