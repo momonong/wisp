@@ -240,6 +240,49 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(self.record.read_text(encoding='utf-8'), 'occupied')
         self.assertFalse(self.prints)
 
+    def test_verified_development_reply_survives_interrupted_publication(self):
+        self.packet['slot'] = 'development'
+        kw = dict(slot='development', digest=digest(self.packet), state_dir=self.state)
+        with patch.object(worker, '_commit', side_effect=OSError('publication error')):
+            with self.assertRaisesRegex(worker.WorkerError, 'unknown'):
+                worker.run_job(self.packet, **kw)
+        self.assertEqual(json.loads(self.record.read_text())['status'], 'unknown')
+        self.assertTrue(hasattr(worker, 'recover_job'))
+        other = dict(self.packet, prompt='different task')
+        with self.assertRaises(worker.WorkerError):
+            worker.recover_job(other, **{**kw, 'digest':digest(other)})
+        self.login = 'someone-else@example.org'
+        with self.assertRaises(worker.WorkerError):
+            worker.recover_job(self.packet, **kw)
+        self.login = LOGIN
+        receipt = worker.recover_job(self.packet, **kw)
+        self.assertEqual(receipt['response'], self.answer['response'])
+        self.assertEqual(receipt['conversation_id'], self.answer['conversation_id'])
+        self.assertEqual(worker.recover_job(self.packet, **kw), receipt)
+        self.assertEqual(json.loads(self.record.read_text()), receipt)
+        self.assertEqual(len(self.prints), 1)
+
+    def test_altered_verified_response_cannot_be_reconciled(self):
+        self.packet['slot'] = 'development'
+        kw = dict(slot='development', digest=digest(self.packet), state_dir=self.state)
+        receipt = worker.run_job(self.packet, **kw)
+        self.record.write_text(json.dumps(dict(receipt, response='substituted')))
+        with self.assertRaises(worker.WorkerError):
+            worker.recover_job(self.packet, **kw)
+        self.assertEqual(len(self.prints), 1)
+
+    def test_no_receipt_means_no_redispatch_or_guessed_result(self):
+        self.packet['slot'] = 'development'
+        kw = dict(slot='development', digest=digest(self.packet), state_dir=self.state)
+        self.send = lambda argv: subprocess.CompletedProcess(argv, 1, '', 'private')
+        with self.assertRaises(worker.WorkerError):
+            worker.run_job(self.packet, **kw)
+        self.assertTrue(hasattr(worker, 'recover_job'))
+        with self.assertRaises(worker.WorkerError):
+            worker.recover_job(self.packet, **kw)
+        self.assertEqual(len(self.prints), 1)
+        self.assertEqual(json.loads(self.record.read_text())['status'], 'unknown')
+
     def test_commit_failure_preserves_unknown(self):
         with patch.object(worker.os, 'replace', side_effect=OSError('private')):
             with self.assertRaisesRegex(worker.WorkerError, '^unknown$'):

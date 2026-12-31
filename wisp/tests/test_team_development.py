@@ -162,6 +162,101 @@ class TeamTests(unittest.TestCase):
         self.assertEqual(self.execute(original).status_code,409)
         self.assertEqual(len(self.calls),4)
 
+    def test_reconcile_saved_work_then_continue_without_replaying_it(self):
+        self.goal()
+        class LostWorker(BaseException):
+            pass
+        self.account['gemini'] = 'b' * 24
+        worker = self.team.agy_worker
+        saved = []
+        def interrupted(task, job, name, principal, prompt, store, transport):
+            answer, _ = self.step(task, job, name, principal, prompt, store, transport)
+            if name != 'gemini' or saved:
+                return answer, {}
+            packet = dict(job=job, slot='development', salt=task['_team_auth']['salt'],
+                          account=principal, model=self.team.subscriptions.MODELS[name], prompt=prompt)
+            raw = json.dumps(dict(status='SUCCESS', num_turns=1, usage={'total_tokens':7},
+                                  conversation_id='12121212-1212-1212-1212-121212121212', response=answer))
+            with patch.object(worker, '_call', return_value=raw), \
+                    patch.object(worker, '_login', return_value=(principal, 'private@example.org')):
+                saved.append(worker.run_job(packet, slot='development', state_dir=store.root/'agy-jobs',
+                                            digest=self.team.agy_dispatch._digest(packet)))
+            raise LostWorker()
+
+        self.team._dispatch.side_effect = interrupted
+        probe = ('agy', dict(account=self.account['gemini'], models=[self.team.subscriptions.MODELS['gemini']]))
+        with patch.object(worker, '_inspect', return_value=probe):
+            ident = self.scope['task_id']
+            token = self.team.preview(self.service, 'chat', ident, 1)['confirmation']
+            with self.assertRaises(LostWorker):
+                self.team.approve(self.service, 'chat', ident, 1, token)
+            owner = {'pid':72, 'start':103}
+            running = self.service.store.update(ident, lambda t: t.update(worker=owner))
+            child = type('Child', (), {'wait':lambda self:1})()
+            self.core.executor.observe_owner_exit(self.service, running, child, owner)
+            t = self.row()
+            self.assertEqual(t['status'], 'TERMINATION_UNKNOWN')
+            self.assertEqual(t['requests'][-1]['id'], saved[0]['job'])
+            self.assertTrue(hasattr(self.team, 'reconcile_work'))
+            args = (self.service, 'chat', self.scope['task_id'], 1)
+            with self.assertRaises(ValueError):
+                self.team.reconcile_work(*args, actor='delegated-operator')
+            self.assertEqual(t, self.row())
+            self.team.reconcile_work(*args, actor='human')
+            self.assertEqual(self.row()['requests'][-1]['usage']['total_tokens'], 7)
+            with self.assertRaises(ValueError):
+                self.team.reconcile_work(*args, actor='human')
+            importlib.import_module(self.api.name + '.team_resume').resume(*args)
+        t = self.row()
+        self.assertEqual(t['status'], 'REVIEW', t.get('error'))
+        self.assertEqual([r['phase'] for r in t['requests']], ['plan','work','work','repair'])
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(t['requests'][2]['id'], saved[0]['job'])
+
+    def test_bad_plan_replans_once_and_keeps_receipts_and_repair(self):
+        self.goal()
+        seen = []
+        def broken(*args):
+            prompt = args[4]
+            if 'writable' in json.loads(prompt.split('\n', 1)[1]):
+                seen.append(prompt)
+                if len(seen) == 1:
+                    return 'not json PRIVATE_BAD_ANSWER', {}
+            return self.step(*args)
+        self.team._dispatch.side_effect = broken
+        self.execute()
+        task = self.row()
+        self.assertEqual(task['status'], 'REVIEW', task.get('error'))
+        self.assertEqual(len(seen), 2)
+        self.assertIn('invalid_json', seen[1])
+        self.assertNotIn('PRIVATE_BAD_ANSWER', str(task) + seen[1])
+        self.assertEqual([r['phase'] for r in task['requests']], ['plan','plan','work','work','repair'])
+        self.assertEqual(task['requests_used'], 5)
+        self.assertLessEqual(task['requests_used'], task['limits']['max_requests'])
+        self.assertEqual(task['team']['plan_errors'][0]['job'], task['requests'][0]['id'])
+        self.assertTrue(self.service.public(task)['team_verified'])
+
+    def test_planner_retry_is_bounded_and_explains_the_rejection(self):
+        self.goal()
+        self.team._dispatch.side_effect = lambda *args: ('{"steps":[]}', {})
+        self.execute()
+        task = self.row()
+        self.assertEqual(task['requests_used'], 2)
+        self.assertEqual(task['status'], 'FAILED')
+        self.assertEqual(task['team']['plan_error'], 'empty')
+        summary = importlib.import_module(self.api.name + '.team_summary')
+        self.assertIn('沒有列出', summary.brief(task))
+        self.assertEqual(task['changes'], [])
+
+    def test_unconfirmed_plan_is_not_a_bad_format_retry(self):
+        self.goal()
+        self.team._dispatch.side_effect = TimeoutError()
+        self.execute()
+        task = self.row()
+        self.assertEqual(task['requests_used'], 1)
+        self.assertEqual(task['requests'][0]['status'], 'unknown')
+        self.assertNotIn('plan_errors', task['team'])
+
     def test_plan_may_not_add_work_or_write_the_test(self):
         self.goal()
         self.team._dispatch.side_effect = lambda *a: (json.dumps(

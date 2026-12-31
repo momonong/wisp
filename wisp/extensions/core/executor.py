@@ -192,9 +192,15 @@ def observe_owner_exit(service, task, child, owner):
         try:
             # A supervised, exited process may have a complete subscription checkpoint.
             # A missing supervisor, host hold, or unknown remote request is never sufficient.
-            confirmed = (exit_code in (0, 1) and bool(current.get('project_plan'))
-                         and bool((current.get('_team_auth') or {}).get('progress'))
-                         and all(r['status'] == 'completed' for r in current['requests']))
+            requests = current.get('requests') or []
+            last = requests[-1] if requests else {}
+            auth = current.get('_team_auth') or {}
+            complete = bool(auth.get('progress')) and all(r['status'] == 'completed' for r in requests)
+            # Confirm only the supervised process exit. An in-flight delivery stays
+            # unknown until the original local Gemini receipt passes reconciliation.
+            delivery = (bool(auth) and last.get('service') == 'gemini' and last.get('phase') == 'work'
+                        and last.get('status') in ('inflight', 'unknown', 'completed'))
+            confirmed = exit_code in (0, 1) and bool(current.get('project_plan')) and (complete or delivery)
             service.terminated(task['objective_id'], task['approval_version'], confirmed=confirmed, guard=unsettled)
         except ValueError as error:
             if str(error) not in ('VERSION_CONFLICT', 'TERMINATION_OBSERVATION_STALE'):
