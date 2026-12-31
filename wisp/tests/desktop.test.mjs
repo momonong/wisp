@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
 
-async function load({revealPane,initialSession='chat-a',request,navigate,settings,localStorage,focusedUsage,openSession,openWorkspace,composerHost,document,streamdown,userAgent='',protocol='https:',nativeHome=false,viewport={width:1400,height:900,narrow:false},touch=false}={}){
+async function load({revealPane,initialSession='chat-a',request,navigate,settings,localStorage,focusedUsage,openSession,openWorkspace,composerHost,document,streamdown,userAgent='',protocol='https:',origin,nativeHome=false,viewport={width:1400,height:900,narrow:false},touch=false}={}){
   let session=initialSession,profile='',epoch=1;
   let hookIndex=0,states,effects,pendingEffects;
   const timers=new Set();
@@ -25,7 +25,7 @@ async function load({revealPane,initialSession='chat-a',request,navigate,setting
     useGatewayActivationEpoch:()=>epoch,useValue:a=>a.get(),Button:'button',Textarea:'textarea',TRANSCRIPT_DIRECTIVE_AREA:'transcript.directives',
     Popover:'popover-shell',PopoverContent:'popover-content',PopoverTrigger:'popover-trigger',Dialog:'dialog-shell',DialogContent:'dialog-content',DialogTitle:'dialog-title',DialogTrigger:'dialog-trigger',
     ...(streamdown?{Streamdown:streamdown}:{})};
-  const window={navigator:{userAgent},location:{protocol},matchMedia:()=>({matches:touch}),localStorage};
+  const window={navigator:{userAgent},location:{protocol,origin},matchMedia:()=>({matches:touch}),localStorage};
   if(nativeHome){
     window.top=window;
     window.wispDesktop={tasks:async()=>[]};
@@ -2794,6 +2794,48 @@ test('manual override or a conversation change invalidates the old team confirma
   await switchSession();await second();
   assert.equal(calls.length,2);
   assert.equal(flow.render(),null);
+});
+
+test('overview polls only projects, opens the exact owner and never approves a task on navigation',async()=>{
+  const calls=[],opened=[],entries=[];
+  const driver=await load({userAgent:'iPad',initialSession:null,origin:'https://wisp.momonong.me',
+    openSession:async id=>{opened.push(id);driver.focusSession(id);}});
+  assert.equal(driver.api.default.defaultEnabled,true);
+  assert.equal((await load({origin:'https://example.com'})).api.default.defaultEnabled,false);
+  const counts={tasks:1,conversations:1,decision:1,completed:0,running:0};
+  const item={session_id:'owner',conversation_id:'tip',title:'檢查清單',state:'decision',team_available:true,objective_id:'1'.repeat(32)};
+  const rest=async path=>{
+    calls.push(path);
+    if(path==='/project-progress')return {projects:[{counts,project:'範例',items:[item]}],totals:counts};
+    throw Error('Provider offline');
+  };
+  driver.api.default.register({register:c=>entries.push(c),rest});
+  const flow=driver.mountElement(entries.find(c=>c.id==='project-overview').render());
+  flow.render();await flow.flush();await flow.poll();await flow.flush();
+  const row=nodes(flow.render()).find(n=>n.type==='button'&&content(n).includes('檢查清單'));
+  await row.props.onClick();
+  assert.deepEqual(opened,['owner']);
+  assert.deepEqual(calls,['/project-progress','/subscriptions/limits','/project-progress']);
+  const task=nodes(flow.render()).find(n=>n.props?.fromOverview);
+  assert.equal(task.props.sessionId,'owner');
+  assert.equal(task.props.taskId,item.objective_id);
+  driver.switchProfile('separate');
+  assert(!nodes(flow.render()).some(n=>n.props?.fromOverview));
+  assert(!content(flow.render()).includes('檢查清單'));
+  await row.props.onClick();
+  assert.deepEqual(opened,['owner']);
+});
+
+test('a rejected stale confirmation requires a new preview before approval',async()=>{
+  const {flow,click}=await mountTeam(async path=>{
+    if(path.endsWith('/preview'))return teamPlan;
+    throw Error('HTTP 409: plan changed');
+  });
+  await click('預覽分工');
+  await click('批准整批開發');
+  assert.match(content(flow.render()),/預覽已失效/);
+  assert.equal(findButton(flow.render(),'批准整批開發'),undefined);
+  assert(findButton(flow.render(),'預覽分工'));
 });
 
 test('lost team response cannot resubmit using the same button',async()=>{

@@ -52,10 +52,14 @@ export function currentScope(){
   return {session,profile,owner,epoch,connection,ownerConnection,
     key:JSON.stringify([session,profile,owner,epoch,connection,ownerConnection])};
 }
-function transientReadError(error){
+function responseStatus(error){
   const message = String(error?.message ?? '');
   const prefix = message.match(/^(?:HTTP\s+)?([1-5]\d\d)(?=[:\s]|$)/i);
-  const status = error?.status ?? error?.statusCode ?? (prefix ? Number(prefix[1]) : undefined);
+  return error?.status ?? error?.statusCode ?? (prefix ? Number(prefix[1]) : undefined);
+}
+function transientReadError(error){
+  const message = String(error?.message ?? '');
+  const status = responseStatus(error);
   if(status !== undefined){
     if(message.includes('GMAIL_CONFIG_UNAVAILABLE'))return false;
     return [408,429,502,503,504].includes(status);
@@ -359,20 +363,21 @@ function remainingText(fraction){
   return pct>0&&pct<0.1?'不足 0.1%':(Math.floor(pct*10+1e-8)/10)+'%';
 }
 
-function quotaView(limits){
+function quotaView(limits,overview=false){
   if(!limits)return null;
-  return h('div',{'aria-label':'訂閱剩餘額度',style:quotaGrid},...Object.keys(subscriptionNames).filter(id=>limits[id]).map(id=>{
+  const grid=overview?{...quotaGrid,gap:'12px 26px',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,144px),1fr))'}:quotaGrid;
+  return h('div',{'aria-label':'訂閱剩餘額度',style:grid},...Object.keys(subscriptionNames).filter(id=>limits[id]).map(id=>{
     const row=limits[id],usable=row.state==='ready',windows=Array.isArray(row.windows)?row.windows:[];
     const label=usable?'可用':row.state==='exhausted'?'暫無可用額度':'查不到額度';
-    return h('section',{key:id,style:{...wrap,minWidth:0,padding:'12px',border:'1px solid var(--ui-stroke-secondary)',borderRadius:'12px'}},
+    return h('section',{key:id,style:overview?{...wrap,minWidth:0}:{...wrap,minWidth:0,padding:'12px',border:'1px solid var(--ui-stroke-secondary)',borderRadius:'12px'}},
       h('strong',null,subscriptionNames[id]),h('small',{style:muted},' · '+label),
       ...windows.map(win=>{
         const left=remainingText(win.remaining);
         const period=win.seconds===604800?'每週':win.seconds%3600===0?(win.seconds/3600)+' 小時':win.seconds+' 秒';
         return h('div',{key:win.seconds,style:{marginTop:'10px'}},
-          h('div',null,period+'剩餘 ',h('strong',null,left)),
+          h('div',{style:overview?overviewRow:undefined},period+'剩餘 ',h('strong',null,left)),
           h('progress',{value:win.remaining,max:1,'aria-label':subscriptionNames[id]+' '+period+'剩餘額度',
-            style:{display:'block',height:'7px',width:'100%',marginBlock:'6px',accentColor:win.remaining<=0.1?'#b27522':'#25856e'}}),
+            style:{display:'block',height:'7px',width:'100%',marginBlock:'6px',accentColor:win.remaining<=0.1?'#b27522':overview?'#1d5fbf':'#25856e'}}),
           h('small',{style:muted},quotaTime(win.reset_at)+' 重置'));
       }),
       h('small',{style:{...muted,display:'block',marginTop:'8px'}},quotaTime(row.checked_at)+' 查詢'));
@@ -1172,7 +1177,7 @@ function teamReceipt(task){
         h('p',{style:muted},'Wisp 已在同一份合併結果重跑指定檢查。'))));
 }
 
-export function TeamDevelopment({ctx,task,busy,enabled}){
+export function TeamDevelopment({ctx,task,busy,enabled,expanded=false}){
   const scope=useScope(),lock=useRef(false),preview=useRef(null),sent=useRef(false);
   const [requested,setRequested]=useState(''),[plan,setPlan]=useState(null),[note,setNote]=useState('');
   const [working,setWorking]=useState(false);
@@ -1203,7 +1208,7 @@ export function TeamDevelopment({ctx,task,busy,enabled}){
     }catch(error){
       if(!current())return;
       setPlan(null);
-      if(confirm&&error?.status===409){
+      if(confirm&&responseStatus(error)===409){
         sent.current=false;setNote('預覽已失效或任務已變更，請先核對原卡。');
       }else setNote(confirm?'送出結果待確認，請查原卡，勿重送。':'無法預覽分工，請核對連線與任務狀態。');
     }finally{
@@ -1238,10 +1243,10 @@ export function TeamDevelopment({ctx,task,busy,enabled}){
     h('div',{style:actionsRow},
       !sent.current&&control(working?'查詢中…':confirmation?'重新預覽':'預覽分工',()=>perform(false),{disabled:locked}),
       confirmation&&control('批准整批開發',()=>perform(true),{primary:true,disabled:locked})),
-    note&&h('p',{role:'status'},note)),Boolean(project));
+    note&&h('p',{role:'status'},note)),Boolean(project)||expanded);
 }
 
-export function TaskCard({task,ctx,act,busy,copyPatch,loadArtifact,docked=false,before,casePanel}){
+export function TaskCard({task,ctx,act,busy,copyPatch,loadArtifact,docked=false,before,casePanel,showTeam=false}){
   const [feedback,setFeedback]=useState('');
   const [loadedPreview,setPreview]=useState(null),[project,setProject]=useState(null),[confirmUndo,setConfirmUndo]=useState(null),[loadedVerify,setVerifyPreview]=useState(null);
   const [modeVersion,setModeVersion]=useState(null),[discussionVersion,setDiscussionVersion]=useState(null),[revisionVersion,setRevisionVersion]=useState(null);
@@ -1453,7 +1458,7 @@ export function TaskCard({task,ctx,act,busy,copyPatch,loadArtifact,docked=false,
     task.team_can_resume&&['PROCESS_TERMINATED','FAILED'].includes(task.status)&&h('section',null,
       h('p',{style:muted},'已保存先前的修改。接續時會核對原卡、檔案與剩餘額度。'),
       control('接續剩餘工作',()=>act(task,'resume_team'),{primary:true,disabled:busy||development?.ready!==true})),
-    ctx&&task.team_available&&(proposed||draft)&&h(TeamDevelopment,{ctx,task,busy,
+    ctx&&task.team_available&&(proposed||draft)&&h(TeamDevelopment,{ctx,task,busy,expanded:showTeam,
       enabled:draft?readyToLock:development?.ready===true,
       key:JSON.stringify([task.session_id,task.objective_id,task.approval_version])}),
     details('執行細節',h('div',null,
@@ -1635,11 +1640,11 @@ function useCompactLayout(){
   return viewport.narrow||(viewport.width>0&&viewport.width<=900)||touch;
 }
 
-function compactDialog({title,closeLabel='關閉任務',open,onOpenChange,frame,trigger,content}){
+function compactDialog({title,closeLabel='關閉任務',open,onOpenChange,frame,trigger,content,width=760}){
   return h(Dialog,{open,onOpenChange},trigger,
     open&&h(DialogContent,{showCloseButton:false,bodyClassName:'flex flex-1 flex-col overflow-hidden p-0',
       'aria-describedby':undefined,
-      style:{...workflowStyle,width:'min(calc(100% - 16px), 760px)',height:'calc(100dvh - 16px)',
+      style:{...workflowStyle,width:'min(calc(100% - 16px), '+width+'px)',height:'calc(100dvh - 16px)',
         maxWidth:'none',maxHeight:'none',...frame}},
       h('header',{style:{...box,display:'flex',justifyContent:'space-between',alignItems:'center',gap:'8px',flexShrink:0,
         paddingBlockStart:'max(8px, env(safe-area-inset-top, 0px))'}},
@@ -2294,6 +2299,146 @@ function conversationGroups(items, query){
   return [...groups.values()].sort((left,right)=>Number(left.id===null)-Number(right.id===null));
 }
 
+const overviewRow={display:'flex',justifyContent:'space-between',alignItems:'center',gap:'12px'};
+const overviewRule='1px solid var(--ui-stroke-secondary)';
+const overviewHeading={margin:0,fontSize:'18px',fontWeight:600};
+const overviewMeta={...muted,fontSize:'14px'};
+const overviewTabs={all:'全部',decision:'待決定',running:'進行中',failed:'未通過',team:'可分工'};
+
+function projectRows(project,filter,visit,busy){
+  const counts=project.counts;
+  const items=project.items.filter(item=>filter==='all'||(filter==='team'?item.team_available:item.state===filter));
+  if(filter!=='all'&&!items.length)return null;
+  const title=project.project||'未分類';
+  const row={...touchTarget,...wrap,...overviewRow,background:'transparent',color:'inherit',border:0,
+    cursor:'pointer',width:'100%',padding:'10px 0',textAlign:'left',font:'inherit'};
+  const card=item=>h('button',{key:item.objective_id,type:'button',style:row,disabled:busy,
+    onClick:()=>visit(item.session_id,item)},
+    h('span',{style:{minWidth:0}},h('span',{style:{display:'block',fontWeight:500}},item.title),
+      h('span',{style:overviewMeta},[item.summary,item.state==='running'&&item.model,
+        item.updated_at&&quotaTime(item.updated_at)].filter(Boolean).join(' · '))),
+    h('span',{style:{fontSize:'14px',flexShrink:0}},item.team_available?'預覽分工 ›':'看原卡 ›'));
+  return h('section',{key:project.group??'',style:{borderBottom:overviewRule,paddingBlock:'12px'},'aria-label':title},
+    h('div',{style:overviewRow},h('h3',{style:{...overviewHeading,...wrap}},title),
+      h('span',{style:{...overviewMeta,flexShrink:0}},counts.conversations+' 段對話')),
+    counts.tasks>0&&h('div',{style:overviewMeta},[
+      counts.decision&&counts.decision+' 待決定',counts.running&&counts.running+' 進行中',
+      counts.failed&&counts.failed+' 未通過',counts.completed+' / '+counts.tasks+' 張已完成'
+    ].filter(Boolean).join(' · ')),
+    items.length?card(items[0]):h('button',{type:'button',style:row,disabled:busy,onClick:()=>visit(project.session_id)},
+      h('span',null,project.title,h('span',{style:{...overviewMeta,display:'block'}},'還沒有任務卡')),
+      h('span',{style:{fontSize:'14px',flexShrink:0}},'開對話 ›')),
+    items.length>1&&h('details',null,h('summary',{style:{...overviewMeta,cursor:'pointer',lineHeight:'44px'}},
+      '其餘 '+(items.length-1)+' 張任務卡'),...items.slice(1).map(card)));
+}
+
+// Read the two sources separately. A slow provider must never hold up the
+// local project list. Only a visible overview polls, and only for local data.
+function useOverviewRead(ctx,scopeKey,enabled,quota){
+  const [result,setResult]=useState(null),[generation,refresh]=useState(0);
+  useEffect(()=>{
+    if(!enabled)return;
+    let alive=true,pending=false;
+    const current=()=>alive&&caseNoticeScope()===scopeKey;
+    const read=async()=>{
+      if(!current()||pending||globalThis.document?.hidden)return;
+      pending=true;
+      if(quota)setResult({scopeKey,loading:true});
+      try{
+        const value=await (quota?ctx.rest('/subscriptions/limits',{method:'POST',body:{}}):ctx.rest('/project-progress'));
+        if(quota?(!value?.codex||!value?.gemini):(!Array.isArray(value?.projects)||!value.totals))throw Error();
+        if(current())setResult({scopeKey,value,at:Date.now()});
+      }catch{
+        if(current())setResult({scopeKey,error:true});
+      }finally{pending=false;}
+    };
+    void read();
+    const timer=quota?null:setInterval(read,15000);
+    globalThis.document?.addEventListener?.('visibilitychange',read);
+    return()=>{
+      alive=false;
+      if(timer!==null)clearInterval(timer);
+      globalThis.document?.removeEventListener?.('visibilitychange',read);
+    };
+  },[scopeKey,enabled,generation,quota,ctx]);
+  return [enabled&&result?.scopeKey===scopeKey?result:null,()=>refresh(n=>n+1)];
+}
+
+function ProjectOverview({ctx,entry}){
+  const scope=useScope(),key=caseNoticeScope();
+  const [open,setOpen]=useState(entry.auto),[filter,setFilter]=useState('all');
+  const [target,setTarget]=useState(null),[problem,setProblem]=useState(null);
+  const pending=useRef(null);
+  const [opening,setOpening]=useState(null);
+  const frame=useDialogFrame(open);
+  const selected=target?.key===key?target:null;
+  const [progress,refresh]=useOverviewRead(ctx,key,open&&!selected,false);
+  const [usage,refreshUsage]=useOverviewRead(ctx,key,open&&!selected,true);
+  useEffect(()=>{entry.auto=false;},[entry]);
+  const changeOpen=next=>{
+    pending.current=null;setOpening(null);setTarget(null);setProblem(null);setOpen(next);
+  };
+  const visit=async(session,item)=>{
+    if(pending.current||!session||key!==caseNoticeScope())return;
+    const request={key,session,item};
+    pending.current=request;setOpening(request);setProblem(null);
+    try{
+      if(scope.session!==session||!sameScope(scope))
+        await host.openSession(session,{profile:scope.profile||undefined});
+      if(key!==caseNoticeScope()||pending.current!==request)return;
+      const focused=currentScope();
+      if(!item){changeOpen(false);return;}
+      if(!sameScope(focused)||focused.session!==session)throw Error();
+      setTarget(request);
+    }catch{
+      if(key===caseNoticeScope()&&pending.current===request)setProblem({key,item});
+    }finally{if(pending.current===request){pending.current=null;setOpening(null);}}
+  };
+  const data=progress?.value,totals=data?.totals;
+  const rows=data?.projects.map(p=>projectRows(p,filter,visit,opening?.key===key)).filter(Boolean);
+  const description=totals?(totals.decision?'有 '+totals.decision+' 張卡等你決定':'目前沒有待決定的卡')+
+    ' · '+totals.running+' 張進行中':null;
+  const error=problem?.key===key&&problem;
+  const content=selected?
+    (scope.session===selected.session&&sameScope(scope)?
+      h(Workflow,{ctx,taskId:selected.item.objective_id,sessionId:selected.session,fromOverview:true}):
+      h('p',{style:box,role:'alert'},'目前對話已切換。請返回總覽重新選取。')):
+    h('div',{style:{...scrollArea,...wrap,padding:'16px clamp(16px,3vw,30px) max(24px,env(safe-area-inset-bottom))',
+      fontSize:'16px',lineHeight:1.55,fontVariantNumeric:'tabular-nums'}},
+      h('div',{style:{...overviewRow,marginBottom:'12px'}},
+        h('div',null,h('h1',{style:{fontSize:'24px',fontWeight:600,margin:0}},'工作總覽'),
+          description&&h('p',{style:{margin:'4px 0',...overviewMeta}},description)),
+        control(usage?.loading?'更新中…':'重新整理',()=>{refresh();refreshUsage();},
+          {disabled:!!usage?.loading,style:{flexShrink:0}})),
+      h('section',{'aria-label':'訂閱',style:{paddingBlock:'12px',borderBlock:overviewRule}},
+        h('h2',{style:overviewHeading},'訂閱剩餘額度'),
+        usage?.error?h('p',{role:'alert'},'額度暫時讀取失敗，請重新整理。'):
+          usage?.value?quotaView(usage.value,true):h('p',{role:'status',style:overviewMeta},'正在向 Codex 和 Gemini 查詢額度…'),
+        h('div',{style:overviewMeta},'只計目前主機的訂閱，派工前會重查額度。'),
+        data&&(data.gpus?.length?data.gpus.map((gpu,i)=>h('div',{key:i,style:{...overviewMeta,marginTop:'6px'}},
+          gpu.name+' 使用率 '+gpu.percent+'% · 顯示記憶體 '+(gpu.used_mib/1024).toFixed(1)+' / '+
+            (gpu.total_mib/1024).toFixed(1)+' GiB')):h('div',{style:overviewMeta},'目前主機未回報 GPU 使用率。'))),
+      h('div',{style:{...overviewRow,marginTop:'20px'}},
+        h('h2',{style:overviewHeading},'專案進度'),
+        data&&h('span',{style:overviewMeta},data.projects.length+' 組 · '+new Date(progress.at).toLocaleTimeString('zh-TW')+' 更新')),
+      error&&h('p',{role:'alert'},'無法開啟原對話，請確認工作區。',error.item?.conversation_id&&error.item.conversation_id!==error.item.session_id&&
+        control('開啟接續對話',()=>visit(error.item.conversation_id))),
+      progress?.error?h('p',{role:'alert'},'專案暫時讀取失敗。',control('重試',refresh)):
+        !data?h('p',{role:'status'},'正在整理任務卡…'):
+        !data.projects.length?h('p',{style:overviewMeta},'這個工作區還沒有未封存的對話。'):
+        h('div',null,
+          h('div',{role:'group','aria-label':'篩選任務',style:{display:'flex',flexWrap:'wrap',gap:'0 14px',borderBottom:overviewRule}},
+            ...Object.entries(overviewTabs).map(([id,label])=>h('button',{key:id,type:'button','aria-pressed':id===filter,
+              style:{...touchTarget,border:0,borderBottom:'2px solid '+(id===filter?'currentColor':'transparent'),
+                background:'transparent',borderRadius:0,color:'inherit',fontSize:'15px',cursor:'pointer',fontWeight:id===filter?600:400,padding:0},
+              onClick:()=>setFilter(id)},label))),
+          filter==='team'&&h('p',{style:overviewMeta},'選一張卡預覽自動分工。批准整批後，Wisp 會依可用額度安排實作與測試，最後交給你驗收。'),
+          rows.length?rows:h('p',{style:overviewMeta},'目前沒有「'+overviewTabs[filter]+'」的任務卡。')));
+  return compactDialog({title:selected?'Wisp 任務':'Wisp',closeLabel:selected?'返回總覽':'返回對話',
+    open,onOpenChange:next=>{if(!next&&selected)setTarget(null);else changeOpen(next);},frame,width:900,content,
+    trigger:h(DialogTrigger,{asChild:true},control('總覽',undefined,{variant:'ghost',style:{paddingInline:'8px'}}))});
+}
+
 function ConversationProjects({ctx}){
   const scope=useScope();
   const [open,setOpen]=useState(false),[query,setQuery]=useState('');
@@ -2431,7 +2576,7 @@ function ConversationProjects({ctx}){
     trigger:h(DialogTrigger,{asChild:true},control('專案',undefined,{variant:'ghost',style:{paddingInline:'8px'}}))});
 }
 
-function Workflow({ctx,taskId,sessionId,openWorkspace}){
+function Workflow({ctx,taskId,sessionId,openWorkspace,fromOverview=false}){
   const scope=useScope();
   const compact=useCompactLayout();
   const key=JSON.stringify([scope.key,taskId,sessionId]);
@@ -2566,7 +2711,7 @@ function Workflow({ctx,taskId,sessionId,openWorkspace}){
       canStart:!task.case_only,inTask:!task.case_only}):null;
   const renderCard=(task,docked,before)=>task.case_only?h('div',{key:task.objective_id,style:box},before,relatedCase(task)):
     h(TaskCard,{ctx,key:JSON.stringify([scope.key,task.objective_id]),
-    task,act,busy,copyPatch,loadArtifact:(current,artifact)=>performArtifactRead(ctx,scope,current,artifact),
+    task,act,busy,copyPatch,showTeam:fromOverview,loadArtifact:(current,artifact)=>performArtifactRead(ctx,scope,current,artifact),
     docked,before,casePanel:relatedCase(task)});
   if(taskId&&current?.case_only)return relatedCase(current);
   if(taskId&&current?.workspace_mode==='general'){
@@ -2612,6 +2757,7 @@ function Workflow({ctx,taskId,sessionId,openWorkspace}){
       casePanel:relatedCase(current),alignment});
   }
   if(taskId&&!current)return messages;
+  if(taskId&&fromOverview)return renderCard(current,true,messages);
   if(taskId){
     const review=current.status==='REVIEW';
     const state=current.delivery?.label ?? (review?'等你檢閱成果':labels[current.status]??'狀態待確認');
@@ -3370,7 +3516,9 @@ function setInitialChatTextSize(){
 }
 
 export default {
-  id:'wisp-core',name:'Wisp 開發流程',defaultEnabled:false,
+  id:'wisp-core',name:'Wisp 開發流程',
+  // Hermes still gives an explicit user disable precedence over this default.
+  defaultEnabled:typeof window!=='undefined'&&window.location?.origin==='https://wisp.momonong.me',
   register(original){
     setInitialChatTextSize();
     const ctx=Object.create(original,{rest:{value:gatewayReads(original)}});
@@ -3405,8 +3553,14 @@ export default {
     ctx.register({id:'workspace-entry',area:openWorkspace?'composer.leading':'composer.actions',
       render:()=>h(WorkspaceEntry,{ctx,openWorkspace})});
     registerNativeProjectHome(ctx);
-    if(Dialog&&DialogContent&&DialogTitle&&DialogTrigger&&typeof host.openSession==='function')
+    if(Dialog&&DialogContent&&DialogTitle&&DialogTrigger&&typeof host.openSession==='function'){
       ctx.register({id:'conversation-projects',area:'composer.leading',render:()=>h(ConversationProjects,{ctx})});
+      const device=window.navigator;
+      const ipad=/iPad/i.test(device?.userAgent??'')||(device?.platform==='MacIntel'&&device.maxTouchPoints>1);
+      const entry={auto:ipad&&!window.wispDesktop&&window.location?.protocol==='https:'&&
+        !window.location.search&&!window.location.hash};
+      ctx.register({id:'project-overview',area:'composer.leading',render:()=>h(ProjectOverview,{ctx,entry})});
+    }
     if(Popover&&PopoverContent&&PopoverTrigger&&typeof host.openSession==='function')
       ctx.register({id:'case-notices',area:'titleBar.center',render:()=>h(CaseNotices,{ctx})});
   }
